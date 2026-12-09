@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/eng/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+    <File Path="nuget.config" />
+    <File Path="README.md" />
+    <File Path="AGENTS.md" />
+    <File Path=".gitattributes" />
+    <File Path=".gitignore" />
+    <File Path=".editorconfig" />
+  </Folder>
+  <Project Path="Mograph.Controls/Mograph.Controls.csproj" />
+  <Project Path="Mograph/Mograph.csproj" />
+</Solution>
