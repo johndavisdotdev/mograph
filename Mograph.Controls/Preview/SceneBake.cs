@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Mograph.Controls.Layers;
+using Mograph.Controls.Preview.Bodies;
 
 namespace Mograph.Controls.Preview;
 
@@ -13,7 +14,8 @@ namespace Mograph.Controls.Preview;
 ///   geom_N.bin            nodes, tris, trin, tuv            (written when the geometry changes: new mesh, new pose)
 ///   tex_N.bin             textab, texels                    (when the mesh set changes)
 ///   env_N.bin             env, envS                         (when the environment light changes)
-///   frame_FFFFF.bin       scene, inst, mats, lights, cparams, chdr, uniforms
+///   lakes_N.bin           lakes                             (when the halogen planets' lake maps change)
+///   frame_FFFFF.bin       scene, inst, mats, lights, cparams, chdr, uniforms, worlds
 ///   custom_N.metal        the generated custom-layer code spliced at // @@CUSTOM_LAYERS@@ (when it changes)
 /// </code>
 /// Each .bin is "MGSB", uint32 version 1, uint32 section count, then per section: 16-byte ASCII name, uint32 element
@@ -23,9 +25,9 @@ public sealed class SceneBakeWriter
 {
     readonly string _dir;
     readonly SceneCompiler _compiler = new();
-    int _geom = -1, _tex = -1, _env = -1;
+    int _geom = -1, _tex = -1, _env = -1, _lakes = -1;
     string _customKey = ""; int _customN = -1;
-    string _geomFile = "", _texFile = "", _envFile = "", _customFile = "";
+    string _geomFile = "", _texFile = "", _envFile = "", _lakesFile = "", _customFile = "";
     readonly JsonArray _frames = [];
 
     public SceneBakeWriter(string dir) { _dir = dir; Directory.CreateDirectory(dir); }
@@ -51,6 +53,11 @@ public sealed class SceneBakeWriter
             _env = d.EnvVersion; _envFile = $"env_{_env}.bin";
             Write(_envFile, ("env", d.Env), ("envS", d.EnvSmall));
         }
+        if (d.LakesVersion != _lakes || _lakesFile.Length == 0)
+        {
+            _lakes = d.LakesVersion; _lakesFile = $"lakes_{_lakes}.bin";
+            Write(_lakesFile, ("lakes", d.Lakes.Length > 0 ? d.Lakes : [0f]));
+        }
         if (d.CustomKey != _customKey)
         {
             _customKey = d.CustomKey; _customN++; _customFile = $"custom_{_customN}.metal";
@@ -60,10 +67,11 @@ public sealed class SceneBakeWriter
         var file = $"frame_{frame:00000}.bin";
         Write(file, ("scene", new[] { d.U }), ("inst", d.Instances.Length > 0 ? d.Instances : [default]), ("mats", d.Materials.Length > 0 ? d.Materials : [default]),
             ("lights", d.Lights.Length > 0 ? d.Lights : [default]), ("cparams", d.CustomParams.Length > 0 ? d.CustomParams : new byte[16]),
-            ("chdr", d.CustomHeaders.Length > 0 ? d.CustomHeaders : [default]), ("uniforms", u));
+            ("chdr", d.CustomHeaders.Length > 0 ? d.CustomHeaders : [default]), ("uniforms", u),
+            ("worlds", d.Worlds.Length > 0 ? d.Worlds : [default]));
         _frames.Add(new JsonObject
         {
-            ["frame"] = frame, ["time"] = time, ["file"] = file, ["geometry"] = _geomFile, ["textures"] = _texFile, ["environment"] = _envFile,
+            ["frame"] = frame, ["time"] = time, ["file"] = file, ["geometry"] = _geomFile, ["textures"] = _texFile, ["environment"] = _envFile, ["lakes"] = _lakesFile,
             ["custom"] = _customFile, ["instances"] = d.U.NInst, ["lights"] = d.U.NLights,
             ["layers"] = new JsonArray([.. preview.Layers.Items.Where(l => l.Visible).Select(l => (JsonNode)l.Name)]),
         });
@@ -79,7 +87,7 @@ public sealed class SceneBakeWriter
             {
                 ["node"] = Marshal.SizeOf<GpuNode>(), ["tri"] = Marshal.SizeOf<GpuTri>(), ["trin"] = Marshal.SizeOf<GpuTriN>(), ["tuv"] = Marshal.SizeOf<GpuTriUV>(),
                 ["inst"] = Marshal.SizeOf<GpuInst>(), ["mat"] = Marshal.SizeOf<GpuMat>(), ["light"] = Marshal.SizeOf<GpuLight>(), ["scene"] = Marshal.SizeOf<SceneUniforms>(),
-                ["tex"] = Marshal.SizeOf<GpuTex>(), ["chdr"] = Marshal.SizeOf<GpuCustomHdr>(), ["uniforms"] = Marshal.SizeOf<KerrUniforms>(),
+                ["tex"] = Marshal.SizeOf<GpuTex>(), ["chdr"] = Marshal.SizeOf<GpuCustomHdr>(), ["uniforms"] = Marshal.SizeOf<KerrUniforms>(), ["world"] = Marshal.SizeOf<GpuWorld>(),
             },
             ["frames"] = _frames,
         };
@@ -107,5 +115,25 @@ public sealed class SceneBakeWriter
         var h = GCHandle.Alloc(a, GCHandleType.Pinned);
         try { Marshal.Copy(h.AddrOfPinnedObject(), bytes, 0, size); } finally { h.Free(); }
         return bytes;
+    }
+}
+
+/// <summary>Reads one .bin of a bake (see <see cref="SceneBakeWriter"/>): the sections by name. A file from a bake made before
+/// a section existed simply lacks it (use <c>TryGetValue</c>: no worlds means no halogen planets).</summary>
+public static class SceneBakeFile
+{
+    public static Dictionary<string, (int ElementSize, int Count, byte[] Bytes)> Read(string path)
+    {
+        using var r = new BinaryReader(File.OpenRead(path));
+        if (Encoding.ASCII.GetString(r.ReadBytes(4)) != "MGSB") throw new InvalidDataException($"{path} is not a bake file");
+        var version = r.ReadUInt32(); if (version != 1) throw new InvalidDataException($"{path}: bake file version {version}, expected 1");
+        var n = r.ReadUInt32(); var sections = new Dictionary<string, (int, int, byte[])>();
+        for (var i = 0; i < n; i++)
+        {
+            var name = Encoding.ASCII.GetString(r.ReadBytes(16)).TrimEnd('\0');
+            var elem = (int)r.ReadUInt32(); var count = (int)r.ReadUInt32(); var len = (long)r.ReadUInt64();
+            sections[name] = (elem, count, r.ReadBytes((int)len));
+        }
+        return sections;
     }
 }

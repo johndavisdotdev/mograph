@@ -10,14 +10,23 @@ internal sealed unsafe class MetalCompute : IDisposable
     readonly Dictionary<string, (nint Pso, nuint Width)> _kernels = [];
     readonly List<nint> _buffers = [];
 
-    public MetalCompute(string resource)
+    public MetalCompute(string resource) : this(ReadResource(resource), 0) { }
+
+    /// <summary>A library compiled from MSL source text (for checks of a struct's layout and the like).</summary>
+    public static MetalCompute FromSource(string source) => new(source, 0);
+
+    static string ReadResource(string resource)
+    {
+        using var stream = typeof(MetalCompute).Assembly.GetManifestResourceStream(resource)
+            ?? throw new InvalidOperationException($"The shader resource {resource} is missing.");
+        return new StreamReader(stream).ReadToEnd();
+    }
+
+    MetalCompute(string source, int _)
     {
         Device = Native.MTLCreateSystemDefaultDevice();
         if (Device == 0) throw new InvalidOperationException("No Metal device is available.");
         _queue = ObjC.Send(Device, ObjC.Sel("newCommandQueue"));
-        using var stream = typeof(MetalCompute).Assembly.GetManifestResourceStream(resource)
-            ?? throw new InvalidOperationException($"The shader resource {resource} is missing.");
-        var source = new StreamReader(stream).ReadToEnd();
         var pool = ObjC.objc_autoreleasePoolPush();
         try
         {

@@ -9,12 +9,13 @@ public struct LookInfo { public int X, Y, Z, W; }
 
 /// <summary>One star or planet look for the shader (matches <c>Look</c> in Kerr.metal). Info: x the instance it rides
 /// on (its place, at every moment of the motion history, is that instance's), y the kind (0 ends the list), z for a
-/// planet the star look that lights it (−1: none). Lengths in the vectors are in units of the body's radius.
+/// planet the star look that lights it (−1: none), w the index into the worlds (−1: none). Lengths in the vectors are in units of the body's radius.
 ///
 /// Star:   A (object radius, seed, Teff, —) B (granule ΔT rms K, granule size, evolution, spot coverage)
 ///         C (spot ΔT K, faculae, chromosphere, chromosphere height) D (corona, lens flare, —) E centre intensity rgb
 ///         F limb a rgb, G limb b rgb, H x_c = c₂/(λ_c Teff) rgb
-/// Planet: A (object radius, seed, top of the air, multiple scattering) B (Rayleigh rgb, its scale height)
+/// Planet: Info.w the index of its world in the world block list (halogen planets, see HalogenPack), else −1.
+///         A (object radius, seed, top of the air, multiple scattering) B (Rayleigh rgb, its scale height)
 ///         C (Mie scattering rgb, its scale height) D (Mie extinction rgb, g) E (ozone rgb, layer centre)
 ///         F (ozone half-width, ocean, relief, ice) G (vegetation, clouds, cloud height, cloud opacity) H (night glow, —)</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -34,11 +35,17 @@ public static class BodyLook
     static Vector4 V(Vector3 v, float w = 0) => new(v, w);
     static Vector3 V3(double[] a, double k = 1) => new((float)(a[0] * k), (float)(a[1] * k), (float)(a[2] * k));
 
-    /// <summary>The looks in shader form (stars first, ended by a kind-0 entry), and the light each star gives.</summary>
-    internal static (GpuLook[] Packed, List<GpuLight> Lights) Pack(IReadOnlyList<BodyLookLayer> looks, Func<MeshLayer, int> instanceOf,
+    /// <summary>The looks in shader form (stars first, ended by a kind-0 entry), the light each star gives, and the world
+    /// blocks of the halogen planets (in look order, ended by a zero entry; one zero entry when there are none).</summary>
+    internal sealed record PackedLooks(GpuLook[] Packed, List<GpuLight> Lights, GpuWorld[] Worlds)
+    {
+        public void Deconstruct(out GpuLook[] packed, out List<GpuLight> lights) { packed = Packed; lights = Lights; }
+    }
+
+    internal static PackedLooks Pack(IReadOnlyList<BodyLookLayer> looks, Func<MeshLayer, int> instanceOf,
         IReadOnlyList<MeshLayer> meshes, Func<MeshLayer, (Vector3 Centre, float Radius)> sphere)
     {
-        var list = new List<GpuLook>(); var lights = new List<GpuLight>();
+        var list = new List<GpuLook>(); var lights = new List<GpuLight>(); var worlds = new List<GpuWorld>();
         MeshLayer? Mesh(BodyLookLayer b) => meshes.FirstOrDefault(m => m.Id == b.TargetLayerId);
         double firstTeff = 5772;
         foreach (var s in looks.OfType<StarLayer>())
@@ -51,7 +58,7 @@ public static class BodyLook
             float R(double km) => (float)(km / s.RadiusKm);
             list.Add(new GpuLook
             {
-                Info = new LookInfo { X = inst, Y = Star, Z = -1 },
+                Info = new LookInfo { X = inst, Y = Star, Z = -1, W = -1 },
                 A = new Vector4(r, (float)s.Seed, (float)s.Temperature, 0),
                 B = new Vector4((float)s.GranuleContrast, R(s.GranuleSizeKm), (float)s.Evolution, (float)s.SpotCoverage),
                 C = new Vector4((float)s.SpotContrast, (float)s.Faculae, (float)s.Chromosphere, R(s.ChromosphereKm)),
@@ -86,11 +93,19 @@ public static class BodyLook
             var on = p.AtmosphereKm > 0 && p.Opacity > 0 ? 1f : 0f;   // a planet with no air (height 0) draws none
             float dens = (float)p.AirDensity * k * on, haze = (float)(p.Haze * p.AirDensity) * k * on, ozone = (float)p.Ozone * k * on;
             float R(double km) => (float)(km / p.RadiusKm);
+            var rayleighKm = p.RayleighScaleKm; var world = -1;
+            if (p.IsHalogen)
+            {
+                // a halogen planet's O₂ air is its physics', not the layer's density and scale height (the haze stays the layer's)
+                var hw = HalogenPack.WorldOf(p);
+                dens = (float)HalogenAir.AirDensityRelative(hw) * k * on; rayleighKm = HalogenAir.AirScaleHeightKm(hw, hw.DatumK);
+                world = worlds.Count; worlds.Add(HalogenPack.Pack(p, firstTeff));
+            }
             list.Add(new GpuLook
             {
-                Info = new LookInfo { X = inst, Y = Planet, Z = firstStar },
+                Info = new LookInfo { X = inst, Y = Planet, Z = firstStar, W = world },
                 A = new Vector4(r, (float)p.Seed, 1 + R(p.AtmosphereKm), (float)p.MultipleScattering),
-                B = V(ray * dens, R(p.RayleighScaleKm)), C = V(mieS * haze, R(p.HazeScaleKm)), D = V(mieE * haze, (float)p.HazeAnisotropy),
+                B = V(ray * dens, R(rayleighKm)), C = V(mieS * haze, R(p.HazeScaleKm)), D = V(mieE * haze, (float)p.HazeAnisotropy),
                 E = V(oz * ozone, R(25)),
                 F = new Vector4(R(15), (float)p.Ocean, R(p.ReliefKm), (float)p.Ice),
                 G = new Vector4((float)p.Vegetation, (float)p.Clouds, R(p.CloudKm), (float)p.CloudOpacity),
@@ -98,6 +113,7 @@ public static class BodyLook
             });
         }
         list.Add(default);
-        return ([.. list], lights);
+        worlds.Add(default);                                         // the end entry
+        return new PackedLooks([.. list], lights, worlds.Count > 1 ? [.. worlds] : [default]);
     }
 }

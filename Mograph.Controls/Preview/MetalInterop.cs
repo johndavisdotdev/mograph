@@ -99,7 +99,7 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
     readonly string _source;
     readonly object _lock = new();
     readonly Dictionary<int, (nint Buffer, nuint Length)> _buffers = [];
-    int _geometryVersion = -1, _envVersion = -1, _textureVersion = -1, _fieldVersion = -1, _nrVersion = -1;
+    int _geometryVersion = -1, _envVersion = -1, _textureVersion = -1, _fieldVersion = -1, _nrVersion = -1, _lakesVersion = -1;
     public string CompiledKey { get; private set; } = "";
 
     public MetalKerrRenderer()
@@ -114,6 +114,10 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
         using (var bodies = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream("Mograph.Controls.Bodies.metal")
             ?? throw new InvalidOperationException("The Bodies shader resource is missing."))
             _source = _source.Replace("// @@BODIES@@", new StreamReader(bodies).ReadToEnd());
+        // the halogen world's helpers go in ahead of them
+        using (var halogen = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream("Mograph.Controls.Halogen.metal")
+            ?? throw new InvalidOperationException("The Halogen shader resource is missing."))
+            _source = _source.Replace("// @@HALOGEN@@", new StreamReader(halogen).ReadToEnd());
         var error = Build(SceneCompiler.Generate([]), "");
         if (error is not null) throw new InvalidOperationException("The Kerr shader did not compile: " + error);
     }
@@ -198,6 +202,8 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
             Upload(16, scene.Disks.Length > 0 ? scene.Disks : [default]);
             Upload(21, scene.Worms.Length > 0 ? scene.Worms : [default]);
             Upload(22, scene.Looks.Length > 0 ? scene.Looks : [default]);
+            Upload(23, scene.Worlds.Length > 0 ? scene.Worlds : [default]);
+            if (scene.LakesVersion != _lakesVersion || !_buffers.ContainsKey(24)) { Upload(24, scene.Lakes.Length > 0 ? scene.Lakes : [0f]); _lakesVersion = scene.LakesVersion; }
             if (scene.FieldVersion != _fieldVersion) { Upload(17, scene.Field.Length > 0 ? scene.Field : [default]); _fieldVersion = scene.FieldVersion; }
             Upload(18, scene.Motion.Length > 0 ? scene.Motion : [default]);
             if (scene.NrVersion != _nrVersion || !_buffers.ContainsKey(19))

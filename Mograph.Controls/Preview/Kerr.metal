@@ -166,6 +166,15 @@ struct Scene {
 struct CustomHdr { int off; float opacity; int on; int pad; };
 /// A star or planet look riding on a mesh instance (matches GpuLook in BodyLooks.cs; drawn in Bodies.metal).
 struct Look { int4 info; float4 a, b, c, d, e, f, g, h; };
+/// One anchored octave of a halogen planet's terrain (matches GpuOctave in HalogenPack.cs).
+struct Octave { int4 cell; float4 frac; };
+/// A halogen planet's world block (matches GpuWorld in HalogenPack.cs byte for byte; Look.info.w indexes it, −1: none).
+/// phys: (radius km, gravity, O₂ bar, datum K) (lapse K/km, tropopause km, humidity, frost line km) (peak km, rift km,
+/// storm cover, storm top km) (seed, Kn, air H km, n₀ in 1e20 cm⁻² per planet radius) (σ_R,Cl₂ 550 nm in 1e-20 cm², O₂
+/// Rayleigh β at the datum per planet radius, 0, 0). kt: rgb-flat, xyz-flat, xyz-rayleigh, each k, w, r (3·Kn floats).
+/// anchor: xyz the anchor in object space, w |anchor|² − 1 (NaN: not anchored); camRel: camera − anchor, w its altitude km.
+/// lake: (offset into lakes, width, height, 0).
+struct World { float4 phys[5]; float4 kt[54]; float4 anchor; float4 camRel; int4 lake; Octave oct[24]; };
 
 /// What a custom layer's volume(...) sees at each step of a light ray: the point, the direction the ray runs (back
 /// towards its source), the step length, the distance from the origin, film time, camera position and the pixel.
@@ -193,6 +202,7 @@ struct Refs {
     // time dilation, an infalling mesh freezing at the horizon)
     device const float4x4* motion; float tNow, histW, tEmit; int histK;
     constant Look* looks; int nLook;     // star and planet looks (Bodies.metal); their meshes' triangles are not drawn
+    constant World* worlds; device const float* lakes;   // halogen planets' world blocks and lake maps (Halogen.metal)
 };
 /// A mesh's object-to-world pair at a film time, from its motion history.
 static void instAt(int i, float t, Refs R, thread float4x4& w2o, thread float4x4& o2w) {
@@ -1460,6 +1470,8 @@ static void meshSegment(float3 a, float3 b, float lo, float hi, thread float3& c
     }
 }
 
+// @@HALOGEN@@
+
 // @@BODIES@@
 
 /// Where a ray escapes: the environment light's map when it is shown as the background, else a layer's background
@@ -1514,9 +1526,12 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
                  device const half* nrd [[buffer(20)]],
                  constant Worm* worms [[buffer(21)]],
                  constant Look* looks [[buffer(22)]],
+                 constant World* worlds [[buffer(23)]],
+                 device const float* lakes [[buffer(24)]],
                  uint2 gid [[thread_position_in_grid]]) {
     Refs R; R.s = &scene; R.nodes = nodes; R.tris = tris; R.trin = trin; R.inst = inst; R.mats = mats; R.lights = lights; R.env = env; R.envS = envS; R.tuv = tuv; R.texs = texs; R.texels = texels;
     R.motion = motion; R.tNow = scene.time + u.histLead; R.histW = u.histW; R.histK = int(u.histK); R.tEmit = scene.time;
+    R.worlds = worlds; R.lakes = lakes;
     R.looks = looks; R.nLook = 0; while (R.nLook < 8 && looks[R.nLook].info.y != 0) R.nLook++;
     const bool meshes = scene.nInst > 0 && u.universe == 0;   // the scene's meshes live in our universe
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;

@@ -110,11 +110,26 @@ public sealed class PlanetLayer : BodyLookLayer
     public double CloudOpacity { get; private set; } = 1;
     /// <summary>Airglow and starlight on the night side, as a fraction of the day side's light.</summary>
     public double NightGlow { get; private set; } = 2e-4;
+    // the halogen world (world = 1): a chlorine world whose air and ground the physics below set; Relief is its peak height
+    /// <summary>The kind of world: 0 earth-like (the air, ground and clouds above), 1 halogen (chlorine vapour, rifts, storms); 0.5 and up is halogen.</summary>
+    public bool IsHalogen => World >= .5;
+    /// <summary>See <see cref="IsHalogen"/>.</summary>
+    public double World { get; private set; }
+    public double Gravity { get; private set; } = 3.71;
+    public double O2Bar { get; private set; } = .8;
+    public double DatumK { get; private set; } = 200;
+    public double LapseKPerKm { get; private set; } = 3;
+    public double TropopauseKm { get; private set; } = 20;
+    public double Humidity { get; private set; } = .5;
+    public double RiftKm { get; private set; } = 9;
+    public double StormCover { get; private set; } = .3;
+    public double StormTopKm { get; private set; } = 12;
 
     public override IEnumerable<LayerParam> Params()
     {
         yield return OpacityParam();
-        const string A = "Atmosphere", G = "Ground", C = "Clouds";
+        const string A = "Atmosphere", G = "Ground", C = "Clouds", H = "Halogen world";
+        yield return Mat("world", "World type (0 earth-like, 1 halogen)", G, () => World, v => World = v, 0, 1, "", "0");
         yield return Mat("radiusKm", "Physical radius", G, () => RadiusKm, v => RadiusKm = v, 500, 70000, "km", "0");
         yield return Mat("ocean", "Ocean", G, () => Ocean, v => Ocean = v, 0, 1, "", "0%");
         yield return Mat("relief", "Relief", G, () => ReliefKm, v => ReliefKm = v, 0, 30, "km", "0.0");
@@ -132,6 +147,15 @@ public sealed class PlanetLayer : BodyLookLayer
         yield return Mat("cloudKm", "Cloud height", C, () => CloudKm, v => CloudKm = v, .5, 40, "km", "0.0");
         yield return Mat("cloudOpacity", "Cloud opacity", C, () => CloudOpacity, v => CloudOpacity = v, 0, 1, "", "0%");
         yield return Mat("nightGlow", "Night glow", "Night", () => NightGlow, v => NightGlow = v, 0, .05, "", "0.00000");
+        yield return Mat("gravity", "Gravity", H, () => Gravity, v => Gravity = v, .5, 30, "m/s²", "0.00");
+        yield return Mat("o2Bar", "O₂ pressure", H, () => O2Bar, v => O2Bar = v, 0, 10, "bar");
+        yield return Mat("datumK", "Datum temperature", H, () => DatumK, v => DatumK = v, 100, 320, "K", "0");
+        yield return Mat("lapse", "Lapse rate", H, () => LapseKPerKm, v => LapseKPerKm = v, 0, 10, "K/km");
+        yield return Mat("tropopauseKm", "Tropopause", H, () => TropopauseKm, v => TropopauseKm = v, 1, 60, "km", "0.0");
+        yield return Mat("humidity", "Cl₂ humidity", H, () => Humidity, v => Humidity = v, 0, 1, "", "0%");
+        yield return Mat("riftKm", "Rift depth", H, () => RiftKm, v => RiftKm = v, 0, 15, "km", "0.0");
+        yield return Mat("stormCover", "Storm cover", H, () => StormCover, v => StormCover = v, 0, 1, "", "0%");
+        yield return Mat("stormTopKm", "Storm top", H, () => StormTopKm, v => StormTopKm = v, 1, 30, "km", "0.0");
         yield return Mat("seed", "Pattern", "Pattern", () => Seed, v => Seed = v, 0, 1000, "", "0.0");
     }
 }

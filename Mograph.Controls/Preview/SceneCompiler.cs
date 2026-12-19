@@ -112,6 +112,11 @@ internal sealed class SceneData
     public bool Numerical;
     /// <summary>Star and planet looks riding on mesh instances (Bodies.metal), ended by one of kind 0.</summary>
     public GpuLook[] Looks = [default];
+    /// <summary>The halogen planets' world blocks (buffer 23), in look order, ended by a zero entry.</summary>
+    public GpuWorld[] Worlds = [default];
+    /// <summary>The halogen planets' lake maps (buffer 24), one float array; <see cref="LakesVersion"/> changes when it does.</summary>
+    public float[] Lakes = [0f];
+    public int LakesVersion;
 }
 
 /// <summary>How the engine's gravity is evaluated for a frame.</summary>
@@ -305,7 +310,7 @@ internal sealed class SceneCompiler
         }
         _data.Instances = [.. instances]; _data.Materials = [.. mats];
         var looks = BodyLook.Pack(lookLayers, m => instIndex.TryGetValue(m, out var k) ? k : -1, meshLayers, ObjectSphere);
-        _data.Looks = looks.Packed;
+        _data.Looks = looks.Packed; _data.Worlds = looks.Worlds;
         _data.Motion = [.. motion]; _data.HistK = histK; _data.HistW = histW; _data.HistLead = (float)lead;
 
         // ── lights ──
