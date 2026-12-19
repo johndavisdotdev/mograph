@@ -167,7 +167,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi).</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
@@ -262,7 +262,9 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         // the strata's constants live on both sides, so the probe pins them (the standing rule, as GpuShell does the shell)
         Assert.Equal([HalogenTerrain.StrataKm, HalogenTerrain.StrataDipKm, HalogenTerrain.StrataHard, HalogenTerrain.StrataAmp,
             HalogenTerrain.StrataOctaves, HalogenTerrain.StrataFade, HalogenTerrain.StrataGateLo, HalogenTerrain.StrataGateHi],
-            turn[311..]);
+            turn[311..319]);
+        // the lake map's "no lake here" is read on both sides — the shader branches on it, HalogenLakes.Packed writes it
+        Assert.Equal(HalogenLakes.NoLake, turn[319]);
     }
 
     [Fact]

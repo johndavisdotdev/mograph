@@ -181,21 +181,27 @@ public class HalogenRenderTests(ITestOutputHelper log)
     /// over a 50 degree field at 640 wide — so two and a half pixels, rounded up. Derived, not fitted.</summary>
     const int Slide = 3;
 
-    /// <summary>The planet at the origin and 1000 units out (where a world float is good to 6e-5 units, 0.4 km of the
-    /// planet's own radius here): the frames agree where the anchor reaches. The anchor — the camera taken to the planet
-    /// in double — puts the march's first step on the exact camera, so ground hit inside that step is the same ground in
-    /// both frames. Beyond it the integrator hands the march a world float again, and the pair of them round to a few
-    /// hundred metres; the ray also leaves the camera about 1e-4 rad off, which is a couple of pixels at the massif.
-    /// <para>So two bounds, and they are a reading of the anchor's reach, not a tolerance to tune. From 100 m up, where
-    /// everything in frame is hit in the first step, the frames are the same frame up to that couple of pixels: 99.95%
-    /// of pixels match one within <see cref="Slide"/> of them to 2/255 (99.43% match pixel for pixel). From 2 km up the
-    /// far ground is hit in later steps and is read a few hundred metres away, so those pixels show different ground and
-    /// no amount of slide recovers them: 98.07%, against 99.96% when the ground was a flat grey, which hid it. The far
-    /// field's precision is the march's to fix, not the shading's.</para></summary>
+    /// <summary>The planet at the origin and 1000 units out: the frames agree where the anchor reaches. The scene's unit
+    /// is the primitive sphere's radius times <see cref="PlanetScale"/>, so this world's 3390 km is 4 units and 1 unit is
+    /// 847.5 km; a float's ulp at 1000 units is 6.1e-5 of one, which is 52 m on the ground — 1.5e-5 of the planet's own
+    /// radius, and the figure <see cref="Slide"/> is derived from. The anchor — the camera taken to the planet in double
+    /// — puts the march's first step on the exact camera, so ground hit inside that step is the same ground in both
+    /// frames. Beyond it the integrator hands the march a world float again, and the pair of them round to those tens of
+    /// metres; the ray also leaves the camera about 1e-4 rad off, which is a couple of pixels at the massif.
+    /// <para>So two bounds at each altitude, and they are a reading of the anchor's reach, not a tolerance to tune: each
+    /// is the figure measured when it was set, less a percentage point — 2304 pixels at this size, which covers the
+    /// whole-percent moves the shading experiments behind <see cref="Slide"/> showed, and nothing like the tens of
+    /// percent a real loss of the anchor costs. From 100 m up, where everything in frame is hit in the first step, the
+    /// frames are the same frame up to that couple of pixels: 99.954% of pixels match one within <see cref="Slide"/> of
+    /// them to 2/255, and 99.385% match pixel for pixel. From 2 km up the far ground is hit in later steps and is read
+    /// tens of metres away, so those pixels show different ground and no amount of slide recovers them: 98.197% and
+    /// 91.247%, against 99.956% and 100.000% when the ground was a flat grey, which hid it. The far field's precision is
+    /// the march's to fix, not the shading's — and both figures are asserted, so a later change that trades the exact
+    /// agreement for slide cannot pass quietly.</para></summary>
     [Theory]
-    [InlineData(2.0, .98)]
-    [InlineData(0.1, .999)]
-    public async Task MovingThePlanetFarAway_ChangesNothing(double altitudeKm, double bound)
+    [InlineData(2.0, .971, .902)]
+    [InlineData(0.1, .989, .983)]
+    public async Task MovingThePlanetFarAway_ChangesNothing(double altitudeKm, double bound, double strictBound)
     {
         if (!OperatingSystem.IsMacOS()) return;
         using var r = new FrameRenderer();
@@ -232,8 +238,11 @@ public class HalogenRenderTests(ITestOutputHelper log)
             var agree = 1 - (double)over / (Wd * Ht);
             log.WriteLine($"{lit} of {Wd * Ht} pixels show the ground; allowing {Slide} px of slide, {agree:P3} agree within 2/255 (largest difference {max}/255)");
             Assert.True(lit > Wd * Ht / 2, $"only {lit} pixels show the ground");
+            var exact = 1 - (double)strict / (Wd * Ht);
             Assert.True(agree >= bound, $"{agree:P3} of pixels agree within 2/255 of {Slide} px of the near frame "
-                + $"(largest difference {max}/255); {1 - (double)strict / (Wd * Ht):P3} agree pixel for pixel");
+                + $"(largest difference {max}/255); {exact:P3} agree pixel for pixel");
+            Assert.True(exact >= strictBound, $"only {exact:P3} of pixels agree pixel for pixel within 2/255 "
+                + $"(largest difference {strictMax}/255), against the {strictBound:P3} measured when this bound was set");
         }
     }
 

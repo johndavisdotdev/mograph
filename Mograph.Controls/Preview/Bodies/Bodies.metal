@@ -425,31 +425,54 @@ static bool halSegHit(constant Look& L, LookBody lb, constant World& W, device c
         if (f0 < tb) { tb = f0; floorHit = true; }
     }
     HalSeg s = halSeg(L, lb, W, o, d, a, X);
-    float tau;
-    bool hit = false;
-    if (halMarch(W, s.ov, s.dn, s.s0 + ta * s.dl, s.s0 + tb * s.dl, s.anchored, X.pix, tau)) { th = clamp((tau - s.s0) / s.dl, ta, tb); hit = true; }
-    else if (floorHit) { tau = s.s0 + tb * s.dl; th = tb; hit = true; }
-    if (!hit) return false;
-    // The chlorine: the pool's surface is the sphere at its basin's level, so a ray that hits submerged ground meets it
-    // first. One lookup at the ground's own hit settles it: a ray that goes under the level stays under it until it hits,
-    // and one that passes over a pool to hit dry ground beyond never crossed the level at all.
+    float Rk = W.phys[0].x;
+    float sa = s.s0 + ta * s.dl, sb = s.s0 + tb * s.dl;       // the segment in the march's own parameter
     // In the march's own frame throughout — the anchor plus a small offset, as the height is read — because the object
     // space the segment arrives in is a world float taken through a transform, and a planet 1000 units from the origin
-    // loses a few hundred metres in it: enough to read the wrong cell of the map and to compare the pool against ground
-    // that is not under it.
+    // loses a float ulp of it (52 m at scale 4): enough to read the wrong cell of the map and to compare the pool
+    // against ground that is not under it.
     float3 oA = s.anchored ? W.anchor.xyz + s.ov : s.ov;
-    float3 hp = oA + s.dn * tau;
-    float spill = halSpillAt(W, lakes, normalize(hp));
-    if (spill > halNoLake * .5f) {
-        float Rk = W.phys[0].x;
-        if (spill > (length(hp) - 1.f) * Rk) {                // the ground the march found is under the spill surface: wet
-            float w0, w1;
-            if (lkSphere(oA, s.dn, 1.f + spill / Rk, w0, w1) && w1 > s.s0 + ta * s.dl) {
-                float tw = max(w0, s.s0 + ta * s.dl);             // w0 below the start: the camera itself is in the chlorine
-                if (tw < tau) { wet = (tau - tw) * Rk; th = clamp((tw - s.s0) / s.dl, ta, th); }
-            }
-        }
+
+    float tau = 0.f;
+    bool hit = false;
+    if (halMarch(W, s.ov, s.dn, sa, sb, s.anchored, X.pix, tau)) hit = true;
+    else if (floorHit) { tau = sb; hit = true; }
+
+    // ── the chlorine, found on its own and not from the march's hit, because the pool's surface can be the visible
+    // surface where the march finds no bed at all. A ray tangent to a pool over a 2 km basin stays within 2 km of its
+    // surface for 116 km of a 3390 km planet, so it crosses the whole lake under the surface, finds no ground, and comes
+    // out over the far shore: testing only at the hit draws no chlorine there, and nothing at all where there is no hit.
+    // Two places to ask the map, and the pool the ray meets first wins:
+    //   · the hit, where a ray that ends on a bed went in over that bed. This is the one that matters for a shoreline:
+    //     the level it finds is compared against the ground the march actually hit, so the shore is a contour of the
+    //     ground and not a staircase of the map's 5.92 km cells.
+    //   · the ray's lowest point, for the tangential crossing. Radius falls to its minimum at −dot(oA, dn) and rises
+    //     either side, so no point of the segment is deeper under a basin than that one. (It is no use on its own: for
+    //     a ray that descends onto the ground the minimum is under the rock, beyond the hit and often tens of km past
+    //     the lake, so the cell it reads has nothing to do with the water the ray crossed.)
+    float level = 0.f, tw = 0.f, twOut = 0.f;
+    bool pool = false;
+    float probe[2] = { hit ? tau : clamp(-dot(oA, s.dn), sa, sb), clamp(-dot(oA, s.dn), sa, sb) };
+    for (int k = 0; k < 2; k++) {
+        float lv = halLevelAt(W, lakes, normalize(oA + s.dn * probe[k]));
+        if (!(lv > halNoLake * .5f)) continue;
+        float w0, w1;
+        if (!lkSphere(oA, s.dn, 1.f + lv / Rk, w0, w1) || w1 <= sa) continue;
+        float e = max(w0, sa);                                // w0 under the start: the camera itself is in the chlorine
+        if (e >= sb || (pool && e >= tw)) continue;
+        pool = true; level = lv; tw = e; twOut = min(w1, sb);
     }
+
+    // The ground wins only where it stands above the pool along the ray: a hit before the crossing is dry land in front
+    // of the water. Otherwise the surface is the chlorine's, whether the ray ends on the bed or leaves the pool without
+    // touching it, and the ground the shading reads is a further `wet` of the ray away, at the bed.
+    if (pool && (!hit || tau > tw)) {
+        wet = max((hit ? tau : twOut) - tw, 0.f) * Rk;
+        th = clamp((tw - s.s0) / s.dl, ta, tb);
+        return true;
+    }
+    if (!hit) return false;
+    th = clamp((tau - s.s0) / s.dl, ta, tb);
     return true;
 }
 
@@ -476,10 +499,16 @@ static float3 halEon(float3 rho, float r, float mu_i, float mu_o, float s) {
 
 /// The lunar-Lambert weighting (McEwen 1991): a regolith scatters closer to Lommel–Seeliger's mu0/(mu0+mu) than to
 /// Lambert's mu0, which is why a dusty world keeps its brightness out to the limb instead of falling off as a cosine.
-/// L of 1 is pure Lommel–Seeliger, 0 pure Lambert; either way it is mu0 at normal incidence.
+/// L of 1 is pure Lommel–Seeliger, 0 pure Lambert.
+/// <para>Written the way Ruling AH asks, mu0/(mu0+mu) with no factor on it, because this multiplies an energy-preserving
+/// BRDF. McEwen's own form carries a 2 on the Lommel–Seeliger term, which makes it 1 at nadir but 1+L — 1.8 here — at
+/// the limb, where it would return 80% more light than the albedo allows; his fitted A absorbs that, and there is no A
+/// here. Lommel–Seeliger's physical form carries 1/4, not 2, and is darker at nadir than Lambert for the same reason:
+/// the brightness scale belongs to the albedo, which is what rho already is. So this is at most 1, reaching it only at
+/// the limb, and 1-L/2 — 0.6 — at normal incidence.
 constant float halLunarL = .8f;
 static float halLunar(float mu0, float mu) {
-    return 2.f * halLunarL * mu0 / max(mu0 + mu, 1e-4f) + (1.f - halLunarL) * mu0;
+    return mix(mu0, mu0 / max(mu0 + mu, 1e-4f), halLunarL);
 }
 
 /// Schlick's Fresnel for a dielectric of reflectance f0 at normal incidence.
@@ -562,29 +591,31 @@ static float3 halRock(constant World& W, float3 q, float3 N, float hKm, float cu
 
 /// A halogen planet's ground at a hit: the rock, and over it the chlorine the basin holds — frost where the air at the
 /// pool's own level is below the triple point, otherwise the liquid, amber over its shallows and red-black over its deeps.
-/// wetKm is the chlorine the ray would pass through to reach the ground (0 on dry rock); levelKm the pool's surface.
+/// deepKm is the chlorine standing over the bed, measured straight down (0 where none does); levelKm its surface.
 /// Out of line on purpose. Inlined, its registers reshape the whole kernel: the compiler schedules every other body's
 /// arithmetic differently and six grazing pixels of the earth-like golden frame moved by up to 23/255, on a 2/255 budget.
 /// Nothing about them is halogen — the ground they draw has no chlorine planet anywhere near it.
 __attribute__((noinline))
 static float3 halogenGround(constant World& W, float3 q, float3 N, float3 qw, float3 V, float3 l, float3 E, float hKm,
-    float curv, float fp, float sigma, float phi, float wetKm, float levelKm, float ang) {
+    float curv, float fp, float sigma, float phi, float deepKm, float levelKm, float ang) {
     float rough;
     float3 rho = halRock(W, q, N, hKm, curv, fp, sigma, phi, rough);
-    rough = clamp(rough + 2.f * halDroppedSlope(W, fp), 0.f, 1.f);       // what is no longer drawn as shape is roughness
+    rough = clamp(rough + 2.f * halDroppedSlope(W, fp), 0.f, 1.f);
     float mu0 = dot(N, l), mu = max(dot(N, V), 1e-3f);
     float3 ground = mu0 <= 0.f ? float3(0.f)
         : halEon(rho, rough, mu0, mu, dot(l, V) - mu0 * mu) * E * halLunar(mu0, mu);
-    if (wetKm <= 0.f) return ground;
-
+    if (deepKm <= 0.f) return ground;                                 // no pool stands here: the rock is the surface
     float s0 = dot(qw, l), sv = max(dot(qw, V), 1e-3f);
-    if (levelKm > W.phys[1].w) {                                          // frost: opaque, pale yellow, faintly glossy
-        float3 ice = float3(.82f, .80f, .55f);
+    if (halFrozen(W, levelKm)) {                                      // frost: pale yellow, faintly glossy, over the bed
         if (s0 <= 0.f) return float3(0.f);
-        return halEon(ice, .6f, s0, sv, dot(l, V) - s0 * sv) * E * halLunar(s0, sv) + E * halGlint(qw, l, V, .25f, ang, .04f);
+        float3 ice = float3(.82f, .80f, .55f);
+        float3 lit = halEon(ice, .6f, s0, sv, dot(l, V) - s0 * sv) * E * halLunar(s0, sv)
+            + E * halGlint(qw, l, V, .25f, ang, .04f);
+        return mix(ground, lit, smoothstep(0.f, 5e-5f, deepKm));      // 5 cm of it is already opaque
     }
-    // the liquid: the star's light down to the bottom and the view's path back up, absorbed by sigma(lambda) all the way
-    float3 Tw = halCl2Through(W, wetKm * (1.f + 1.f / max(s0, .25f)));
+    // Both legs of the path through the chlorine, each on its own obliquity: down to the bed along the view and back up
+    // to the star. The depth is vertical, so neither leg carries the other's cosine.
+    float3 Tw = halCl2Through(W, deepKm * (1.f / max(sv, .08f) + 1.f / max(s0, .25f)));
     float3 body = s0 <= 0.f ? float3(0.f) : ground * Tw;
     return body + (s0 > 0.f ? E * halGlint(qw, l, V, .02f, ang, .025f) : float3(0.f));
 }
@@ -719,14 +750,14 @@ static void looksSurface(int which, float3 a, float3 b, float t, float wet, thre
             halStrataBands(W, dq, s.anchored, fpg, sigma, phi);
             // the pool's own surface is the level sphere, so its normal is the radial one where the ray went in
             float3 pw = base + s.dn * tau;
-            // The chlorine's own thickness, not the length the march measured. The march stops within a tolerance along
-            // the ray, and at grazing incidence that whole tolerance lands in the column, which is why taking tau − tw
-            // for it draws the pool in streaks. The surface is bilinear and the bed's height is the height field, both
-            // smooth, so the depth between them is smooth; the obliquity carries it back to a path.
-            float spill = halSpillAt(W, R.lakes, qg);
-            float deep = max(spill - hKm, 0.f);
-            c = halogenGround(W, qg, N, normalize(pw), V, l, E, hKm, curv, fpg, sigma, phi,
-                wet > 0.f ? deep / max(-dot(s.dn, qg), .08f) : 0.f, (length(pw) - 1.f) * W.phys[0].x, ang);
+            // The chlorine's own thickness straight down, not the length the march measured. The march stops within a
+            // tolerance along the ray, and at grazing incidence that whole tolerance lands in the column, which is why
+            // taking tau − tw for it draws the pool in streaks. The surface is the level the ray went in through and
+            // the bed's height is the height field, both smooth, so the depth between them is smooth; halogenGround
+            // turns it into the two paths the light actually takes.
+            float level = halLevelAt(W, R.lakes, normalize(pw));
+            float deep = wet > 0.f && level > halNoLake * .5f ? max(level - hKm, 0.f) : 0.f;
+            c = halogenGround(W, qg, N, normalize(pw), V, l, E, hKm, curv, fpg, sigma, phi, deep, level, ang);
         }
     }
     else if (L.info.y == 1) c = starSurface(L, q, V, fp, X.time);

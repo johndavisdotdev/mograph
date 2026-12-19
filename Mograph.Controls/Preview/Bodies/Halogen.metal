@@ -705,27 +705,39 @@ static float halDroppedSlope(constant World& W, float fp) {
 }
 
 /// A world's lake map at the unit direction q: the surface of the chlorine standing there (km above the datum), or
-/// The chlorine's spill surface at a direction: the pool's own surface where a pool stands, the ground itself where none
-/// does, halNoLake where the world carries no map. Ground is wet where this is above it, which is the test the march
-/// makes — so the shore is a contour of the ground and not of the map, and the map's 5.9 km cells do not draw their own
-/// staircase along it. Within a basin the surface is one number, so the bilinear reads it back exactly; it only slopes
-/// over the cell that crosses a sill, where the ground is at the sill anyway. The map is a longitude–latitude grid in
-/// object space, rows from the south pole up, z the pole axis, as groundAlbedo's q.z, cell centres at i + .5 and j + .5;
-/// lake is (offset into lakes, width, height, 0).
+/// The chlorine's surface at a direction: the level of the pool standing there, halNoLake where none stands and where
+/// the world carries no map. Ground is wet where this is above it, which is the test the march makes.
+/// <para>The four cells round the direction are gathered and the weights renormalised over the ones that hold a pool,
+/// so the shore is a contour of the ground and not a staircase of the map's 5.92 km cells: every wet cell of one basin
+/// holds that basin's one level, so the weighted mean of any subset of them is that level exactly, and it carries
+/// unchanged into the dry cells beside them — out to the next cell centre, which is as far as the shore can be.</para>
+/// <para>The map is a longitude–latitude grid in object space, rows from the south pole up, z the pole axis, as
+/// groundAlbedo's q.z, cell centres at i + .5 and j + .5; lake is (offset into lakes, width, height, 0).</para>
+/// Frozen or liquid at a pool's surface: Cl₂ freezes where T(level) < 172.17 K, which on a world with one lapse rate is
+/// the altitude of that isotherm — HalogenAir's frost line, computed once per world into phys[1].w (+inf where the whole
+/// column is warm enough). Both the shader's ground and the lake probe decide through this, so a test of one is a test
+/// of the other.
+static bool halFrozen(constant World& W, float levelKm) { return levelKm > W.phys[1].w; }
+
 constant float halNoLake = -1e30f;     // HalogenLakes.NoLake: a sentinel, not a NaN — the kernel has fast math (Ruling B)
-static float halSpillAt(constant World& W, device const float* lakes, float3 q) {
+static float halLevelAt(constant World& W, device const float* lakes, float3 q) {
     int wid = W.lake.y, hgt = W.lake.z;
     if (wid <= 0 || hgt <= 0) return halNoLake;
     float lat = asin(clamp(q.z, -1.f, 1.f)), lon = atan2(q.y, q.x);
     if (lon < 0.f) lon += 2.f * M_PI_F;
     float x = lon * (float(wid) / (2.f * M_PI_F)) - .5f, y = (lat + M_PI_F * .5f) * (float(hgt) / M_PI_F) - .5f;
-    float xf = floor(x), yf = floor(y);
+    float xf = floor(x), yf = floor(y), fx = x - xf, fy = y - yf;
     int i0 = ((int(xf) % wid) + wid) % wid, i1 = (i0 + 1) % wid;        // longitude wraps
     int j0 = clamp(int(yf), 0, hgt - 1), j1 = clamp(int(yf) + 1, 0, hgt - 1);
     device const float* L = lakes + W.lake.x;
-    float a = mix(L[j0 * wid + i0], L[j0 * wid + i1], x - xf), b = mix(L[j1 * wid + i0], L[j1 * wid + i1], x - xf);
-    return mix(a, b, y - yf);
+    float v[4] = { L[j0 * wid + i0], L[j0 * wid + i1], L[j1 * wid + i0], L[j1 * wid + i1] };
+    float w[4] = { (1.f - fx) * (1.f - fy), fx * (1.f - fy), (1.f - fx) * fy, fx * fy };
+    float sum = 0.f, wsum = 0.f;
+    for (int k = 0; k < 4; k++)
+        if (v[k] > halNoLake * .5f) { sum += w[k] * v[k]; wsum += w[k]; }
+    return wsum > 0.f ? sum / wsum : halNoLake;
 }
+
 
 // ── probes (HalogenTerrainTests): Halogen.metal compiled on its own, after HalogenProbe.metal's copy of the structs ──
 
@@ -775,7 +787,8 @@ kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out 
         : i == 306 ? halSlopeBound : i == 307 ? float(halMaxSteps) : i == 308 ? halPreciseFp
         : i == 309 ? halBasePix : i == 310 ? float(halMaxStepsCeil)
         : i == 311 ? halStrataKm : i == 312 ? halStrataDip : i == 313 ? halStrataHard : i == 314 ? halStrataAmp
-        : i == 315 ? float(halStrataOcts) : i == 316 ? halStrataFade : i == 317 ? halStrataGateLo : halStrataGateHi;
+        : i == 315 ? float(halStrataOcts) : i == 316 ? halStrataFade : i == 317 ? halStrataGateLo
+        : i == 318 ? halStrataGateHi : halNoLake;
 }
 
 /// The lake map as the shader reads it. Per point two float4s: (x, y, z, 0) a unit direction, (world, 0, 0, 0); out
@@ -791,14 +804,14 @@ kernel void halogen_lake_probe(constant int& n [[buffer(0)]], constant World* wo
     constant World& W = worlds[int(b.x)];
     float3 p = a.xyz;
     float3 q = normalize(p);
-    float spill = halSpillAt(W, lakes, q);
-    bool map = spill > halNoLake * .5f;
+    float level = halLevelAt(W, lakes, q);
+    bool map = level > halNoLake * .5f;
     float groundKm = (length(p) - 1.f) * W.phys[0].x;                   // the sample point's own altitude stands in for the ground
     float lat = asin(clamp(q.z, -1.f, 1.f)), lon = atan2(q.y, q.x);
     if (lon < 0.f) lon += 2.f * M_PI_F;
     int j = clamp(int(floor((lat + M_PI_F * .5f) * (float(W.lake.z) / M_PI_F))), 0, W.lake.z - 1);
     int c = clamp(int(floor(lon * (float(W.lake.y) / (2.f * M_PI_F)))), 0, W.lake.y - 1);
-    out[i] = float4(map ? spill : 0.f, map && spill > W.phys[1].w ? 1.f : 0.f, map && spill > groundKm ? 1.f : 0.f,
+    out[i] = float4(map ? level : 0.f, map && halFrozen(W, level) ? 1.f : 0.f, map && level > groundKm ? 1.f : 0.f,
         float(j * W.lake.y + c));
 }
 

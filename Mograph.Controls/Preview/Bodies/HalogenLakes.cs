@@ -28,10 +28,18 @@ public static class HalogenLakes
     /// </summary>
     public sealed record Map(int Width, int Height, float[] Level, float[] Spill, float[] Depth)
     {
-        /// <summary>What the shader reads: the spill surface, which is the pool's surface where a pool stands and the
-        /// ground itself where none does. Ground is wet where this is above it, so the shore comes out a contour of the
-        /// ground rather than of the map's own cells, and a cell with no lake needs no sentinel.</summary>
-        public float[] Shader => Spill;
+        float[]? _shader;
+        /// <summary>What the shader reads: the pool's surface in each cell, <see cref="NoLake"/> where the cell drains
+        /// freely. Not the spill surface — on free-draining ground that is the height field at this grid's own 5.92 km
+        /// footprint, and comparing it against the metre-footprint height the march hits compares a field with itself:
+        /// the difference is the detail the coarse copy dropped, which is zero-mean, so half of the free-draining
+        /// planet reads wet. The sentinel says "no pool here" and says it exactly, because the flood leaves
+        /// <see cref="Depth"/> at 0 for those cells and nothing else.
+        /// <para>The shader still gets a shoreline that follows the ground rather than the cells: it gathers the four
+        /// cells round a direction and renormalises over the ones that hold a pool, so a basin's own level carries
+        /// unchanged into the dry cells beside it (every wet cell of one basin holds the same number, so the weighted
+        /// mean of any subset of them is that number) and the shore is where that level crosses the ground.</para></summary>
+        public float[] Shader => _shader ??= Packed(this);
     }
 
     /// <summary>The direction of a cell's centre: column i east from the prime meridian, row j north from the south pole.</summary>
@@ -140,6 +148,14 @@ public static class HalogenLakes
 
     /// <summary>The lake surface in each cell, in km above the datum, or NaN where there is none.</summary>
     public static float[] Levels(HalogenWorld w, int width = 3600, int height = 1800) => Build(w, width, height).Level;
+
+    /// <summary>The map as the shader reads it: <see cref="Map.Level"/> with <see cref="NoLake"/> in place of NaN.</summary>
+    public static float[] Packed(Map m)
+    {
+        var p = new float[m.Level.Length];
+        for (var i = 0; i < p.Length; i++) p[i] = float.IsNaN(m.Level[i]) ? NoLake : m.Level[i];
+        return p;
+    }
 
 
     static readonly Lock Gate = new();
