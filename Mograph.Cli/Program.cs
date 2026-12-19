@@ -1,0 +1,42 @@
+using Mograph.Cli;
+
+// mograph: render frames and films, run solves, and show or edit projects, with no window.
+// Exit codes: 0 done; 1 the command could not be done (the reason is on stderr); 2 the command line was not understood.
+
+const string Usage = """
+    usage: mograph COMMAND ...
+
+      render P.json --out F.png [--at S] [--size WxH] [--supersample N] [--numerical] [--light-speed U] [--no-grid]
+                    [--solve draft|normal|high] [--solve-span S] [--solver julia|metal] [--load-solve F] [--save-solve F]
+      film P.json --out F.mp4|.mov [--from S] [--to S] [--fps N] [--size WxH] [--codec h264|prores] [--ffmpeg PATH]
+                    and render's scene options
+      solve P.json --quality draft|normal|high --save F [--span S] [--light-speed U]
+
+      project show P.json [--json]
+      project set P.json LAYER PARAM VALUE
+      project add-layer P.json KIND [--name N] [--param NAME=VALUE]... [--path F] [--target LAYER] [--type T]
+      project remove-layer|hide|show P.json LAYER
+      project key P.json LAYER|camera|scene PARAM --at S --value V
+      project camera P.json [--pos X,Y,Z] [--yaw D] [--pitch D] [--roll D] [--fov D]
+
+    LAYER is a layer's name or id. Times are seconds (2.5) or timecodes (00:00:02:15).
+    project commands write the file back; add --out F to write elsewhere.
+    """;
+
+if (args.Length == 0) { Console.Error.WriteLine(Usage); return 2; }
+if (args[0] is "-h" or "--help" or "help") { Console.WriteLine(Usage); return 0; }
+var rest = args.Skip(1).ToList();
+try
+{
+    return args[0] switch
+    {
+        "render" => await RenderCommands.Render(rest),
+        "film" => await RenderCommands.Film(rest),
+        "solve" => await RenderCommands.Solve(rest),
+        "project" => ProjectCommands.Run(rest),
+        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, solve and project"),
+    };
+}
+catch (UsageException e) { Console.Error.WriteLine($"mograph: {e.Message}\n(mograph --help lists the commands)"); return 2; }
+catch (CliException e) { Console.Error.WriteLine($"mograph: {e.Message}"); return 1; }
+catch (Exception e) { Console.Error.WriteLine($"mograph: {e.GetType().Name}: {e.Message}"); return 1; }

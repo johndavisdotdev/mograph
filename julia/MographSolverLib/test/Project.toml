@@ -1,0 +1,8 @@
+[deps]
+MographSolverLib = "9d2f6a14-3b7c-4e58-a1d0-6c8e2f4b7a91"
+MographSolver = "3c9e1b52-6f0a-4d7e-8b21-5a4c7d9e0f13"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+MographSolverLib = {path = ".."}
+MographSolver = {path = "../../MographSolver"}

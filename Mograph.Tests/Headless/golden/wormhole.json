@@ -1,0 +1,256 @@
+{
+  "format": "mograph-project/2",
+  "saved": "2026-12-18T00:00:00",
+  "music": null,
+  "camera": {
+    "pos": [
+      -6.6,
+      -2.2,
+      1.1
+    ],
+    "yaw": 18.4349,
+    "pitch": -8.9849,
+    "roll": 0,
+    "fov": 50
+  },
+  "scene": {
+    "exposure": 0,
+    "grade": true,
+    "grid": false,
+    "lightSpeed": 10
+  },
+  "layers": [
+    {
+      "id": "worm0001",
+      "name": "Wormhole",
+      "visible": true,
+      "kind": "wormhole",
+      "motion": "free",
+      "params": {
+        "opacity": 1,
+        "radius": 1,
+        "length": 0,
+        "offset": 0,
+        "a.tx": 0,
+        "a.ty": 0,
+        "a.tz": 0,
+        "a.rx": 0,
+        "a.ry": 0,
+        "a.rz": 0,
+        "a.spin": 0,
+        "a.mass": 0,
+        "b.tx": 12,
+        "b.ty": 0,
+        "b.tz": 0,
+        "b.rx": 180,
+        "b.ry": 0,
+        "b.rz": 0,
+        "b.spin": 0,
+        "b.mass": 0
+      }
+    },
+    {
+      "id": "star0001",
+      "name": "Stars",
+      "visible": true,
+      "kind": "stars",
+      "params": {
+        "opacity": 1,
+        "brightness": 1
+      }
+    }
+  ],
+  "animation": {
+    "format": "kerr-camera/2",
+    "fps": 30,
+    "duration": 182,
+    "curves": [
+      {
+        "id": "cam.x",
+        "keys": [
+          {
+            "t": 0,
+            "v": -6.6,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 2,
+            "v": -4.2,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.y",
+        "keys": [
+          {
+            "t": 0,
+            "v": -2.2,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 2,
+            "v": -1.4,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.z",
+        "keys": [
+          {
+            "t": 0,
+            "v": 1.1,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 2,
+            "v": 0.7,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.yaw",
+        "keys": [
+          {
+            "t": 0,
+            "v": 18.4349,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 2,
+            "v": 18.4349,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.pitch",
+        "keys": [
+          {
+            "t": 0,
+            "v": -8.9849,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 2,
+            "v": -8.9849,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "exposure",
+        "keys": [
+          {
+            "t": 0,
+            "v": 0,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 2,
+            "v": 0.4,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

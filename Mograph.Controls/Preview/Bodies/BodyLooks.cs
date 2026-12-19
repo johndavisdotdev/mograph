@@ -1,0 +1,103 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using Mograph.Controls.Layers;
+
+namespace Mograph.Controls.Preview.Bodies;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct LookInfo { public int X, Y, Z, W; }
+
+/// <summary>One star or planet look for the shader (matches <c>Look</c> in Kerr.metal). Info: x the instance it rides
+/// on (its place, at every moment of the motion history, is that instance's), y the kind (0 ends the list), z for a
+/// planet the star look that lights it (−1: none). Lengths in the vectors are in units of the body's radius.
+///
+/// Star:   A (object radius, seed, Teff, —) B (granule ΔT rms K, granule size, evolution, spot coverage)
+///         C (spot ΔT K, faculae, chromosphere, chromosphere height) D (corona, lens flare, —) E centre intensity rgb
+///         F limb a rgb, G limb b rgb, H x_c = c₂/(λ_c Teff) rgb
+/// Planet: A (object radius, seed, top of the air, multiple scattering) B (Rayleigh rgb, its scale height)
+///         C (Mie scattering rgb, its scale height) D (Mie extinction rgb, g) E (ozone rgb, layer centre)
+///         F (ozone half-width, ocean, relief, ice) G (vegetation, clouds, cloud height, cloud opacity) H (night glow, —)</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct GpuLook
+{
+    public LookInfo Info;
+    public Vector4 A, B, C, D, E, F, G, H;
+}
+
+public static class BodyLook
+{
+    public const int End = 0, Star = 1, Planet = 2;
+
+    /// <summary>A star's photometry at a temperature (from Julia's tables).</summary>
+    public static StarPhotometry StarAt(double teff) => LookTables.Star(teff);
+
+    static Vector4 V(Vector3 v, float w = 0) => new(v, w);
+    static Vector3 V3(double[] a, double k = 1) => new((float)(a[0] * k), (float)(a[1] * k), (float)(a[2] * k));
+
+    /// <summary>The looks in shader form (stars first, ended by a kind-0 entry), and the light each star gives.</summary>
+    internal static (GpuLook[] Packed, List<GpuLight> Lights) Pack(IReadOnlyList<BodyLookLayer> looks, Func<MeshLayer, int> instanceOf,
+        IReadOnlyList<MeshLayer> meshes, Func<MeshLayer, (Vector3 Centre, float Radius)> sphere)
+    {
+        var list = new List<GpuLook>(); var lights = new List<GpuLight>();
+        MeshLayer? Mesh(BodyLookLayer b) => meshes.FirstOrDefault(m => m.Id == b.TargetLayerId);
+        double firstTeff = 5772;
+        foreach (var s in looks.OfType<StarLayer>())
+        {
+            if (Mesh(s) is not { } m) continue;
+            var inst = instanceOf(m); if (inst < 0) continue;
+            if (list.Count == 0) firstTeff = s.Temperature;
+            var ph = StarAt(s.Temperature); var (c, r) = sphere(m);
+            var k = (float)(s.Brightness * s.Opacity);
+            float R(double km) => (float)(km / s.RadiusKm);
+            list.Add(new GpuLook
+            {
+                Info = new LookInfo { X = inst, Y = Star, Z = -1 },
+                A = new Vector4(r, (float)s.Seed, (float)s.Temperature, 0),
+                B = new Vector4((float)s.GranuleContrast, R(s.GranuleSizeKm), (float)s.Evolution, (float)s.SpotCoverage),
+                C = new Vector4((float)s.SpotContrast, (float)s.Faculae, (float)s.Chromosphere, R(s.ChromosphereKm)),
+                D = new Vector4((float)s.Corona, (float)s.Flare, 0, 0),
+                E = V(ph.Centre * k), F = V(V3(ph.LimbA, s.LimbDarkening)), G = V(V3(ph.LimbB, s.LimbDarkening)), H = V(V3(ph.X)),
+            });
+            // the disk's mean radiance, with the limb darkening as the layer sets it (1 − a/3 − b/6 of the centre)
+            var mean = ph.Mean * k;
+            if (s.LimbDarkening != 1)
+                for (var ch = 0; ch < 3; ch++)
+                {
+                    double f(double l) => 1 - ph.LimbA[ch] * l / 3 - ph.LimbB[ch] * l / 6;
+                    mean[ch] *= (float)(f(s.LimbDarkening) / f(1));
+                }
+            var o2w = m.ObjectToWorld();
+            var wr = r * new Vector3(o2w.M11, o2w.M12, o2w.M13).Length();
+            lights.Add(new GpuLight
+            {
+                Type = LightKind.Area, Shape = (int)AreaShape.Sphere, Shadows = 1, Color = new Vector4(mean, 0),
+                Pos = new Vector4(Vector3.Transform(c, o2w), wr), U = new Vector4(wr, 0, 0, 0), V = new Vector4(0, wr, 0, 4 * MathF.PI * wr * wr),
+            });
+        }
+        var firstStar = list.Count > 0 ? 0 : -1;
+        foreach (var p in looks.OfType<PlanetLayer>())
+        {
+            if (Mesh(p) is not { } m) continue;
+            var inst = instanceOf(m); if (inst < 0) continue;
+            var (_, r) = sphere(m);
+            // the air's band coefficients for the first star's light, scaled to this planet: per planet radius
+            var (ray, mieS, mieE, oz) = LookTables.Air(firstTeff);
+            var k = (float)(p.RadiusKm * 1000);
+            var on = p.AtmosphereKm > 0 && p.Opacity > 0 ? 1f : 0f;   // a planet with no air (height 0) draws none
+            float dens = (float)p.AirDensity * k * on, haze = (float)(p.Haze * p.AirDensity) * k * on, ozone = (float)p.Ozone * k * on;
+            float R(double km) => (float)(km / p.RadiusKm);
+            list.Add(new GpuLook
+            {
+                Info = new LookInfo { X = inst, Y = Planet, Z = firstStar },
+                A = new Vector4(r, (float)p.Seed, 1 + R(p.AtmosphereKm), (float)p.MultipleScattering),
+                B = V(ray * dens, R(p.RayleighScaleKm)), C = V(mieS * haze, R(p.HazeScaleKm)), D = V(mieE * haze, (float)p.HazeAnisotropy),
+                E = V(oz * ozone, R(25)),
+                F = new Vector4(R(15), (float)p.Ocean, R(p.ReliefKm), (float)p.Ice),
+                G = new Vector4((float)p.Vegetation, (float)p.Clouds, R(p.CloudKm), (float)p.CloudOpacity),
+                H = new Vector4((float)p.NightGlow, 0, 0, 0),
+            });
+        }
+        list.Add(default);
+        return ([.. list], lights);
+    }
+}
