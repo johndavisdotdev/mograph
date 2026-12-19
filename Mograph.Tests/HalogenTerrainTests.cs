@@ -189,6 +189,19 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             return r;
         }
 
+        /// <summary>Each world's terrain shell (halShell): its floor and its top, in planet radii.</summary>
+        public (float Inner, float Outer)[] Shells(GpuWorld[] worlds)
+        {
+            int n = worlds.Length;
+            var wb = Worlds(worlds); var ob = _m.Buffer(n * 8);
+            var b = _m.Begin(); b.Run("halogen_shell_probe", n, n, wb, ob); b.Commit();
+            var o = MetalCompute.Ptr<float>(ob);
+            var r = new (float, float)[n];
+            for (var i = 0; i < n; i++) r[i] = (o[2 * i], o[2 * i + 1]);
+            _m.Free(wb); _m.Free(ob);
+            return r;
+        }
+
         /// <summary>The df64 primitives on pairs (a, b): (TwoSum hi, lo, TwoProd hi, lo), (a/b hi, lo, √a hi, lo).</summary>
         public Vector4[] Df(Vector2[] pairs)
         {
@@ -231,6 +244,34 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         Assert.Equal(HalogenTerrain.Turn, HalogenTerrain.TurnPowers.Skip(9).Take(9));
         Assert.Equal([HalogenTerrain.SlopeBound, HalogenTerrain.MaxSteps, HalogenTerrain.PreciseFootprint, HalogenTerrain.BasePix,
             HalogenTerrain.MaxStepsCeiling], turn[306..]);
+    }
+
+    [Fact]
+    public void GpuShell_MatchesTheTwin()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // The shell bounds the look's march (looksSurfaceT clips to its top, lookOuter sizes the body by it), and the
+        // shader computes it from the packed phys[2] while the twin computes it from the world's own fields: two copies of
+        // one recipe quantity, which the turn probe can't pin because it depends on the world. Worlds whose radius, peaks
+        // and rifts all differ, so a drifted constant on either side shows up: the default, a small planet with low relief,
+        // a large one with deep rifts, and the extremes of the layer's own ranges.
+        HalogenWorld[] ws = [W, W with { RadiusKm = 1200, PeakKm = 4, RiftKm = 1.5 }, W with { RadiusKm = 9000, PeakKm = 30, RiftKm = 20 },
+            W with { PeakKm = 0, RiftKm = 0 }, W with { RadiusKm = 150, PeakKm = 25, RiftKm = 9 }];
+        var gs = ws.Select(w => HalogenPack.Pack(w, 3100)).ToArray();
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var shells = probe.Shells(gs);
+                for (var i = 0; i < ws.Length; i++)
+                {
+                    var t = HalogenTerrain.Shell(ws[i]);
+                    log.WriteLine($"{probe}: radius {ws[i].RadiusKm} km, peaks {ws[i].PeakKm} km, rifts {ws[i].RiftKm} km: " +
+                        $"GPU ({shells[i].Inner:0.00000000}, {shells[i].Outer:0.00000000}), twin ({t.Inner:0.00000000}, {t.Outer:0.00000000})");
+                    // float against double: equal to a few ulps of 1, far under the ~1e-3 a drifted constant would move them
+                    Assert.True(Math.Abs(shells[i].Inner - t.Inner) < 1e-6, $"{probe}: shell floor {shells[i].Inner} against the twin's {t.Inner}");
+                    Assert.True(Math.Abs(shells[i].Outer - t.Outer) < 1e-6, $"{probe}: shell top {shells[i].Outer} against the twin's {t.Outer}");
+                }
+            }
     }
 
     [Fact]
@@ -574,6 +615,14 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         var rng = new Random(13);
         var cams = new List<D3>(); var ds = new List<D3>(); var ps = new List<D3>(); var ranges = new List<double>(); var worlds = new List<GpuWorld>();
         foreach (var range in new[] { 1.0, 10.0 })
+        {
+            // Ruling W's centimetre is a claim about the df64 path, so the gate must still cover these ranges: at 2e-6 the
+            // 10 km ray's footprint is 1.61e-6, 80% of the gate, and one doubling of PreciseFootprint (which
+            // FloatHeights_StayUnderATenthOfTheFootprint permits) would put it on the float path, where nothing claims a
+            // centimetre. Fail here rather than let the bound quietly stop meaning what it says.
+            Assert.True(Pix * range / R < HalogenTerrain.PreciseFootprint,
+                $"the {range} km ray's footprint {Pix * range / R:0.000e+00} is not under PreciseFootprint {HalogenTerrain.PreciseFootprint:0.000e+00}: " +
+                "this test's 1 cm bound no longer covers the df64 path");
             for (var found = 0; found < 8;)
             {
                 var q = RandomDir(rng);
@@ -589,6 +638,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 if (!hit || Math.Abs(t - rho) * R > 1e-3) continue;   // something else is in the way
                 cams.Add(cam); ds.Add(d); ps.Add(cam + d * t); ranges.Add(range); worlds.Add(world); found++;
             }
+        }
         var ws = worlds.ToArray();
         var input = new List<Vector4>();
         for (var i = 0; i < cams.Count; i++) { input.Add(ws[i].CamRel with { W = 0 }); input.Add(V(ds[i], ShellEnd(cams[i], ds[i]))); input.Add(new Vector4((float)Pix, 1, i, 0)); }

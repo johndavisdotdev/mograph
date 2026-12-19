@@ -651,6 +651,13 @@ kernel void halogen_cap_probe(constant int& n [[buffer(0)]], device const float*
     out[i] = halMaxStepsFor(pix[i]);
 }
 
+/// The terrain's shell for each world: out (halShell(W).x, halShell(W).y), the floor and the top in planet radii.
+kernel void halogen_shell_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
+    device float2* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    out[i] = halShell(worlds[i]);
+}
+
 /// The df64 primitives on pairs (a, b): out (TwoSum hi, lo, TwoProd hi, lo), (a/b hi, lo, √a hi, lo).
 kernel void halogen_df_probe(constant int& n [[buffer(0)]], device const float2* in [[buffer(1)]], device float4* out [[buffer(2)]],
     uint i [[thread_position_in_grid]]) {
