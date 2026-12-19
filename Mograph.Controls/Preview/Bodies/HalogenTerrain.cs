@@ -32,14 +32,32 @@ public static class HalogenTerrain
     /// steepest slopes, terrace risers in the rift walls, reach about 3 (measured from 1 m to 10 km baselines); with L = 3 a
     /// step can't pass through a crest, so massifs keep their silhouettes against the sky.</summary>
     public const float SlopeBound = 3f;
-    /// <summary>The march's step cap (halMaxSteps), about twice what any test ray takes: at most 2108 steps, a ray from
-    /// 10 km up that skims the land beyond the visible horizon and misses it, out to 600 km (hits take at most 1112).</summary>
+    /// <summary>The march's step cap at a 1080p pixel, <see cref="BasePix"/> (halMaxSteps): about twice what any such ray
+    /// takes, at most 2108 steps, a ray from 10 km up that skims the land beyond the visible horizon and misses it, out to
+    /// 600 km (hits take at most 1112).</summary>
     public const int MaxSteps = 4096;
-    /// <summary>The footprint (planet radii, 23.7 m) under which an anchored height runs in double-float (df64), not float
-    /// (halPreciseFp). The float height's error doesn't shrink with the footprint until the terraces fade (from 1.7e-4): it
-    /// is up to 0.36 m (measured on terrace risers in the rift walls, 0 to 300 km from the anchor; 99th percentile 0.12 m).
-    /// From this footprint up that is under 1/50 of it (0.47 m), so normals taken a footprint apart aren't grainy.</summary>
-    public const float PreciseFootprint = 7e-6f;
+    /// <summary>A 1080p pixel (rad), 60° across 1920 px (halBasePix): the pixel <see cref="MaxSteps"/> is for.</summary>
+    public const float BasePix = 5.45e-4f;
+    /// <summary>The step cap's ceiling (halMaxStepsCeil), reached at a pixel 16 times finer than <see cref="BasePix"/>.</summary>
+    public const int MaxStepsCeiling = 65536;
+
+    /// <summary>The march's step cap for a pixel of <paramref name="pix"/> radians (halMaxStepsFor): MaxSteps ·
+    /// max(1, BasePix/pix), up to MaxStepsCeiling. Steps are at least half a pixel's footprint, so a finer pixel takes
+    /// proportionally more of them along a grazing ray (at 8K, 60° across 7680 px, a ray from 10 km takes up to 4603).
+    /// pix is floored first, so 0 can't divide by zero. In float, as the shader computes it.</summary>
+    public static int MaxStepsFor(float pix)
+    {
+        var p = MathF.Max(pix, 1e-9f);
+        return (int)MathF.Min(MaxSteps * MathF.Max(1f, BasePix / p), MaxStepsCeiling);
+    }
+    /// <summary>The footprint (planet radii, 6.78 m) under which an anchored height runs in double-float (df64), not float
+    /// (halPreciseFp). The float height's error is nearly constant in metres — up to 0.35 m at every footprint from 0.21 m
+    /// to 434 m (measured on terrace risers in the rift walls, 0 to 300 km from the anchor; 99th percentile 0.17 m) — since
+    /// it comes from the float fraction of large lattice coordinates, not from the distance. So the gate is not an absolute
+    /// length but the point where that error stops being a significant part of a pixel: the footprint it is given is the
+    /// pixel's own footprint at the sample (pix·t), and from this footprint up the error is under a tenth of it (5.2% here,
+    /// against 10.3% one doubling below). No pixel size enters: pix·t already carries it.</summary>
+    public const float PreciseFootprint = 2e-6f;
 
     // The recipe's constants are the shader's floats (Halogen.metal writes them as float literals), so that the twin, in
     // double, and the shader's double-float path compute the same function to ~1e-14.
@@ -288,14 +306,18 @@ public static class HalogenTerrain
     /// near the camera: in the spare slots, lo.x in cell.w (as float bits), lo.y in frac.w, and lo.z in octave 22 + k/8,
     /// slot k % 8 (cell.xyzw as float bits, then frac.xyzw). The World layout is unchanged.
     /// </summary>
-    public static (Vector4 Anchor, Vector4 CamRel, GpuOctave[] Oct) Anchor(HalogenWorld w, D3 cameraObject)
+    public static (Vector4 Anchor, Vector4 CamRel, GpuOctave[] Oct) Anchor(HalogenWorld w, D3 cameraObject) => Anchor(w.RadiusKm, cameraObject);
+
+    /// <summary><see cref="Anchor(HalogenWorld, D3)"/> for a planet of <paramref name="radiusKm"/> (all the anchor needs of
+    /// the world: the camera's altitude in km).</summary>
+    public static (Vector4 Anchor, Vector4 CamRel, GpuOctave[] Oct) Anchor(double radiusKm, D3 cameraObject)
     {
         var dir = cameraObject.Normalized;
         var a = new D3(Math.Round(dir.X * 4096) / 4096, Math.Round(dir.Y * 4096) / 4096, Math.Round(dir.Z * 4096) / 4096);
         var a2 = D3.Dot(a, a);
         var rel = cameraObject - a;
         var anchor = new Vector4((float)a.X, (float)a.Y, (float)a.Z, (float)(a2 - 1));
-        var camRel = new Vector4((float)rel.X, (float)rel.Y, (float)rel.Z, (float)((cameraObject.Length - 1) * w.RadiusKm));
+        var camRel = new Vector4((float)rel.X, (float)rel.Y, (float)rel.Z, (float)((cameraObject.Length - 1) * radiusKm));
         var oct = new GpuOctave[GpuWorld.Octaves];
         var loZ = new float[16];
         var y = a * (1 / Math.Sqrt(a2));
@@ -325,10 +347,13 @@ public static class HalogenTerrain
         return (anchor, camRel, oct);
     }
 
-    /// <summary>Anchor a world block at a camera (<see cref="Anchor"/>).</summary>
-    public static void AnchorInto(ref GpuWorld g, HalogenWorld w, D3 cameraObject)
+    /// <summary>Anchor a world block at a camera (<see cref="Anchor(HalogenWorld, D3)"/>).</summary>
+    public static void AnchorInto(ref GpuWorld g, HalogenWorld w, D3 cameraObject) => AnchorInto(ref g, w.RadiusKm, cameraObject);
+
+    /// <summary>Anchor a world block of a planet of <paramref name="radiusKm"/> at a camera.</summary>
+    public static void AnchorInto(ref GpuWorld g, double radiusKm, D3 cameraObject)
     {
-        var (anchor, camRel, oct) = Anchor(w, cameraObject);
+        var (anchor, camRel, oct) = Anchor(radiusKm, cameraObject);
         g.Anchor = anchor; g.CamRel = camRel;
         for (var i = 0; i < oct.Length; i++) g.SetOctave(i, oct[i]);
     }

@@ -4,7 +4,9 @@
 // light being traced left it (the motion history), turns with the mesh, and is lensed like everything else. Lengths
 // inside are in units of the body's radius. The planet's air here is the twin of Atmosphere.cs (tested there).
 
-struct LookCtx { float3 cam; float pix; float time; uint2 gid; };
+/// What a look needs of the ray being traced: the camera, the pixel's angle, the film time, the pixel, and whether this
+/// is the ray's first step (it starts at the camera).
+struct LookCtx { float3 cam; float pix; float time; uint2 gid; bool first; };
 
 /// A look's body when the light left it: world↔object transforms, world centre and radius.
 struct LookBody { float4x4 w2o, o2w; float3 c; float rad; };
@@ -26,9 +28,10 @@ static bool lkSphere(float3 o, float3 d, float r, thread float& t0, thread float
     t0 = min(x0, x1); t1 = max(x0, x1);
     return true;
 }
-/// How far out a look has anything to draw (body radii).
-static float lookOuter(constant Look& L) {
-    if (L.info.y == 2) return max(L.a.z, 1.f);
+/// How far out a look has anything to draw (body radii): a planet's air, or a halogen planet's terrain shell where it
+/// reaches higher.
+static float lookOuter(constant Look& L, Refs R) {
+    if (L.info.y == 2) return max(max(L.a.z, 1.f), L.info.w >= 0 ? halShell(R.worlds[L.info.w]).y : 1.f);
     return L.d.x > 0.f ? 3.f : 1.f + 12.f * L.c.w;
 }
 
@@ -377,24 +380,81 @@ static float lookShift(int inst, float3 P, thread const Ray& ray, thread const G
     return ray.E / max(Ee, 1e-6f);
 }
 
-/// Light from a to b passing every planet's solid ground (for shadows on meshes).
+// ── a halogen planet's terrain on a segment ──
+/// The march's frame for the segment a→b (o + t·d in look space): the point at the segment's parameter t is
+/// ov + dn·(s0 + t·dl), and s0 + t·dl is its distance from the camera (planet radii), so the march's footprint is the
+/// pixel's angle times its parameter. Anchored (the camera within 2 radii), ov is relative to the anchor: on the camera's
+/// first step from camRel (the camera less the anchor, computed in double on the CPU), so a planet far from the world's
+/// origin is drawn about the camera as finely as one at it; on later steps from the segment's start less the anchor, in
+/// float. Unanchored, ov is about the planet's centre.
+struct HalSeg { float3 ov, dn; float s0, dl; bool anchored; };
+static HalSeg halSeg(constant Look& L, LookBody lb, constant World& W, float3 o, float3 d, float3 a, LookCtx X) {
+    HalSeg s; s.dl = max(length(d), 1e-30f); s.dn = d / s.dl;
+    s.anchored = worldAnchored(W);
+    if (s.anchored && X.first) { s.s0 = 0.f; s.ov = W.camRel.xyz; return s; }   // a is the camera
+    s.s0 = X.first ? 0.f : length((lb.w2o * float4(a - X.cam, 0.f)).xyz) / L.a.x;
+    s.ov = (s.anchored ? o - W.anchor.xyz : o) - s.dn * s.s0;
+    return s;
+}
+
+/// Where the segment a→b first meets a halogen planet's terrain in [lo, hi] (the segment's parameter, th): marched
+/// through the part of it in the terrain's shell. A piece that starts inside the rock (it entered on a step that ended
+/// a hair under the ground, or the camera is underground) hits at its start; the shell's floor is all rock.
+static bool halSegHit(constant Look& L, LookBody lb, constant World& W, float3 a, float3 b, float lo, float hi, LookCtx X, thread float& th) {
+    float3 o, d; lookSpace(L, lb, a, b, o, d);
+    float2 sh = halShell(W);
+    float t0, t1;
+    if (!lkSphere(o, d, sh.y, t0, t1)) return false;
+    float ta = max(t0, lo), tb = min(t1, hi);
+    if (tb <= ta) return false;
+    bool floorHit = false; float f0, f1;
+    if (lkSphere(o, d, sh.x, f0, f1) && f1 > ta) {
+        if (f0 <= ta) { th = ta; return true; }
+        if (f0 < tb) { tb = f0; floorHit = true; }
+    }
+    HalSeg s = halSeg(L, lb, W, o, d, a, X);
+    float tau;
+    if (halMarch(W, s.ov, s.dn, s.s0 + ta * s.dl, s.s0 + tb * s.dl, s.anchored, X.pix, tau)) { th = clamp((tau - s.s0) / s.dl, ta, tb); return true; }
+    if (floorHit) { th = tb; return true; }
+    return false;
+}
+
+/// A halogen planet's ground until it has materials: grey rock, Lambert-lit by its star.
+constant float halGrey = .3f;
+
+/// Light from a to b passing every planet's solid ground (for shadows on meshes); a halogen planet's terrain is marched
+/// coarsely (a milliradian footprint from a), anchored as the frame is.
 static float looksTransmit(float3 a, float3 b, Refs R) {
     for (int i = 0; i < R.nLook; i++) {
         constant Look& L = R.looks[i];
         if (L.info.y != 2) continue;
-        LookBody lb = lookBody(L, R); float3 o, d; lookSpace(L, lb, a, b, o, d);
+        LookBody lb = lookBody(L, R);
+        if (L.info.w >= 0) {
+            LookCtx X; X.cam = a; X.pix = 1e-3f; X.time = 0.f; X.gid = uint2(0); X.first = false;
+            float th;
+            if (halSegHit(L, lb, R.worlds[L.info.w], a, b, 1e-4f, 1.f, X, th)) return 0.f;
+            continue;
+        }
+        float3 o, d; lookSpace(L, lb, a, b, o, d);
         float t0, t1;
         if (lkSphere(o, d, 1.f, t0, t1) && t1 > 1e-4f && t0 < 1.f) return 0.f;
     }
     return 1.f;
 }
 
-/// The nearest look surface (photosphere or ground) on the segment in (lo, hi]: its parameter (hi if none).
-static float looksSurfaceT(float3 a, float3 b, float lo, float hi, Refs R, thread int& which) {
+/// The nearest look surface (photosphere, ground or a halogen planet's terrain) on the segment in (lo, hi]: its parameter
+/// (hi if none).
+static float looksSurfaceT(float3 a, float3 b, float lo, float hi, LookCtx X, Refs R, thread int& which) {
     which = -1; float best = hi;
     for (int i = 0; i < R.nLook; i++) {
         constant Look& L = R.looks[i];
-        LookBody lb = lookBody(L, R); float3 o, d; lookSpace(L, lb, a, b, o, d);
+        LookBody lb = lookBody(L, R);
+        if (L.info.y == 2 && L.info.w >= 0) {
+            float th;
+            if (halSegHit(L, lb, R.worlds[L.info.w], a, b, lo, best, X, th) && th <= best) { best = th; which = i; }
+            continue;
+        }
+        float3 o, d; lookSpace(L, lb, a, b, o, d);
         float t0, t1;
         float3 xl = o + d * lo;
         if (dot(xl, xl) <= 1.f && lo <= best) { best = lo; which = i; continue; }   // already inside: it entered on a step that missed it
@@ -410,7 +470,7 @@ static bool looksNear(float3 a, float3 b, float lo, float hi, Refs R) {
         constant Look& L = R.looks[i];
         LookBody lb = lookBody(L, R); float3 o, d; lookSpace(L, lb, a, b, o, d);
         float t0, t1;
-        if (lkSphere(o, d, lookOuter(L), t0, t1) && t1 > lo && t0 < hi) return true;
+        if (lkSphere(o, d, lookOuter(L, R), t0, t1) && t1 > lo && t0 < hi) return true;
     }
     return false;
 }
@@ -421,7 +481,7 @@ static void looksVolume(float3 a, float3 b, float lo, float hi, thread float3& c
         constant Look& L = R.looks[i];
         LookBody lb = lookBody(L, R); float3 o, d; lookSpace(L, lb, a, b, o, d);
         float t0, t1;
-        if (!lkSphere(o, d, lookOuter(L), t0, t1)) continue;
+        if (!lkSphere(o, d, lookOuter(L, R), t0, t1)) continue;
         t0 = max(t0, lo); t1 = min(t1, hi);
         if (t1 <= t0) continue;
         float g = lookShift(L.info.x, mix(a, b, .5f * (t0 + t1)), ray, G, R);
@@ -462,7 +522,8 @@ static void looksVolume(float3 a, float3 b, float lo, float hi, thread float3& c
     }
 }
 
-/// A look's surface hit at t on a→b: the photosphere or the planet's ground.
+/// A look's surface hit at t on a→b: the photosphere, the planet's ground, or a halogen planet's terrain (black seen from
+/// inside the rock, where the camera's first step starts in it).
 static void looksSurface(int which, float3 a, float3 b, float t, thread float3& col, thread float& Tr, thread float3& Tc, LookCtx X, Refs R, thread const Ray& ray, thread const Grav& G) {
     constant Look& L = R.looks[which];
     LookBody lb = lookBody(L, R); float3 o, d; lookSpace(L, lb, a, b, o, d);
@@ -470,7 +531,18 @@ static void looksSurface(int which, float3 a, float3 b, float t, thread float3& 
     float3 P = mix(a, b, t);
     float fp = X.pix * length(P - X.cam) / lb.rad / max(fabs(dot(q, V)), .08f);
     float3 c;
-    if (L.info.y == 1) c = starSurface(L, q, V, fp, X.time);
+    if (L.info.y == 2 && L.info.w >= 0) {
+        constant World& W = R.worlds[L.info.w];
+        c = 0.f;
+        float3 l, E; float ang;
+        if (!(X.first && t <= 0.f) && planetLight(L, lb, R, l, E, ang)) {
+            HalSeg s = halSeg(L, lb, W, o, d, a, X);
+            float tau = s.s0 + t * s.dl;
+            float3 N = halNormal(W, s.ov + s.dn * tau, s.anchored, X.pix * tau);
+            c = halGrey / M_PI_F * E * max(dot(N, l), 0.f);
+        }
+    }
+    else if (L.info.y == 1) c = starSurface(L, q, V, fp, X.time);
     else {
         float3 l, E; float ang;
         c = planetLight(L, lb, R, l, E, ang) ? planetGround(L, q, V, l, E, ang, fp, X.time) : float3(0.f);
@@ -485,7 +557,7 @@ static void drawPiece(float3 a, float3 b, float lo, float hi, thread float3& col
         float3 c0 = 0.f; meshSegment(a, b, lo, hi, c0, Tr, X.cam, R, X.gid, ray, G, sheet); col += Tc * c0;
         return;
     }
-    int which; float tl = looksSurfaceT(a, b, lo, hi, R, which);
+    int which; float tl = looksSurfaceT(a, b, lo, hi, X, R, which);
     float tFront = tl; Hit h;
     if (traceSeg(a, b, lo, tl, h, R)) tFront = h.t;           // an opaque mesh in front hides the air behind it
     looksVolume(a, b, lo, tFront, col, Tr, Tc, X, R, ray, G);

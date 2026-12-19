@@ -19,8 +19,10 @@ internal sealed unsafe class MetalCompute : IDisposable
     /// probes of code that is spliced into the kernel and must behave there as it does in the probe.</summary>
     public static MetalCompute WithKernelOptions(params string[] resources) => new(string.Join("\n", resources.Select(ReadResource)), true);
 
-    /// <summary>A library compiled from MSL source text (for checks of a struct's layout and the like).</summary>
-    public static MetalCompute FromSource(string source) => new(source, false);
+    /// <summary>A library compiled from MSL source text (for checks of a struct's layout and the like), without fast math,
+    /// or with the Kerr kernel's own options (for probes run from the kernel's whole source); pipelines are made for the
+    /// kernels whose names start with <paramref name="kernelPrefix"/> (all by default).</summary>
+    public static MetalCompute FromSource(string source, bool kernelOptions = false, string kernelPrefix = "") => new(source, kernelOptions, kernelPrefix);
 
     static string ReadResource(string resource)
     {
@@ -29,7 +31,7 @@ internal sealed unsafe class MetalCompute : IDisposable
         return new StreamReader(stream).ReadToEnd();
     }
 
-    MetalCompute(string source, bool kernelOptions)
+    MetalCompute(string source, bool kernelOptions, string kernelPrefix = "")
     {
         Device = Native.MTLCreateSystemDefaultDevice();
         if (Device == 0) throw new InvalidOperationException("No Metal device is available.");
@@ -53,6 +55,7 @@ internal sealed unsafe class MetalCompute : IDisposable
             for (nuint i = 0; i < count; i++)
             {
                 var name = ObjC.FromNSString(ObjC.Send(names, ObjC.Sel("objectAtIndex:"), i))!;
+                if (!name.StartsWith(kernelPrefix, StringComparison.Ordinal)) continue;
                 var fn = ObjC.Send(library, ObjC.Sel("newFunctionWithName:"), ObjC.NSString(name));
                 err = 0;
                 var pso = ObjC.Send(Device, ObjC.Sel("newComputePipelineStateWithFunction:error:"), fn, (nint)(&err));

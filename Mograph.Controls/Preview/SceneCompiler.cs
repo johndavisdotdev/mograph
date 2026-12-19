@@ -311,6 +311,7 @@ internal sealed class SceneCompiler
         _data.Instances = [.. instances]; _data.Materials = [.. mats];
         var looks = BodyLook.Pack(lookLayers, m => instIndex.TryGetValue(m, out var k) ? k : -1, meshLayers, ObjectSphere);
         _data.Looks = looks.Packed; _data.Worlds = looks.Worlds;
+        HalogenPack.AnchorAt(_data.Worlds, _data.Looks, _data.Instances, camera.Position);   // halogen planets: per frame, at the camera
         _data.Motion = [.. motion]; _data.HistK = histK; _data.HistW = histW; _data.HistLead = (float)lead;
 
         // ── lights ──

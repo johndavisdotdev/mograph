@@ -81,4 +81,37 @@ public static class HalogenPack
         g.Anchor = new Vector4(0, 0, 0, float.NaN);
         return g;
     }
+
+    /// <summary>Within this many planet radii of its centre the camera anchors a halogen planet (farther, its march is
+    /// unanchored: the footprint is coarse enough for float).</summary>
+    public const double AnchorRadii = 2;
+
+    /// <summary>
+    /// Every frame: anchor each halogen planet's world block at the camera (<paramref name="camera"/>, world units, double),
+    /// so the shader's first step marches from camRel, the camera less the anchor, computed here in double. The camera is
+    /// taken into the planet's object space through its instance's world-to-object transform (Matrix4x4.Invert of
+    /// ObjectToWorld, the very matrix the kernel uses), its entries widened to double, and scaled to planet radii by the
+    /// look's object radius. A camera <see cref="AnchorRadii"/> or more from the centre leaves the planet unanchored:
+    /// anchor.w = NaN, camRel and the octaves zero.
+    /// </summary>
+    internal static void AnchorAt(GpuWorld[] worlds, GpuLook[] looks, GpuInst[] instances, Vec3 camera)
+    {
+        foreach (var l in looks)
+        {
+            if (l.Info.Y != BodyLook.Planet || l.Info.W < 0 || l.Info.W >= worlds.Length || l.Info.X < 0 || l.Info.X >= instances.Length) continue;
+            ref var g = ref worlds[l.Info.W];
+            var m = instances[l.Info.X].W2O;
+            double x = camera.X, y = camera.Y, z = camera.Z, r = l.A.X;
+            var c = new D3(
+                (x * (double)m.M11 + y * (double)m.M21 + z * (double)m.M31 + m.M41) / r,
+                (x * (double)m.M12 + y * (double)m.M22 + z * (double)m.M32 + m.M42) / r,
+                (x * (double)m.M13 + y * (double)m.M23 + z * (double)m.M33 + m.M43) / r);
+            if (c.Length < AnchorRadii) HalogenTerrain.AnchorInto(ref g, g.GetPhys(0).X, c);
+            else
+            {
+                g.Anchor = new Vector4(0, 0, 0, float.NaN); g.CamRel = Vector4.Zero;
+                for (var k = 0; k < GpuWorld.Octaves; k++) g.SetOctave(k, default);
+            }
+        }
+    }
 }

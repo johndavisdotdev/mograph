@@ -1575,10 +1575,11 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
     const float pix = 2.f * u.tanY / u.res.y;
     float3 col = 0, guide = 0; float Tr = 1.f; bool done = false, escaped = false;
     float3 Tc = 1.f;                                   // colour the air of planet looks has let through (Tr is grey)
-    LookCtx LC; LC.cam = X; LC.pix = 2.f * u.tanY / u.res.y; LC.time = scene.time; LC.gid = gid;
+    LookCtx LC; LC.cam = X; LC.pix = 2.f * u.tanY / u.res.y; LC.time = scene.time; LC.gid = gid; LC.first = true;
     float3 dir = 0;
     for (int i = 0; i < u.steps && !done; i++) {
         float3 xp = ray.x; float sg0 = ray.sheet;
+        LC.first = i == 0;                                 // the step from the camera (a halogen planet's anchor, Bodies.metal)
         float4 em = 0; float te = 2.f;
         float Tp = ray.T;
         int s = st >= 0 ? stTrace(st, ray, em, te, cp, ch) : nb == 0 && nw == 0 && !nrm ? flatTrace(ray, em, te)

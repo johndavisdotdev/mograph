@@ -107,19 +107,25 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
         Device = Native.MTLCreateSystemDefaultDevice();
         if (Device == 0) throw new InvalidOperationException("No Metal device is available.");
         _queue = ObjC.Send(Device, ObjC.Sel("newCommandQueue"));
-        using var stream = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream("Mograph.Controls.Kerr.metal")
-            ?? throw new InvalidOperationException("The Kerr shader resource is missing.");
-        _source = new StreamReader(stream).ReadToEnd();
-        // the star and planet looks live in their own file, spliced in before the kernel
-        using (var bodies = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream("Mograph.Controls.Bodies.metal")
-            ?? throw new InvalidOperationException("The Bodies shader resource is missing."))
-            _source = _source.Replace("// @@BODIES@@", new StreamReader(bodies).ReadToEnd());
-        // the halogen world's helpers go in ahead of them
-        using (var halogen = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream("Mograph.Controls.Halogen.metal")
-            ?? throw new InvalidOperationException("The Halogen shader resource is missing."))
-            _source = _source.Replace("// @@HALOGEN@@", new StreamReader(halogen).ReadToEnd());
+        _source = KernelSource();
         var error = Build(SceneCompiler.Generate([]), "");
         if (error is not null) throw new InvalidOperationException("The Kerr shader did not compile: " + error);
+    }
+
+    /// <summary>The Kerr kernel's source as it is compiled, less the custom layers (their marker, <c>// @@CUSTOM_LAYERS@@</c>,
+    /// is still in it): Kerr.metal with the star and planet looks (Bodies.metal) and, ahead of them, the halogen world's
+    /// helpers (Halogen.metal, with its probe kernels) spliced in.</summary>
+    internal static string KernelSource()
+    {
+        static string Res(string name, string what)
+        {
+            using var s = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream(name)
+                ?? throw new InvalidOperationException($"The {what} shader resource is missing.");
+            return new StreamReader(s).ReadToEnd();
+        }
+        return Res("Mograph.Controls.Kerr.metal", "Kerr")
+            .Replace("// @@BODIES@@", Res("Mograph.Controls.Bodies.metal", "Bodies"))
+            .Replace("// @@HALOGEN@@", Res("Mograph.Controls.Halogen.metal", "Halogen"));
     }
 
     /// <summary>A new MTLCompileOptions (retained; the caller releases it) as the Kerr kernel is compiled: fast math on, the

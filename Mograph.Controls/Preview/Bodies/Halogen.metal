@@ -74,11 +74,22 @@ constant float halTurnPowLo[11][9] = {
 constant int halOctaves = 22;              // k = 0 … 21
 constant int halLand = 10;                 // octaves 0–10 shape the land (and may be warped); 11–21 are detail
 constant float halSlopeBound = 3.f;        // the march's L: a step is (altitude − height)/L, at least half a pixel
-constant int halMaxSteps = 4096;           // the march's step cap (the tests' rays take at most 2108)
-/// The footprint (planet radii, 23.7 m) under which an anchored height runs in df64. From it up the float height's error
-/// (measured: up to 0.36 m, on terrace risers in the rift walls) is under 1/50 of the footprint, so normals taken a
-/// footprint apart aren't grainy (HalogenTerrain.PreciseFootprint).
-constant float halPreciseFp = 7e-6f;
+constant int halMaxSteps = 4096;           // the march's step cap at a 1080p pixel, halBasePix (those rays take at most 2108)
+constant float halBasePix = 5.45e-4f;      // a 1080p pixel (rad): 60° across 1920 px
+constant int halMaxStepsCeil = 65536;      // the cap's ceiling, reached at a pixel 16 times finer than halBasePix
+/// The march's step cap for a pixel of pix radians: halMaxSteps · max(1, halBasePix/pix), up to halMaxStepsCeil. A finer
+/// pixel takes proportionally more of the half-pixel steps along a grazing ray (at 8K, 60° across 7680 px, a ray needs up
+/// to 4603). pix is floored first, so pix = 0 can't divide by zero or march for ever. (HalogenTerrain.MaxStepsFor.)
+static int halMaxStepsFor(float pix) {
+    float p = max(pix, 1e-9f);
+    return int(min(float(halMaxSteps) * max(1.f, halBasePix / p), float(halMaxStepsCeil)));
+}
+/// The footprint (planet radii, 6.78 m) under which an anchored height runs in df64. The float height's error is nearly
+/// constant in metres (measured: up to 0.35 m at every footprint from 0.2 m to 434 m, on terrace risers in the rift walls),
+/// because it comes from the float fraction of large lattice coordinates, not from the distance. So the gate sits where
+/// that error stops being a significant part of a pixel: fp is the pixel's own footprint at the sample (pix·t), and from
+/// this fp up the error is under a tenth of it, 5.2% here (HalogenTerrain.PreciseFootprint).
+constant float halPreciseFp = 2e-6f;
 
 // the layers' seeds (offsets of the integer lattice)
 constant int halLProv = 0, halLBelt = 1, halLRiftBelt = 2, halLRift = 3, halLStep = 4, halLDip = 5, halLRidge = 6,
@@ -343,7 +354,10 @@ static float2 halComposeD(constant World& W, float fp, float2 prov, float2 belt,
 
 /// The terrain height (km above the datum) in float, its detail faded at the footprint fp (planet radii). Unanchored, at
 /// unit direction q; anchored, at the direction whose offset from the anchor's is dq.
-static float halHeightKmF(constant World& W, float3 q, float3 dq, bool anchored, float fp) {
+/// Not inlined (nor halHeightKmD): the kernel reaches the heights from many places (the march's samples, for the frame
+/// and for the shadow rays, and the normal's three), and inlined copies of the 22 octaves took the Kerr kernel's pipeline
+/// from 9 s to 274 s to compile, cold; called, 16 s.
+__attribute__((noinline)) static float halHeightKmF(constant World& W, float3 q, float3 dq, bool anchored, float fp) {
     int seed = int(floor(W.phys[3].x + .5f));
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
         sRiftBelt = halLayer(seed, halLRiftBelt), sDip = halLayer(seed, halLDip), sStep = halLayer(seed, halLStep),
@@ -405,7 +419,7 @@ static float halHeightKmF(constant World& W, float3 q, float3 dq, bool anchored,
 
 /// The anchored height (km, df64) at the direction whose offset from the anchor's is dq (df64): halHeightKmF line for
 /// line, with every land octave's noise, the warp and the composition in df64 and the detail in float.
-static float2 halHeightKmD(constant World& W, HalD3 dq, float fp) {
+__attribute__((noinline)) static float2 halHeightKmD(constant World& W, HalD3 dq, float fp) {
     HAL_PRECISE
     int seed = int(floor(W.phys[3].x + .5f));
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
@@ -490,6 +504,13 @@ static float2 halAnchorFrameD(constant World& W, HalD3 p, thread HalD3& dq) {
     return dfDiv(r2m1, dfAddF(r, 1.f));
 }
 
+/// The terrain's shell (planet radii): (its floor, 1 km under the deepest rift; its top, 1 km over the highest peak), as
+/// HalogenTerrain.Shell.
+static float2 halShell(constant World& W) {
+    float R = W.phys[0].x;
+    return float2(1.f + (-W.phys[2].y - 1.f) / R, 1.f + (W.phys[2].x + 1.f) / R);
+}
+
 /// Whether an anchored height at footprint fp runs in df64.
 static bool halPrecise(bool anchored, float fp) { return anchored && fp < halPreciseFp; }
 
@@ -525,14 +546,15 @@ static float halClear(constant World& W, float3 o, float3 d, float t, bool ancho
 }
 
 /// March the ray o + d·t (planet radii; anchored, o is relative to the anchor) over [t0, t1] to the terrain: steps of
-/// clearance/L, at least half the pixel footprint pix·t, up to halMaxSteps; the first step that ends under the terrain
+/// clearance/L, at least half the pixel footprint pix·t, up to halMaxStepsFor(pix); the first step that ends under the terrain
 /// bisected 8 times, then a secant. Each sample's detail is faded at its own footprint. Returns whether it hit; t is the
 /// hit (or t1).
 static bool halMarchN(constant World& W, float3 o, float3 d, float t0, float t1, bool anchored, float pix, thread float& t, thread int& steps) {
     float ta = t0, ga = halClear(W, o, d, ta, anchored, pix * ta);
     steps = 0;
     if (ga <= 0.f) { t = ta; return true; }
-    while (ta < t1 && steps < halMaxSteps) {
+    int cap = halMaxStepsFor(pix);
+    while (ta < t1 && steps < cap) {
         float tb = min(ta + max(ga / halSlopeBound, pix * ta * .5f), t1);
         float gb = halClear(W, o, d, tb, anchored, pix * tb);
         steps++;
@@ -591,6 +613,15 @@ kernel void halogen_height_probe(constant int& n [[buffer(0)]], constant World* 
     out[i] = precise ? halHeightKmD(W, dq, a.w) : float2(halHeightKmF(W, hd3Hi(dq), hd3Hi(dq), true, a.w), 0.f);
 }
 
+/// Normals (halNormal). Per point two float4s: (x, y, z, footprint), (anchored, world, 0, 0); xyz is a point on or near
+/// the ground (its direction is what counts), or anchored that point relative to its world's anchor; out (normal, 0).
+kernel void halogen_normal_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
+    device const float4* in [[buffer(2)]], device float4* out [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    float4 a = in[2 * i], b = in[2 * i + 1];
+    out[i] = float4(halNormal(worlds[int(b.y)], a.xyz, b.x > .5f, a.w), 0.f);
+}
+
 /// Marches. Per ray three float4s: (o, t0), (d, t1), (pix, anchored, world, 0); out (t, hit, steps, 0).
 kernel void halogen_march_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
     device const float4* in [[buffer(2)]], device float4* out [[buffer(3)]], uint i [[thread_position_in_grid]]) {
@@ -603,13 +634,21 @@ kernel void halogen_march_probe(constant int& n [[buffer(0)]], constant World* w
 }
 
 /// halTurn, row-major (9 floats); halTurnPow (22 × 9); halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
-/// halPreciseFp.
+/// halPreciseFp, halBasePix, halMaxStepsCeil.
 kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     if (int(i) >= n) return;
     out[i] = i < 9 ? halTurn[i % 3][i / 3]
         : i < 207 ? halTurnPow[(i - 9) / 9][(i - 9) % 9]
         : i < 306 ? halTurnPowLo[(i - 207) / 9][(i - 207) % 9]
-        : i == 306 ? halSlopeBound : i == 307 ? float(halMaxSteps) : halPreciseFp;
+        : i == 306 ? halSlopeBound : i == 307 ? float(halMaxSteps) : i == 308 ? halPreciseFp
+        : i == 309 ? halBasePix : float(halMaxStepsCeil);
+}
+
+/// The march's step cap for each pixel size: in pix[i], out halMaxStepsFor(pix[i]).
+kernel void halogen_cap_probe(constant int& n [[buffer(0)]], device const float* pix [[buffer(1)]], device int* out [[buffer(2)]],
+    uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    out[i] = halMaxStepsFor(pix[i]);
 }
 
 /// The df64 primitives on pairs (a, b): out (TwoSum hi, lo, TwoProd hi, lo), (a/b hi, lo, √a hi, lo).
