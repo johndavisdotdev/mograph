@@ -115,7 +115,7 @@ internal sealed class SceneData
     /// <summary>The halogen planets' world blocks (buffer 23), in look order, ended by a zero entry.</summary>
     public GpuWorld[] Worlds = [default];
     /// <summary>The halogen planets' lake maps (buffer 24), one float array; <see cref="LakesVersion"/> changes when it does.</summary>
-    public float[] Lakes = [0f];
+    public float[] Lakes = HalogenLakes.None;
     public int LakesVersion;
 }
 
@@ -311,6 +311,8 @@ internal sealed class SceneCompiler
         _data.Instances = [.. instances]; _data.Materials = [.. mats];
         var looks = BodyLook.Pack(lookLayers, m => instIndex.TryGetValue(m, out var k) ? k : -1, meshLayers, ObjectSphere);
         _data.Looks = looks.Packed; _data.Worlds = looks.Worlds;
+        // the lake maps are cached by (world, seed), so an unchanged scene hands back the same array and nothing re-uploads
+        if (!ReferenceEquals(looks.Lakes, _data.Lakes)) { _data.Lakes = looks.Lakes; _data.LakesVersion++; }
         HalogenPack.AnchorAt(_data.Worlds, _data.Looks, _data.Instances, camera.Position);   // halogen planets: per frame, at the camera
         _data.Motion = [.. motion]; _data.HistK = histK; _data.HistW = histW; _data.HistLead = (float)lead;
 

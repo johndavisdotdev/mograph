@@ -163,16 +163,31 @@ public class HalogenTerrainTests(ITestOutputHelper log)
 
         /// <summary>halTurn, the shader's copy of Bodies.metal's lkTurn, row-major (9 floats); its table of Tᵏ, halTurnPow
         /// (22 × 9); the table's rest for the land octaves, halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
-        /// halPreciseFp, halBasePix and halMaxStepsCeil.</summary>
+        /// halPreciseFp, halBasePix and halMaxStepsCeil; then the strata's eight (halStrataKm, halStrataDip,
+        /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi).</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
             var r = new float[n];
             for (var i = 0; i < n; i++) r[i] = o[i];
             _m.Free(ob);
+            return r;
+        }
+
+        /// <summary>The lake map as the shader reads it (halogen_lake_probe). Per point two float4s: (x, y, z, 0) a unit
+        /// direction, (world, 0, 0, 0); out (level km, frozen, has a lake, the cell read).</summary>
+        public Vector4[] Lakes(GpuWorld[] worlds, float[] lakes, Vector4[] input)
+        {
+            int n = input.Length / 2;
+            var wb = Worlds(worlds); var lb = Floats(lakes.Length > 0 ? lakes : [0f]); var ib = Floats(input); var ob = _m.Buffer(n * 16);
+            var b = _m.Begin(); b.Run("halogen_lake_probe", n, n, wb, lb, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<Vector4>(ob);
+            var r = new Vector4[n];
+            for (var i = 0; i < n; i++) r[i] = o[i];
+            _m.Free(wb); _m.Free(lb); _m.Free(ib); _m.Free(ob);
             return r;
         }
 
@@ -221,7 +236,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
     /// <summary>The probes: Halogen.metal without fast math and with the kernel's own options, and the Kerr kernel's own
     /// library (its whole source and options).</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("macos")]
-    static Probe[] Probes() => [new(false), new(true), Probe.InKerrsLibrary()];
+    internal static Probe[] Probes() => [new(false), new(true), Probe.InKerrsLibrary()];
 
     [Fact]
     public void ProbeStructs_AreKerrs_AndTheTurnsAreLkTurns()
@@ -243,7 +258,11 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         Assert.Equal(HalogenTerrain.TurnPowersLo, turn[207..306]);
         Assert.Equal(HalogenTerrain.Turn, HalogenTerrain.TurnPowers.Skip(9).Take(9));
         Assert.Equal([HalogenTerrain.SlopeBound, HalogenTerrain.MaxSteps, HalogenTerrain.PreciseFootprint, HalogenTerrain.BasePix,
-            HalogenTerrain.MaxStepsCeiling], turn[306..]);
+            HalogenTerrain.MaxStepsCeiling], turn[306..311]);
+        // the strata's constants live on both sides, so the probe pins them (the standing rule, as GpuShell does the shell)
+        Assert.Equal([HalogenTerrain.StrataKm, HalogenTerrain.StrataDipKm, HalogenTerrain.StrataHard, HalogenTerrain.StrataAmp,
+            HalogenTerrain.StrataOctaves, HalogenTerrain.StrataFade, HalogenTerrain.StrataGateLo, HalogenTerrain.StrataGateHi],
+            turn[311..]);
     }
 
     [Fact]
@@ -785,10 +804,15 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         // height's error is nearly constant in metres — it comes from the float fraction of large lattice coordinates, not
         // from the distance — so the gate must be where that error stops being a significant part of a pixel: under a tenth
         // of the footprint. Below, the same places and cameras at every footprint of a doubling grid, float (mode 1) against
-        // df64 (mode 2), which is the very choice the gate makes; steep places (rift walls with their terrace risers, massif
-        // flanks) and random ones, 0 to 300 km from their anchors. PreciseFootprint must be the smallest footprint of the
-        // grid from which the error stays under a tenth, within the grid's own factor of 2: smaller wastes df64 over most of
-        // a frame (the measured cost is 3× the GPU time at 1080p, 6× at 8K), larger lets float error into a pixel.
+        // df64 (mode 2), which is the very choice the gate makes; steep places (rift walls with their strata risers, massif
+        // flanks) and random ones, 0 to 300 km from their anchors. PreciseFootprint must not be below the smallest footprint
+        // of the grid from which the error stays under a tenth — below it, float error gets into a pixel. Above it the gate
+        // only costs: df64 over a wider band than it needs (the measured cost is 3× the GPU time at 1080p, 6× at 8K), so the
+        // upper side is bounded too. It needs both: the strata that replaced the terrace profile cut the float error from
+        // 0.35 m worst to 0.092 m, which moved the threshold the measurement asks for from 1e-6 down to 2.5e-7, while
+        // Ruling AS pins the gate at 2e-6 — three doublings of headroom, all of it on the safe side, and the price is df64
+        // over a band three doublings wider than it needs. The upper side is held at those three doublings: it is there to
+        // catch a gate raised past what the ruling fixed, not to chase the measurement down.
         var rng = new Random(29);
         var places = SteepPlaces(rng, 60, 60, 1).Concat(Enumerable.Range(0, 120).Select(_ => RandomDir(rng))).ToList();
         double[] fps = [6.25e-8, 1.25e-7, 2.5e-7, 5e-7, 1e-6, 2e-6, 4e-6, 8e-6, 1.6e-5, 3.2e-5, 6.4e-5, 1.28e-4, 2.56e-4];
@@ -830,8 +854,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 Assert.True(k0 < fps.Length, $"{probe}: the float error is a tenth of the footprint or more at every footprint measured");
                 log.WriteLine($"{probe}: float stays under a tenth of the footprint from {fps[k0]:0.000e+00} ({fps[k0] * R * 1000:0.00} m) up; " +
                     $"PreciseFootprint is {HalogenTerrain.PreciseFootprint:0.000e+00} ({HalogenTerrain.PreciseFootprint * R * 1000:0.00} m)");
-                Assert.True(HalogenTerrain.PreciseFootprint >= .999 * fps[k0] && HalogenTerrain.PreciseFootprint <= 2 * fps[k0],
-                    $"{probe}: PreciseFootprint {HalogenTerrain.PreciseFootprint:0.000e+00} is not within the grid's factor of 2 of {fps[k0]:0.000e+00}, " +
+                Assert.True(HalogenTerrain.PreciseFootprint >= .999 * fps[k0] && HalogenTerrain.PreciseFootprint <= 8 * fps[k0],
+                    $"{probe}: PreciseFootprint {HalogenTerrain.PreciseFootprint:0.000e+00} is not within three doublings of {fps[k0]:0.000e+00}, " +
                     $"the smallest footprint from which the float error stays under a tenth of it");
             }
     }

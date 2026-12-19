@@ -51,12 +51,16 @@ public static class HalogenTerrain
         return (int)MathF.Min(MaxSteps * MathF.Max(1f, BasePix / p), MaxStepsCeiling);
     }
     /// <summary>The footprint (planet radii, 6.78 m) under which an anchored height runs in double-float (df64), not float
-    /// (halPreciseFp). The float height's error is nearly constant in metres — up to 0.35 m at every footprint from 0.21 m
-    /// to 434 m (measured on terrace risers in the rift walls, 0 to 300 km from the anchor; 99th percentile 0.17 m) — since
-    /// it comes from the float fraction of large lattice coordinates, not from the distance. So the gate is not an absolute
-    /// length but the point where that error stops being a significant part of a pixel: the footprint it is given is the
-    /// pixel's own footprint at the sample (pix·t), and from this footprint up the error is under a tenth of it (5.2% here,
-    /// against 10.3% one doubling below). No pixel size enters: pix·t already carries it.</summary>
+    /// (halPreciseFp). The float height's error is nearly constant in metres — up to 0.092 m at every footprint from 0.21 m
+    /// to 868 m (measured 0 to 300 km from the anchor; 99th percentile 0.06 m) — since it comes from the float fraction of
+    /// large lattice coordinates, not from the distance. So the gate is not an absolute length but the point where that
+    /// error stops being a significant part of a pixel: the footprint it is given is the pixel's own footprint at the
+    /// sample (pix·t), and from this footprint up the error is under a tenth of it (1.4% here). No pixel size enters:
+    /// pix·t already carries it.
+    /// The error used to be four times this (0.35 m), because the old terrace profile multiplied a slope — and with it the
+    /// height's own float error — by up to 3.3; the strata that replaced it add a bounded displacement instead. The gate
+    /// could now sit a doubling lower, at 5e-7, but Ruling AS pins it: it is a doubling more conservative than it needs to
+    /// be, which costs df64 over a wider band and is safe.</summary>
     public const float PreciseFootprint = 2e-6f;
 
     // The recipe's constants are the shader's floats (Halogen.metal writes them as float literals), so that the twin, in
@@ -72,8 +76,17 @@ public static class HalogenTerrain
     const double FloorEdge = .3f;                    // a canyon's flat floor reaches .3 of the way to its rim
     const double Alcove = 2;                         // alcoves cut back into the walls, in units of the rim distance
     const double Branch = .65f;                      // tributaries' depth, of the main canyons'
-    const double Dip = .4f;                          // the strata's slow dip (km)
     const double DetailAmp = .3f, DetailGain = .55f; // detail: amplitude at octave 6 (48 km), and per octave after
+
+    // The strata, after Terragen's Strata and Outcrops geometry: see halStrataKm in Halogen.metal, which carries the
+    // reasoning. Pinned to the shader's by GpuStrataConstants_MatchTheTwin.
+    public const float StrataKm = .3f;               // half the band: 300 m where the step layer is low, 600 m where high
+    public const float StrataDipKm = .4f;            // the bands' slow dip (km)
+    public const float StrataHard = .25f;            // the hard layer, a quarter of the band
+    public const float StrataAmp = .03f;             // its relief, as a fraction of the band it sits in
+    public const int StrataOctaves = 3;              // bands, each half the one before
+    public const float StrataFade = 2.5f;            // the footprint fade's slope, as every octave's
+    public const float StrataGateLo = .25f, StrataGateHi = .6f;   // the slope gate, on 4c(1−c) and m·ridge
 
     // the layers' seeds (offsets of the integer lattice)
     const int LProv = 0, LBelt = 1, LRiftBelt = 2, LRift = 3, LStep = 4, LDip = 5, LRidge = 6, LDetail = 7, LWarp = 8, LErode = 11,
@@ -261,6 +274,34 @@ public static class HalogenTerrain
         return Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erode, ridge / ridgeN, detail);
     }
 
+    /// <summary>
+    /// The hard layer's relief across one band, as a fraction of the band: nothing through the soft rock, a smooth rise
+    /// and fall over the lowest <see cref="StrataHard"/> of it. Zero in value and in slope at both edges of the layer and
+    /// so at both ends of the band, which is what makes the sum C1 in the height.
+    /// </summary>
+    public static double Hard(double fr)
+    {
+        var t = fr / StrataHard;
+        if (t >= 1) return 0;
+        var s = t * (1 - t);
+        return 16 * s * s;
+    }
+
+    /// <summary>The strata's displacement (km) at a height h (km), for bands of sigma km dipping through phi km.</summary>
+    public static double Strata(HalogenWorld w, double fp, double h, double sigma, double phi)
+    {
+        double r = (float)w.RadiusKm, sp = sigma, disp = 0;
+        for (var j = 0; j < StrataOctaves; j++)
+        {
+            var wk = Math.Clamp(2 - StrataFade * fp * r / sp, 0, 1);
+            if (wk <= 0) break;
+            var u = (h - phi) / sp;
+            disp += StrataAmp * sp * wk * Hard(u - Math.Floor(u));
+            sp *= .5;
+        }
+        return disp;
+    }
+
     /// <summary>The layers made into a height (km).</summary>
     static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch, double dome,
         double step, double dip, double erode, double ridge, double detail)
@@ -281,15 +322,10 @@ public static class HalogenTerrain
         var c2 = Branch * near * (1 - Smoothstep(.2f, 1, Math.Abs(branch) / (Tau2 * (.5 + near))));
         var c = Math.Max(c1, c2) * rm;
         h = Mix(h, -depth, c);
-        // strata: terraced walls, steps of 300–600 m, flat benches and steep risers, faded as the risers near the footprint
-        var sigma = .3f + .3f * Smoothstep(-.25f, .25f, step);
-        var phi = Dip * dip;
-        var u = (h - phi) / sigma;
-        var i = Math.Floor(u);
-        var fr = u - i;
-        var ht = phi + sigma * (i + Mix(fr, Smoothstep(.3f, .7f, fr), .85f));
-        var terrace = Smoothstep(.02f, .2f, c) * Math.Clamp(2 - 2416.0 * fp * 2.5, 0, 1);
-        h = Mix(h, ht, terrace);
+        // strata: the hard layer in each band stands proud of the softer rock around it, gated to where rock really
+        // outcrops: the canyon walls and the massif crests, not the plains or the canyon floors (see halCompose)
+        var gate = Smoothstep(StrataGateLo, StrataGateHi, Math.Max(4 * c * (1 - c), m * ridge));
+        if (gate > 0) h += gate * Strata(w, fp, h, StrataKm * (1 + Smoothstep(-.25f, .25f, step)), StrataDipKm * dip);
         // detail: rougher on the massifs and the canyon walls
         var rough = .6f + .6f * Math.Clamp(m * ridge + 4 * c * (1 - c), 0, 1);
         return h + rough * detail;

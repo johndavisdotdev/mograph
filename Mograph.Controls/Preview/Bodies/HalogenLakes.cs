@@ -1,0 +1,195 @@
+namespace Mograph.Controls.Preview.Bodies;
+
+/// <summary>
+/// Where chlorine stands on a halogen world. Every closed hollow in the terrain fills to the height of its lowest rim,
+/// the way water does, and the overflow runs on into the next hollow down; what is left is a map of pool surfaces. The
+/// filling is Barnes, Lehman and Mulla's priority-flood (2014), which is the same thing stated as an algorithm: start
+/// from the outlet, always step to the lowest cell seen so far, and raise every cell behind you to the height you had to
+/// climb to reach it.
+///
+/// The shader turns a level into liquid or frost by the air temperature at that level, not this class (see
+/// <see cref="HalogenAir.FrostLineKm"/>); the map is geometry.
+/// </summary>
+public static class HalogenLakes
+{
+    /// <summary>What the shader reads where a world carries no map at all: the GPU must not be handed a NaN, because the
+    /// kernel is built with fast math and may fold a NaN test away (Ruling B). In C# a cell with no lake is NaN.</summary>
+    public const float NoLake = -1e30f;
+
+    /// <summary>
+    /// A world's chlorine, cell by cell, on a longitude–latitude grid: rows from the south pole up, z the pole axis, as
+    /// <c>groundAlbedo</c>'s <c>q.z</c>.
+    /// <para><see cref="Level"/> is the pool's surface in km above the datum, NaN where nothing stands.</para>
+    /// <para><see cref="Spill"/> is the height the cell's basin fills to before it overflows — the filled surface, which is
+    /// the ground itself wherever the ground drains freely. <see cref="Depth"/> is how far the ground lies under that, so
+    /// <c>Spill - Depth</c> is the terrain and <c>Depth</c> is the cell's height below its local base level. Both come
+    /// out of the same flood as <see cref="Level"/> (Ruling AW), for the gas pools and the erosion filter to use without
+    /// flooding the planet a second time.</para>
+    /// </summary>
+    public sealed record Map(int Width, int Height, float[] Level, float[] Spill, float[] Depth)
+    {
+        /// <summary>What the shader reads: the spill surface, which is the pool's surface where a pool stands and the
+        /// ground itself where none does. Ground is wet where this is above it, so the shore comes out a contour of the
+        /// ground rather than of the map's own cells, and a cell with no lake needs no sentinel.</summary>
+        public float[] Shader => Spill;
+    }
+
+    /// <summary>The direction of a cell's centre: column i east from the prime meridian, row j north from the south pole.</summary>
+    public static D3 Direction(int width, int height, int i, int j)
+    {
+        var lat = -Math.PI / 2 + (j + .5) * Math.PI / height;
+        var lon = (i + .5) * 2 * Math.PI / width;
+        return new D3(Math.Cos(lat) * Math.Cos(lon), Math.Cos(lat) * Math.Sin(lon), Math.Sin(lat));
+    }
+
+    /// <summary>A cell's footprint, in planet radii: one cell across. The rows are <c>pi / height</c> apart everywhere,
+    /// which at the usual 2:1 grid is also the width of a cell on the equator.</summary>
+    public static double Footprint(int height) => Math.PI / height;
+
+    /// <summary>
+    /// Barnes, Lehman and Mulla's priority-flood: the depression-filled surface of a height grid. Every cell comes back at
+    /// its own height or at the height of the lowest rim that encloses it, whichever is greater.
+    /// <para>The flood starts at the grid's open edge, where the liquid leaves: the top and bottom rows always, and the
+    /// left and right columns unless <paramref name="wrapX"/> joins them.</para>
+    /// </summary>
+    public static float[] Fill(float[] heights, int w, int h, bool wrapX) => Fill(heights, w, h, wrapX, null);
+
+    /// <summary>
+    /// The priority-flood with the outlets named. A planet's longitude–latitude map has no edge to leave by — longitude
+    /// wraps and each polar row is a ring around its pole, so the grid is closed — and what stands in for one is the
+    /// planet's own base level: the single lowest cell, which everything drains towards and which holds no pool itself.
+    /// Pass it as the only outlet. (Seeding the polar rows instead would make the lowest of them a global sill and drown
+    /// every rift on the planet under one sea at that height.)
+    /// </summary>
+    public static float[] Fill(float[] heights, int w, int h, bool wrapX, IReadOnlyList<int>? outlets)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(w, 2);
+        ArgumentOutOfRangeException.ThrowIfLessThan(h, 2);
+        if (heights.Length != w * h) throw new ArgumentException($"a {w}x{h} grid wants {w * h} heights, not {heights.Length}", nameof(heights));
+
+        var filled = new float[w * h];
+        var closed = new bool[w * h];
+        var open = new PriorityQueue<int, float>();
+
+        void Push(int c, float at)
+        {
+            if (closed[c]) return;
+            closed[c] = true;
+            open.Enqueue(c, at);
+        }
+
+        if (outlets is null)
+        {
+            for (var x = 0; x < w; x++) { Push(x, heights[x]); Push((h - 1) * w + x, heights[(h - 1) * w + x]); }
+            if (!wrapX)
+                for (var y = 0; y < h; y++) { Push(y * w, heights[y * w]); Push(y * w + w - 1, heights[y * w + w - 1]); }
+        }
+        else foreach (var c in outlets) Push(c, heights[c]);
+
+        while (open.TryDequeue(out var c, out var level))
+        {
+            filled[c] = level;
+            int x0 = c % w, y0 = c / w;
+            for (var d = 0; d < 8; d++)
+            {
+                var dx = d switch { 0 or 4 or 5 => 1, 1 or 6 or 7 => -1, _ => 0 };
+                var dy = d switch { 2 or 4 or 6 => 1, 3 or 5 or 7 => -1, _ => 0 };
+                var y = y0 + dy;
+                if (y < 0 || y >= h) continue;
+                var x = x0 + dx;
+                if (x < 0 || x >= w) { if (!wrapX) continue; x = (x + w) % w; }
+                var nb = y * w + x;
+                if (!closed[nb]) Push(nb, Math.Max(heights[nb], level));
+            }
+        }
+        return filled;
+    }
+
+    /// <summary>The pool surface in each cell: the filled surface where it stands above the ground, NaN where it does not.</summary>
+    public static float[] LevelOf(float[] heights, float[] filled)
+    {
+        var level = new float[heights.Length];
+        for (var i = 0; i < level.Length; i++) level[i] = filled[i] > heights[i] ? filled[i] : float.NaN;
+        return level;
+    }
+
+    /// <summary>The world's heights on the grid, at a footprint of one cell, from the twin — the same numbers the shader
+    /// marches.</summary>
+    public static float[] Heights(HalogenWorld w, int width, int height)
+    {
+        var fp = Footprint(height);
+        var hs = new float[width * height];
+        Parallel.For(0, height, j =>
+        {
+            for (var i = 0; i < width; i++) hs[j * width + i] = (float)HalogenTerrain.HeightKm(w, Direction(width, height, i, j), fp);
+        });
+        return hs;
+    }
+
+    /// <summary>The world's chlorine: heights at a footprint of one cell, flooded with longitude wrapping.</summary>
+    public static Map Build(HalogenWorld w, int width = 3600, int height = 1800)
+    {
+        var hs = Heights(w, width, height);
+        var low = 0;
+        for (var i = 1; i < hs.Length; i++) if (hs[i] < hs[low]) low = i;
+        var filled = Fill(hs, width, height, true, [low]);
+        var depth = new float[hs.Length];
+        for (var i = 0; i < hs.Length; i++) depth[i] = filled[i] - hs[i];
+        return new Map(width, height, LevelOf(hs, filled), filled, depth);
+    }
+
+    /// <summary>The lake surface in each cell, in km above the datum, or NaN where there is none.</summary>
+    public static float[] Levels(HalogenWorld w, int width = 3600, int height = 1800) => Build(w, width, height).Level;
+
+
+    static readonly Lock Gate = new();
+    static readonly Dictionary<HalogenWorld, Map> Cached = [];
+    static readonly Queue<HalogenWorld> Order = new();
+
+    /// <summary>
+    /// The map for a world, built once. A world is its own key — <see cref="HalogenWorld"/> is a value, seed and all — so
+    /// the whole scene's worth of marching the twin 6.5 million times is paid on the first frame that shows the planet and
+    /// never again. Four worlds are kept.
+    /// </summary>
+    public static Map Of(HalogenWorld w, int width = 3600, int height = 1800)
+    {
+        lock (Gate)
+        {
+            if (Cached.TryGetValue(w, out var hit) && hit.Width == width && hit.Height == height) return hit;
+            var map = Build(w, width, height);
+            Cached[w] = map;
+            Order.Enqueue(w);
+            while (Order.Count > 4) Cached.Remove(Order.Dequeue());
+            return map;
+        }
+    }
+
+    /// <summary>The one float the shader reads when a scene holds no halogen planet, the same array every time, so that
+    /// nothing counts it as a change and re-uploads it.</summary>
+    public static readonly float[] None = [0f];
+
+    static float[]? _joined;
+    static float[][] _joinedOf = [];
+
+    /// <summary>Several worlds' maps end to end for the one lakes buffer, the same array again while the parts are the
+    /// same arrays — the buffer is 26 MB a world, and a frame that changed nothing must not upload it again.</summary>
+    public static float[] Join(IReadOnlyList<float[]> parts)
+    {
+        if (parts.Count == 0) return None;
+        if (parts.Count == 1) return parts[0];
+        lock (Gate)
+        {
+            if (_joined is not null && _joinedOf.Length == parts.Count)
+            {
+                var same = true;
+                for (var i = 0; i < parts.Count && same; i++) same = ReferenceEquals(_joinedOf[i], parts[i]);
+                if (same) return _joined;
+            }
+            var all = new float[parts.Sum(p => p.Length)];
+            var at = 0;
+            foreach (var p in parts) { p.CopyTo(all, at); at += p.Length; }
+            _joinedOf = [.. parts];
+            return _joined = all;
+        }
+    }
+}

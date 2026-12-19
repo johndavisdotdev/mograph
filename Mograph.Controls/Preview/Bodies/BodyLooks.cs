@@ -35,9 +35,10 @@ public static class BodyLook
     static Vector4 V(Vector3 v, float w = 0) => new(v, w);
     static Vector3 V3(double[] a, double k = 1) => new((float)(a[0] * k), (float)(a[1] * k), (float)(a[2] * k));
 
-    /// <summary>The looks in shader form (stars first, ended by a kind-0 entry), the light each star gives, and the world
-    /// blocks of the halogen planets (in look order, ended by a zero entry; one zero entry when there are none).</summary>
-    internal sealed record PackedLooks(GpuLook[] Packed, List<GpuLight> Lights, GpuWorld[] Worlds)
+    /// <summary>The looks in shader form (stars first, ended by a kind-0 entry), the light each star gives, the world
+    /// blocks of the halogen planets (in look order, ended by a zero entry; one zero entry when there are none) and their
+    /// lake maps end to end, which each world's <c>Lake</c> indexes into.</summary>
+    internal sealed record PackedLooks(GpuLook[] Packed, List<GpuLight> Lights, GpuWorld[] Worlds, float[] Lakes)
     {
         public void Deconstruct(out GpuLook[] packed, out List<GpuLight> lights) { packed = Packed; lights = Lights; }
     }
@@ -46,6 +47,7 @@ public static class BodyLook
         IReadOnlyList<MeshLayer> meshes, Func<MeshLayer, (Vector3 Centre, float Radius)> sphere)
     {
         var list = new List<GpuLook>(); var lights = new List<GpuLight>(); var worlds = new List<GpuWorld>();
+        var lakeParts = new List<float[]>(); var lakeAt = 0;
         MeshLayer? Mesh(BodyLookLayer b) => meshes.FirstOrDefault(m => m.Id == b.TargetLayerId);
         double firstTeff = 5772;
         foreach (var s in looks.OfType<StarLayer>())
@@ -99,7 +101,12 @@ public static class BodyLook
                 // a halogen planet's O₂ air is its physics', not the layer's density and scale height (the haze stays the layer's)
                 var hw = HalogenPack.WorldOf(p);
                 dens = (float)HalogenAir.AirDensityRelative(hw) * k * on; rayleighKm = HalogenAir.AirScaleHeightKm(hw, hw.DatumK);
-                world = worlds.Count; worlds.Add(HalogenPack.Pack(p, firstTeff));
+                var gw = HalogenPack.Pack(p, firstTeff);
+                // the chlorine the world's basins hold, built once per (world, seed) and kept
+                var lake = HalogenLakes.Of(hw);
+                gw.Lake = new LookInfo { X = lakeAt, Y = lake.Width, Z = lake.Height, W = 0 };
+                lakeParts.Add(lake.Shader); lakeAt += lake.Shader.Length;
+                world = worlds.Count; worlds.Add(gw);
             }
             list.Add(new GpuLook
             {
@@ -114,6 +121,6 @@ public static class BodyLook
         }
         list.Add(default);
         worlds.Add(default);                                         // the end entry
-        return new PackedLooks([.. list], lights, worlds.Count > 1 ? [.. worlds] : [default]);
+        return new PackedLooks([.. list], lights, worlds.Count > 1 ? [.. worlds] : [default], HalogenLakes.Join(lakeParts));
     }
 }

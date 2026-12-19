@@ -85,11 +85,28 @@ static int halMaxStepsFor(float pix) {
     return int(min(float(halMaxSteps) * max(1.f, halBasePix / p), float(halMaxStepsCeil)));
 }
 /// The footprint (planet radii, 6.78 m) under which an anchored height runs in df64. The float height's error is nearly
-/// constant in metres (measured: up to 0.35 m at every footprint from 0.2 m to 434 m, on terrace risers in the rift walls),
-/// because it comes from the float fraction of large lattice coordinates, not from the distance. So the gate sits where
-/// that error stops being a significant part of a pixel: fp is the pixel's own footprint at the sample (pix·t), and from
-/// this fp up the error is under a tenth of it, 5.2% here (HalogenTerrain.PreciseFootprint).
+/// constant in metres (measured: up to 0.092 m at every footprint from 0.2 m to 868 m), because it comes from the float
+/// fraction of large lattice coordinates, not from the distance. So the gate sits where that error stops being a
+/// significant part of a pixel: fp is the pixel's own footprint at the sample (pix·t), and from this fp up the error is
+/// under a tenth of it, 1.4% here (HalogenTerrain.PreciseFootprint).
 constant float halPreciseFp = 2e-6f;
+
+/// The strata, after Terragen's Strata and Outcrops geometry: a sequence of bands whose hard layer — a quarter of the
+/// band — resists erosion and stands proud of the softer rock above and below it, so the rock outcrops along the
+/// contours as alternating risers and treads. Octaves each halve the band, as Terragen's do.
+/// The relief is a fixed fraction of the band, which is what keeps the profile honest on gentle ground: the outcrop's
+/// width is the band divided by the slope, so where the ground is nearly level one band is spread over kilometres and
+/// the riser flattens out with it, instead of standing up as an escarpment across a plain. The amplitude is held under
+/// the point where the sum's slope could invert, so the strata multiply a slope by at most about 2 and the march's
+/// halSlopeBound still holds.
+constant float halStrataKm = .3f;          // half the band: 300 m where the step layer is low, 600 m where it is high
+constant float halStrataDip = .4f;         // the bands' slow dip (km), off the step layer
+constant float halStrataHard = .25f;       // the hard layer, a quarter of the band (Terragen's depth-to-spacing ratio)
+constant float halStrataAmp = .03f;        // its relief, as a fraction of the band it sits in
+constant int halStrataOcts = 3;            // bands, each half the one before
+constant float halStrataFade = 2.5f;       // the footprint fade's slope, as every octave's
+constant float halStrataGateLo = .25f;     // the slope gate: 4c(1−c) on the canyon walls, m·ridge on the massif crests
+constant float halStrataGateHi = .6f;
 
 // the layers' seeds (offsets of the integer lattice)
 constant int halLProv = 0, halLBelt = 1, halLRiftBelt = 2, halLRift = 3, halLStep = 4, halLDip = 5, halLRidge = 6,
@@ -291,6 +308,56 @@ static float2 halND(int3 c, HalD3 o, uint s) {
 // ── the height field ──
 
 /// The layers made into a height (km); HalogenTerrain.Compose.
+/// The hard layer's relief across one band, as a fraction of the band: nothing through the soft rock, a smooth rise and
+/// fall over the lowest halStrataHard of it. Zero in value and in slope at both edges of the layer and so at both ends of
+/// the band, which is what makes the sum C1 in the height — the bands meet without a step or a kink, wherever the band
+/// index changes.
+static float halHard(float fr) {
+    float t = fr / halStrataHard;
+    if (t >= 1.f) return 0.f;
+    float s = t * (1.f - t);
+    return 16.f * s * s;
+}
+
+/// The strata's displacement (km) at a height h (km), for bands of sigma km dipping through phi km: halStrataOcts bands,
+/// each half the one before and each faded out as its own outcrop nears the footprint fp (planet radii).
+static float halStrata(constant World& W, float fp, float h, float sigma, float phi) {
+    float R = W.phys[0].x, sp = sigma, disp = 0.f;
+    for (int j = 0; j < halStrataOcts; j++) {
+        float wk = clamp(2.f - halStrataFade * fp * R / sp, 0.f, 1.f);
+        if (wk <= 0.f) break;
+        float u = (h - phi) / sp;
+        disp += halStrataAmp * sp * wk * halHard(u - floor(u));
+        sp *= .5f;
+    }
+    return disp;
+}
+
+/// halHard in df64.
+static float2 halHardD(float2 fr) {
+    HAL_PRECISE
+    float2 t = dfDiv(fr, float2(halStrataHard, 0.f));
+    if (!dfLess(t, float2(1.f, 0.f))) return float2(0.f);
+    float2 s = dfMul(t, dfSub(float2(1.f, 0.f), t));
+    return dfMulF(dfMul(s, s), 16.f);
+}
+
+/// halStrata in df64, line for line.
+static float2 halStrataD(constant World& W, float fp, float2 h, float2 sigma, float2 phi) {
+    HAL_PRECISE
+    float R = W.phys[0].x;
+    float2 sp = sigma, disp = float2(0.f);
+    for (int j = 0; j < halStrataOcts; j++) {
+        float wk = clamp(2.f - halStrataFade * fp * R / sp.x, 0.f, 1.f);
+        if (wk <= 0.f) break;
+        float2 u = dfDiv(dfSub(h, phi), sp);
+        float fl = dfFloor(u);
+        disp = dfAdd(disp, dfMul(dfMulF(sp, halStrataAmp * wk), halHardD(dfAddF(u, -fl))));
+        sp = dfMulF(sp, .5f);
+    }
+    return disp;
+}
+
 static float halCompose(constant World& W, float fp, float prov, float belt, float riftBelt, float rift, float branch, float dome,
     float step, float dip, float erode, float ridge, float detail) {
     float peak = W.phys[2].x, depth = W.phys[2].y;
@@ -309,15 +376,11 @@ static float halCompose(constant World& W, float fp, float prov, float belt, flo
     float c2 = .65f * near * (1.f - smoothstep(.2f, 1.f, abs(branch) / (.05f * (.5f + near))));
     float c = max(c1, c2) * rm;
     h = mix(h, -depth, c);
-    // strata: terraced walls, steps of 300–600 m, flat benches and steep risers, faded as the risers near the footprint
-    float sigma = .3f + .3f * smoothstep(-.25f, .25f, step);
-    float phi = .4f * dip;
-    float u = (h - phi) / sigma;
-    float i = floor(u);
-    float fr = u - i;
-    float ht = phi + sigma * (i + mix(fr, smoothstep(.3f, .7f, fr), .85f));
-    float terrace = smoothstep(.02f, .2f, c) * clamp(2.f - 2416.f * fp * 2.5f, 0.f, 1.f);
-    h = mix(h, ht, terrace);
+    // strata: the hard layer in each band stands proud of the softer rock around it, gated to where rock really outcrops
+    // — the canyon walls, where the canyon mask is part way through its transition, and the massif crests the ridged
+    // multifractal carved. Not the plains or the canyon floors, where the regolith buries the rock.
+    float gate = smoothstep(halStrataGateLo, halStrataGateHi, max(4.f * c * (1.f - c), m * ridge));
+    if (gate > 0.f) h += gate * halStrata(W, fp, h, halStrataKm * (1.f + smoothstep(-.25f, .25f, step)), halStrataDip * dip);
     // detail: rougher on the massifs and the canyon walls
     float rough = .6f + .6f * clamp(m * ridge + 4.f * c * (1.f - c), 0.f, 1.f);
     return h + rough * detail;
@@ -340,14 +403,10 @@ static float2 halComposeD(constant World& W, float fp, float2 prov, float2 belt,
     float2 c2 = dfMul(dfMulF(near, .65f), dfSub(one, dfSmooth(.2f, 1.f, dfDiv(dfAbs(branch), dfMulF(dfAddF(near, .5f), .05f)))));
     float2 c = dfMul(dfMax(c1, c2), rm);
     h = dfMix(h, float2(-depth, 0.f), c);
-    float2 sigma = dfAddF(dfMulF(dfSmooth(-.25f, .25f, step), .3f), .3f);
-    float2 phi = dfMulF(dip, .4f);
-    float2 u = dfDiv(dfSub(h, phi), sigma);
-    float i = dfFloor(u);
-    float2 fr = dfAddF(u, -i);
-    float2 ht = dfAdd(phi, dfMul(sigma, dfAddF(dfMix(fr, dfSmooth(.3f, .7f, fr), float2(.85f, 0.f)), i)));
-    float2 terrace = dfMulF(dfSmooth(.02f, .2f, c), clamp(2.f - 2416.f * fp * 2.5f, 0.f, 1.f));
-    h = dfMix(h, ht, terrace);
+    float2 gate = dfSmooth(halStrataGateLo, halStrataGateHi, dfMax(dfMulF(dfMul(c, dfSub(one, c)), 4.f), dfMul(m, ridge)));
+    if (gate.x > 0.f)
+        h = dfAdd(h, dfMul(gate, halStrataD(W, fp, h, dfMulF(dfAddF(dfSmooth(-.25f, .25f, step), 1.f), halStrataKm),
+            dfMulF(dip, halStrataDip))));
     float2 rough = dfAddF(dfMulF(dfClamp01(dfAdd(dfMul(m, ridge), dfMulF(dfMul(c, dfSub(one, c)), 4.f))), .6f), .6f);
     return dfAdd(h, dfMulF(rough, detail));
 }
@@ -577,22 +636,95 @@ static bool halMarch(constant World& W, float3 o, float3 d, float t0, float t1, 
     return halMarchN(W, o, d, t0, t1, anchored, pix, t, steps);
 }
 
-/// The terrain's outward normal at p (on it; anchored, relative to the anchor), from the height's differences a footprint
-/// apart: at least 1 mm where the height is df64, 10 cm where it is anchored float, 10 m unanchored.
-static float3 halNormal(constant World& W, float3 p, bool anchored, float fp) {
+/// The terrain's outward normal at p (on it; anchored, relative to the anchor) and the curvature of its height there,
+/// from the height's central differences a footprint apart — at least 1 mm where the height is df64, 10 cm where it is
+/// anchored float, 10 m unanchored. Central, not one-sided: the twin's normal is the central difference, so this is the
+/// same definition on both sides, and a one-sided slope is out by half the second derivative times the step, which on the
+/// finest strata band was most of the degree the parity test allows.
+/// The curvature is the Laplacian over the same stencil, scaled by the footprint (so it is dimensionless and about the
+/// same size at every scale, and a material mask reads alike from orbit and from the ground): under 0 in a hollow, over 0
+/// on an edge.
+static float3 halNormalCurv(constant World& W, float3 p, bool anchored, float fp, thread float& curv,
+    thread HalD3& dq, thread float3& qOut, thread float& hKm) {
     HAL_PRECISE
     float R = W.phys[0].x;
     float3 q;
-    HalD3 dq;
     if (anchored) { halAnchorFrameD(W, hd3(p), dq); q = normalize(W.anchor.xyz + p); }
     else { q = normalize(p); dq = hd3(q); }
+    qOut = q;
     float3 e1 = normalize(cross(q, abs(q.x) < .9f ? float3(1, 0, 0) : float3(0, 1, 0))), e2 = cross(q, e1);
     float eps = max(fp, halPrecise(anchored, fp) ? 3e-10f : anchored ? 3e-8f : 3e-6f);
     float2 h0 = halHeightAt(W, dq, anchored, fp);
-    float2 d1 = dfSub(halHeightAt(W, hd3Add(dq, hd3(e1 * eps)), anchored, fp), h0);
-    float2 d2 = dfSub(halHeightAt(W, hd3Add(dq, hd3(e2 * eps)), anchored, fp), h0);
+    float2 p1 = halHeightAt(W, hd3Add(dq, hd3(e1 * eps)), anchored, fp);
+    float2 m1 = halHeightAt(W, hd3Add(dq, hd3(e1 * -eps)), anchored, fp);
+    float2 p2 = halHeightAt(W, hd3Add(dq, hd3(e2 * eps)), anchored, fp);
+    float2 m2 = halHeightAt(W, hd3Add(dq, hd3(e2 * -eps)), anchored, fp);
+    float2 d1 = dfSub(p1, m1), d2 = dfSub(p2, m2);
+    curv = (dfSub(dfAdd(p1, m1), dfMulF(h0, 2.f)).x + dfSub(dfAdd(p2, m2), dfMulF(h0, 2.f)).x) / (R * eps);
+    hKm = h0.x + h0.y;
     float r = 1.f + h0.x / R;
-    return normalize(r * q - (d1.x + d1.y) / (R * eps) * e1 - (d2.x + d2.y) / (R * eps) * e2);
+    return normalize(r * q - (d1.x + d1.y) / (2.f * R * eps) * e1 - (d2.x + d2.y) / (2.f * R * eps) * e2);
+}
+
+static float3 halNormal(constant World& W, float3 p, bool anchored, float fp) {
+    float curv, hKm; HalD3 dq; float3 q;
+    return halNormalCurv(W, p, anchored, fp, curv, dq, q, hKm);
+}
+
+/// The strata's bands at a point: the band's thickness sigma (km) and its dip phi (km) — the two layers of the height's
+/// own strata, so a colour band falls on the relief band the displacement raised. Two noises, not the height's twenty-two.
+static void halStrataBands(constant World& W, HalD3 dq, bool anchored, float fp, thread float& sigma, thread float& phi) {
+    int seed = int(floor(W.phys[3].x + .5f));
+    float3 v = hd3Hi(dq);
+    float f1 = 2.03f, f2 = 2.03f * 2.03f;
+    float w1 = clamp(2.f - f1 * fp * 2.5f, 0.f, 1.f), w2 = clamp(2.f - f2 * fp * 2.5f, 0.f, 1.f);
+    int3 c1 = anchored ? W.oct[1].cell.xyz : int3(0), c2 = anchored ? W.oct[2].cell.xyz : int3(0);
+    float3 y1 = halTurned(1, v), y2 = halTurned(2, v);
+    float3 o1 = anchored ? W.oct[1].frac.xyz + y1 : y1, o2 = anchored ? W.oct[2].frac.xyz + y2 : y2;
+    float dip = w1 * halN(c1, o1, halLayer(seed, halLDip)), st = w2 * halN(c2, o2, halLayer(seed, halLStep));
+    sigma = halStrataKm * (1.f + smoothstep(-.25f, .25f, st));
+    phi = halStrataDip * dip;
+}
+
+/// The slope the detail octaves the footprint has faded out would have carried, root mean square. Folded into the
+/// shading's roughness, so relief that is too fine to draw is still seen as roughness instead of turning glassy — and so
+/// nothing shimmers at the footprint where it fades. The detail's own roughness multiplier (.6 to 1.2 in halCompose) is
+/// taken as 1 here: the shading does not recompute the massif and canyon masks for it.
+static float halDroppedSlope(constant World& W, float fp) {
+    float R = W.phys[0].x, f = 1.f, a = .3f, s2 = 0.f;
+    for (int k = 0; k < halOctaves; k++) {
+        if (k >= 6) {
+            float wk = clamp(2.f - f * fp * 2.5f, 0.f, 1.f);
+            float g = a * f / R;                                  // the octave's own slope (km per km)
+            s2 += (1.f - wk) * (1.f - wk) * g * g;
+            a *= .55f;
+        }
+        f *= 2.03f;
+    }
+    return sqrt(s2);
+}
+
+/// A world's lake map at the unit direction q: the surface of the chlorine standing there (km above the datum), or
+/// The chlorine's spill surface at a direction: the pool's own surface where a pool stands, the ground itself where none
+/// does, halNoLake where the world carries no map. Ground is wet where this is above it, which is the test the march
+/// makes — so the shore is a contour of the ground and not of the map, and the map's 5.9 km cells do not draw their own
+/// staircase along it. Within a basin the surface is one number, so the bilinear reads it back exactly; it only slopes
+/// over the cell that crosses a sill, where the ground is at the sill anyway. The map is a longitude–latitude grid in
+/// object space, rows from the south pole up, z the pole axis, as groundAlbedo's q.z, cell centres at i + .5 and j + .5;
+/// lake is (offset into lakes, width, height, 0).
+constant float halNoLake = -1e30f;     // HalogenLakes.NoLake: a sentinel, not a NaN — the kernel has fast math (Ruling B)
+static float halSpillAt(constant World& W, device const float* lakes, float3 q) {
+    int wid = W.lake.y, hgt = W.lake.z;
+    if (wid <= 0 || hgt <= 0) return halNoLake;
+    float lat = asin(clamp(q.z, -1.f, 1.f)), lon = atan2(q.y, q.x);
+    if (lon < 0.f) lon += 2.f * M_PI_F;
+    float x = lon * (float(wid) / (2.f * M_PI_F)) - .5f, y = (lat + M_PI_F * .5f) * (float(hgt) / M_PI_F) - .5f;
+    float xf = floor(x), yf = floor(y);
+    int i0 = ((int(xf) % wid) + wid) % wid, i1 = (i0 + 1) % wid;        // longitude wraps
+    int j0 = clamp(int(yf), 0, hgt - 1), j1 = clamp(int(yf) + 1, 0, hgt - 1);
+    device const float* L = lakes + W.lake.x;
+    float a = mix(L[j0 * wid + i0], L[j0 * wid + i1], x - xf), b = mix(L[j1 * wid + i0], L[j1 * wid + i1], x - xf);
+    return mix(a, b, y - yf);
 }
 
 // ── probes (HalogenTerrainTests): Halogen.metal compiled on its own, after HalogenProbe.metal's copy of the structs ──
@@ -641,7 +773,33 @@ kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out 
         : i < 207 ? halTurnPow[(i - 9) / 9][(i - 9) % 9]
         : i < 306 ? halTurnPowLo[(i - 207) / 9][(i - 207) % 9]
         : i == 306 ? halSlopeBound : i == 307 ? float(halMaxSteps) : i == 308 ? halPreciseFp
-        : i == 309 ? halBasePix : float(halMaxStepsCeil);
+        : i == 309 ? halBasePix : i == 310 ? float(halMaxStepsCeil)
+        : i == 311 ? halStrataKm : i == 312 ? halStrataDip : i == 313 ? halStrataHard : i == 314 ? halStrataAmp
+        : i == 315 ? float(halStrataOcts) : i == 316 ? halStrataFade : i == 317 ? halStrataGateLo : halStrataGateHi;
+}
+
+/// The lake map as the shader reads it. Per point two float4s: (x, y, z, 0) a unit direction, (world, 0, 0, 0); out
+/// (level km, frozen, has a lake, the cell read). Frozen where the air at the lake's own level is below chlorine's
+/// triple point — that is, where the level is above the world's frost line, phys[1].w.
+/// Its own kernel rather than an output on halogen_height_probe: that one's float2 stride and its buffer arguments are
+/// read by six of HalogenTerrainTests' tests, and the lakes buffer is nothing to do with a height.
+kernel void halogen_lake_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
+    device const float* lakes [[buffer(2)]], device const float4* in [[buffer(3)]], device float4* out [[buffer(4)]],
+    uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    float4 a = in[2 * i], b = in[2 * i + 1];
+    constant World& W = worlds[int(b.x)];
+    float3 p = a.xyz;
+    float3 q = normalize(p);
+    float spill = halSpillAt(W, lakes, q);
+    bool map = spill > halNoLake * .5f;
+    float groundKm = (length(p) - 1.f) * W.phys[0].x;                   // the sample point's own altitude stands in for the ground
+    float lat = asin(clamp(q.z, -1.f, 1.f)), lon = atan2(q.y, q.x);
+    if (lon < 0.f) lon += 2.f * M_PI_F;
+    int j = clamp(int(floor((lat + M_PI_F * .5f) * (float(W.lake.z) / M_PI_F))), 0, W.lake.z - 1);
+    int c = clamp(int(floor(lon * (float(W.lake.y) / (2.f * M_PI_F)))), 0, W.lake.y - 1);
+    out[i] = float4(map ? spill : 0.f, map && spill > W.phys[1].w ? 1.f : 0.f, map && spill > groundKm ? 1.f : 0.f,
+        float(j * W.lake.y + c));
 }
 
 /// The march's step cap for each pixel size: in pix[i], out halMaxStepsFor(pix[i]).
