@@ -122,6 +122,15 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
         if (error is not null) throw new InvalidOperationException("The Kerr shader did not compile: " + error);
     }
 
+    /// <summary>A new MTLCompileOptions (retained; the caller releases it) as the Kerr kernel is compiled: fast math on, the
+    /// OS's default language version (MSL 3.2 on macOS 27). Probes that must behave as the kernel does compile with these.</summary>
+    internal static nint NewKernelCompileOptions()
+    {
+        var options = ObjC.Send(ObjC.Send(ObjC.objc_getClass("MTLCompileOptions"), ObjC.Sel("alloc")), ObjC.Sel("init"));
+        ObjC.Send(options, ObjC.Sel("setFastMathEnabled:"), 1);
+        return options;
+    }
+
     /// <summary>Compile with the custom layers' code spliced in; null on success, else the compiler's message.</summary>
     public string? Build(string customSource, string key)
     {
@@ -129,8 +138,7 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
         try
         {
             nint err = 0;
-            var options = ObjC.Send(ObjC.Send(ObjC.objc_getClass("MTLCompileOptions"), ObjC.Sel("alloc")), ObjC.Sel("init"));
-            ObjC.Send(options, ObjC.Sel("setFastMathEnabled:"), 1);
+            var options = NewKernelCompileOptions();
             var full = _source.Replace("// @@CUSTOM_LAYERS@@", customSource);
             if (Environment.GetEnvironmentVariable("MOGRAPH_DUMP_KERNEL") is { Length: > 0 } dump) File.WriteAllText(dump, full);
             var library = ObjC.Send(Device, ObjC.Sel("newLibraryWithSource:options:error:"), ObjC.NSString(full), options, (nint)(&err));

@@ -1,0 +1,554 @@
+using System.Diagnostics;
+using System.Numerics;
+using Mograph.Controls.Preview;
+using Mograph.Controls.Preview.Bodies;
+using Mograph.Controls.Preview.Relativity;
+using Xunit.Abstractions;
+
+namespace Mograph.Tests;
+
+/// <summary>
+/// The halogen planet's terrain: Halogen.metal's height field and ray march, compiled on their own with their probe kernels,
+/// against the C# twin (<see cref="HalogenTerrain"/>, in double). The anchor keeps metre detail exact at planet scale; the
+/// integer hash keeps it from repeating; the march meets the terrain where a fine march does, even at grazing angles.
+/// </summary>
+public class HalogenTerrainTests(ITestOutputHelper log)
+{
+    static readonly HalogenWorld W = new();            // 3390 km, peaks 25 km, rifts 9 km, seed 1
+    const double Pix = 5.45e-4;                        // rad: 1920 px over 60°
+    static double R => W.RadiusKm;
+
+    static D3 RandomDir(Random r)
+    {
+        while (true)
+        {
+            var v = new D3(2 * r.NextDouble() - 1, 2 * r.NextDouble() - 1, 2 * r.NextDouble() - 1);
+            var l = v.Length;
+            if (l > .1 && l <= 1) return v * (1 / l);
+        }
+    }
+
+    /// <summary>A random unit vector tangent to the sphere at q.</summary>
+    static D3 Tangent(D3 q, Random r)
+    {
+        var e1 = D3.Cross(q, Math.Abs(q.X) < .9 ? new D3(1, 0, 0) : new D3(0, 1, 0)).Normalized;
+        var e2 = D3.Cross(q, e1);
+        var a = 2 * Math.PI * r.NextDouble();
+        return e1 * Math.Cos(a) + e2 * Math.Sin(a);
+    }
+
+    /// <summary>A vector as the GPU gets it (each component rounded to float).</summary>
+    static D3 F(D3 v) => new((float)v.X, (float)v.Y, (float)v.Z);
+    static Vector4 V(D3 v, double w) => new((float)v.X, (float)v.Y, (float)v.Z, (float)w);
+
+    /// <summary>The world block: unanchored, or anchored at a camera (object space, planet radii).</summary>
+    static GpuWorld World(D3? camera = null)
+    {
+        var g = HalogenPack.Pack(W, 3100);
+        if (camera is { } c) HalogenTerrain.AnchorInto(ref g, W, c);
+        return g;
+    }
+
+    /// <summary>Where a ray from o (|o| inside the outer shell) leaves the shell: out through its top, or down into its
+    /// floor, whichever comes first (planet radii).</summary>
+    static double ShellEnd(D3 o, D3 d)
+    {
+        var (inner, outer) = HalogenTerrain.Shell(W);
+        double b = D3.Dot(o, d), c = D3.Dot(o, o);
+        var t = -b + Math.Sqrt(b * b - (c - outer * outer));
+        var disc = b * b - (c - inner * inner);
+        if (disc > 0 && -b - Math.Sqrt(disc) > 0) t = Math.Min(t, -b - Math.Sqrt(disc));
+        return t;
+    }
+
+    /// <summary>The fine reference march in double (ledger Ruling T): steps of max(1 m, a quarter pixel), each sample's
+    /// detail faded by the footprint pix·t as the probe's is, the first sign change bisected to the bottom.</summary>
+    static (bool Hit, double T) FineMarch(D3 o, D3 d, double t1, double pix)
+    {
+        double G(double t) { var p = o + d * t; var r = p.Length; return r - 1 - HalogenTerrain.HeightKm(W, p * (1 / r), pix * t) / R; }
+        double t0 = 0, g0 = G(0);
+        if (g0 <= 0) return (true, 0);
+        while (t0 < t1)
+        {
+            var t = Math.Min(t0 + Math.Max(1e-3 / R, .25 * pix * t0), t1);
+            if (G(t) <= 0)
+            {
+                double lo = t0, hi = t;
+                for (var i = 0; i < 40; i++) { var m = .5 * (lo + hi); if (G(m) > 0) lo = m; else hi = m; }
+                return (true, .5 * (lo + hi));
+            }
+            t0 = t;
+        }
+        return (false, t1);
+    }
+
+    /// <summary>Halogen.metal compiled on its own, with its probe kernels: without fast math, or with the Kerr kernel's
+    /// own compile options (fast math on), as it runs when spliced into the kernel.</summary>
+    sealed unsafe class Probe(bool kernelOptions) : IDisposable
+    {
+        readonly MetalCompute _m = kernelOptions
+            ? MetalCompute.WithKernelOptions("Mograph.Controls.HalogenProbe.metal", "Mograph.Controls.Halogen.metal")
+            : new("Mograph.Controls.HalogenProbe.metal", "Mograph.Controls.Halogen.metal");
+
+        public override string ToString() => kernelOptions ? "Kerr's options" : "no fast math";
+
+        nint Worlds(GpuWorld[] worlds)
+        {
+            var b = _m.Buffer(worlds.Length * sizeof(GpuWorld));
+            var p = MetalCompute.Ptr<GpuWorld>(b);
+            for (var i = 0; i < worlds.Length; i++) p[i] = worlds[i];
+            return b;
+        }
+        nint Floats<T>(T[] v) where T : unmanaged
+        {
+            var b = _m.Buffer(v.Length * sizeof(T));
+            var p = MetalCompute.Ptr<T>(b);
+            for (var i = 0; i < v.Length; i++) p[i] = v[i];
+            return b;
+        }
+
+        /// <summary>Heights (km; the probe's hi + lo). Per point two float4s: (x, y, z, footprint), (anchored, world, mode,
+        /// 0); xyz is the unit direction, or anchored the point relative to its world's anchor; mode 0 as the march
+        /// chooses, 1 float, 2 df64.</summary>
+        public double[] Heights(GpuWorld[] worlds, Vector4[] input)
+        {
+            int n = input.Length / 2;
+            var wb = Worlds(worlds); var ib = Floats(input); var ob = _m.Buffer(n * 8);
+            var b = _m.Begin(); b.Run("halogen_height_probe", n, n, wb, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<float>(ob);
+            var r = new double[n];
+            for (var i = 0; i < n; i++) r[i] = (double)o[2 * i] + o[2 * i + 1];
+            _m.Free(wb); _m.Free(ib); _m.Free(ob);
+            return r;
+        }
+
+        /// <summary>March results (t, hit, steps, 0). Per ray three float4s: (o, t0), (d, t1), (pix, anchored, world, 0).</summary>
+        public Vector4[] March(GpuWorld[] worlds, Vector4[] input)
+        {
+            int n = input.Length / 3;
+            var wb = Worlds(worlds); var ib = Floats(input); var ob = _m.Buffer(n * 16);
+            var b = _m.Begin(); b.Run("halogen_march_probe", n, n, wb, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<Vector4>(ob);
+            var r = new Vector4[n];
+            for (var i = 0; i < n; i++) r[i] = o[i];
+            _m.Free(wb); _m.Free(ib); _m.Free(ob);
+            return r;
+        }
+
+        /// <summary>halTurn, the shader's copy of Bodies.metal's lkTurn, row-major (9 floats); its table of Tᵏ, halTurnPow
+        /// (22 × 9); the table's rest for the land octaves, halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps and
+        /// halPreciseFp.</summary>
+        public float[] Turn()
+        {
+            const int n = 9 + 22 * 9 + 11 * 9 + 3;
+            var ob = _m.Buffer(n * 4);
+            var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
+            var o = MetalCompute.Ptr<float>(ob);
+            var r = new float[n];
+            for (var i = 0; i < n; i++) r[i] = o[i];
+            _m.Free(ob);
+            return r;
+        }
+
+        /// <summary>The df64 primitives on pairs (a, b): (TwoSum hi, lo, TwoProd hi, lo), (a/b hi, lo, √a hi, lo).</summary>
+        public Vector4[] Df(Vector2[] pairs)
+        {
+            int n = pairs.Length;
+            var ib = Floats(pairs); var ob = _m.Buffer(n * 32);
+            var b = _m.Begin(); b.Run("halogen_df_probe", n, n, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<Vector4>(ob);
+            var r = new Vector4[2 * n];
+            for (var i = 0; i < 2 * n; i++) r[i] = o[i];
+            _m.Free(ib); _m.Free(ob);
+            return r;
+        }
+
+        public void Dispose() => _m.Dispose();
+    }
+
+    /// <summary>Both probes: without fast math, and with the kernel's own options.</summary>
+    static Probe[] Probes() => [new(false), new(true)];
+
+    [Fact]
+    public void ProbeStructs_AreKerrs_AndTheTurnsAreLkTurns()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        static string Res(string name)
+        {
+            using var s = typeof(MetalKerrRenderer).Assembly.GetManifestResourceStream(name)!;
+            return new StreamReader(s).ReadToEnd();
+        }
+        static string Structs(string src) =>
+            System.Text.RegularExpressions.Regex.Replace(
+                string.Join("\n", src.Split('\n').Where(l => l.StartsWith("struct Octave") || l.StartsWith("struct World"))), @"\s+", " ");
+        Assert.Equal(Structs(Res("Mograph.Controls.Kerr.metal")), Structs(Res("Mograph.Controls.HalogenProbe.metal")));
+        using var probe = new Probe(false);
+        var turn = probe.Turn();
+        Assert.Equal(HalogenTerrain.Turn, turn[..9]);
+        Assert.Equal(HalogenTerrain.TurnPowers, turn[9..207]);
+        Assert.Equal(HalogenTerrain.TurnPowersLo, turn[207..306]);
+        Assert.Equal(HalogenTerrain.Turn, HalogenTerrain.TurnPowers.Skip(9).Take(9));
+        Assert.Equal([HalogenTerrain.SlopeBound, HalogenTerrain.MaxSteps, HalogenTerrain.PreciseFootprint], turn[306..]);
+    }
+
+    [Fact]
+    public void DoubleFloat_IsExact_UnderBothCompileOptions()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // TwoSum and TwoProd must be exact, and the division and root good to ~48 bits, also with the kernel's fast math
+        // (which, unprotected, folds TwoSum's error term to 0)
+        var rng = new Random(23);
+        var pairs = new Vector2[4096];
+        pairs[0] = new Vector2(1, 1e-8f);
+        for (var i = 1; i < pairs.Length; i++)
+            pairs[i] = new Vector2((float)((rng.NextDouble() + .01) * Math.Pow(2, rng.Next(-20, 20))), (float)((rng.NextDouble() - .5) * Math.Pow(2, rng.Next(-30, 20))));
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var r = probe.Df(pairs);
+                double worstDiv = 0, worstSqrt = 0; var worstAt = 0;
+                for (var i = 0; i < pairs.Length; i++)
+                {
+                    double a = pairs[i].X, b = pairs[i].Y;
+                    Assert.True((double)r[2 * i].X + r[2 * i].Y == a + b, $"{probe}: TwoSum({a:R}, {b:R}) = {r[2 * i].X:R} + {r[2 * i].Y:R}");
+                    Assert.True((double)r[2 * i].Z + r[2 * i].W == a * b, $"{probe}: TwoProd({a:R}, {b:R}) = {r[2 * i].Z:R} + {r[2 * i].W:R}");
+                    var div = Math.Abs(((double)r[2 * i + 1].X + r[2 * i + 1].Y) / (a / b) - 1);
+                    if (div > worstDiv) { worstDiv = div; worstAt = i; }
+                    worstSqrt = Math.Max(worstSqrt, Math.Abs(((double)r[2 * i + 1].Z + r[2 * i + 1].W) / Math.Sqrt(a) - 1));
+                }
+                log.WriteLine($"{probe}: TwoSum, TwoProd exact; worst relative error of a/b {worstDiv:E2} ({pairs[worstAt].X:R}/{pairs[worstAt].Y:R} = {r[2 * worstAt + 1].X:R} + {r[2 * worstAt + 1].Y:R}), of √a {worstSqrt:E2}");
+                Assert.True(worstDiv < 1e-13 && worstSqrt < 1e-13, $"{probe}: a/b to {worstDiv:E2}, √a to {worstSqrt:E2}");
+            }
+    }
+
+    [Fact]
+    public void GpuHeights_MatchTheTwin()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        const int n = 1000;
+        var rng = new Random(3);
+        var qs = Enumerable.Range(0, n).Select(_ => RandomDir(rng)).ToArray();
+        var worlds = qs.Select(q => World(q)).ToArray();
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                // unanchored: the direction as the GPU gets it, footprint 1e-4 radii (339 m)
+                var gu = probe.Heights([World()], qs.SelectMany(q => new[] { V(q, 1e-4), new Vector4(0, 0, 0, 0) }).ToArray());
+                var du = qs.Select((q, i) => Math.Abs(gu[i] - HalogenTerrain.HeightKm(W, F(q), 1e-4)) * 1000).ToArray();
+
+                // anchored at each point: the point relative to its anchor, footprint 1e-8 radii (3.4 cm), so in df64
+                var ga = probe.Heights(worlds, qs.SelectMany((q, i) => new[] { worlds[i].CamRel with { W = 1e-8f }, new Vector4(1, i, 0, 0) }).ToArray());
+                var da = qs.Select((q, i) => Math.Abs(ga[i] - HalogenTerrain.HeightKm(W, q, 1e-8)) * 1000).ToArray();
+
+                log.WriteLine($"{probe}: |GPU − twin|: unanchored worst {du.Max():0.0000} m, mean {du.Average():0.0000} m; anchored (df64) worst {da.Max() * 1000:0.0000} mm, mean {da.Average() * 1000:0.0000} mm");
+                Assert.True(du.Max() < .5, $"{probe}: unanchored: worst |GPU − twin| {du.Max():0.000} m");
+                Assert.True(da.Max() < .5, $"{probe}: anchored: worst |GPU − twin| {da.Max():0.000} m");
+            }
+    }
+
+    [Fact]
+    public void AnchoredAndUnanchored_Agree_WhereBothAreExact()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var rng = new Random(5);
+        var worlds = new List<GpuWorld>();
+        List<Vector4> anchored = [], plain = [];
+        for (var a = 0; a < 50; a++)
+        {
+            var cam = RandomDir(rng) * (1 + 20 * rng.NextDouble() / R);
+            var g = World(cam); worlds.Add(g);
+            var anchor = new D3(g.Anchor.X, g.Anchor.Y, g.Anchor.Z);
+            var qc = cam.Normalized;
+            for (var i = 0; i < 20; i++)
+            {
+                // a point within 50 km of the anchor (on the datum sphere; the height is a function of the direction)
+                var ang = 50 / R * Math.Sqrt(rng.NextDouble());
+                var p = (qc * Math.Cos(ang) + Tangent(qc, rng) * Math.Sin(ang)).Normalized;
+                anchored.Add(V(p - anchor, 2e-4)); anchored.Add(new Vector4(1, a, 0, 0));
+                plain.Add(V(p, 2e-4)); plain.Add(new Vector4(0, a, 0, 0));
+            }
+        }
+        using var probe = new Probe(false);
+        var ws = worlds.ToArray();
+        var ha = probe.Heights(ws, [.. anchored]);
+        var hu = probe.Heights(ws, [.. plain]);
+        var d = ha.Select((h, i) => Math.Abs(h - hu[i]) * 1000).ToArray();
+        log.WriteLine($"|anchored − unanchored| over {d.Length} points: worst {d.Max():0.0000} m, mean {d.Average():0.0000} m");
+        Assert.True(d.Max() < 1, $"worst |anchored − unanchored| {d.Max():0.000} m");
+    }
+
+    /// <summary>Steep places, found by sampling the twin: rift walls (below the plateaus, their terrace risers included) and
+    /// massif flanks (above 8 km), where the height's slope over 100 m is at least <paramref name="minSlope"/>.</summary>
+    static List<D3> SteepPlaces(Random rng, int walls, int flanks, double minSlope)
+    {
+        List<D3> w = [], f = [];
+        while (w.Count < walls || f.Count < flanks)
+        {
+            var q = RandomDir(rng);
+            var h = HalogenTerrain.HeightKm(W, q, 1e-6);
+            var isWall = h < -1 && h > -8.5 && w.Count < walls;
+            var isFlank = h > 8 && f.Count < flanks;
+            if (!isWall && !isFlank) continue;
+            var e1 = Tangent(q, rng); var e2 = D3.Cross(q, e1);
+            double s1 = HalogenTerrain.HeightKm(W, (q + e1 * (.1 / R)).Normalized, 1e-6) - h, s2 = HalogenTerrain.HeightKm(W, (q + e2 * (.1 / R)).Normalized, 1e-6) - h;
+            if (Math.Sqrt(s1 * s1 + s2 * s2) / .1 < minSlope) continue;
+            (isWall ? w : f).Add(q);
+        }
+        return [.. w, .. f];
+    }
+
+    [Fact]
+    public void TwoAnchors_GiveTheSameHeights()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // The anchor snaps to a new grid point every ~0.8 km of camera travel; a height that jumps there flickers in the film.
+        // At each steep place, two cameras ~1 km apart get different anchors; points within 2 km of the place, on the twin's
+        // terrain, are given to the GPU relative to each anchor, on a 2⁻³⁰-radius grid so both offsets are exact in float
+        // (the same point, to the bit, from either anchor). Their heights must agree within 1 mm.
+        var rng = new Random(19);
+        var sites = SteepPlaces(rng, 6, 6, 1);
+        var worlds = new List<GpuWorld>();
+        List<Vector4> fromA = [], fromB = [];
+        var twin = new List<double>();
+        const double Grid = 1.0 / (1 << 30);
+        foreach (var q in sites)
+        {
+            var h = HalogenTerrain.HeightKm(W, q, 1e-8);
+            var camA = q * (1 + (h + .5) / R);
+            GpuWorld a, b;
+            do
+            {
+                a = World(camA);
+                b = World(camA + Tangent(q, rng) * (1 / R));
+            } while (a.Anchor == b.Anchor);
+            D3 ancA = new(a.Anchor.X, a.Anchor.Y, a.Anchor.Z), ancB = new(b.Anchor.X, b.Anchor.Y, b.Anchor.Z);
+            int ia = worlds.Count; worlds.Add(a); worlds.Add(b);
+            for (var i = 0; i < 16; i++)
+            {
+                var ang = 2 / R * Math.Sqrt(rng.NextDouble());
+                var dir = (q * Math.Cos(ang) + Tangent(q, rng) * Math.Sin(ang)).Normalized;
+                var x0 = dir * (1 + HalogenTerrain.HeightKm(W, dir, 1e-8) / R) - ancA;
+                var pa = new D3(Math.Round(x0.X / Grid) * Grid, Math.Round(x0.Y / Grid) * Grid, Math.Round(x0.Z / Grid) * Grid);
+                var pb = pa + ancA - ancB;
+                Assert.Equal(pa, F(pa)); Assert.Equal(pb, F(pb));
+                fromA.Add(V(pa, 1e-8)); fromA.Add(new Vector4(1, ia, 0, 0));
+                fromB.Add(V(pb, 1e-8)); fromB.Add(new Vector4(1, ia + 1, 0, 0));
+                twin.Add(HalogenTerrain.HeightKm(W, (pa + ancA).Normalized, 1e-8));
+            }
+        }
+        var ws = worlds.ToArray();
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var ha = probe.Heights(ws, [.. fromA]);
+                var hb = probe.Heights(ws, [.. fromB]);
+                var d = ha.Select((x, i) => Math.Abs(x - hb[i]) * 1e6).ToArray();
+                var dt = ha.Select((x, i) => Math.Abs(x - twin[i]) * 1e6).ToArray();
+                var worstAt = Array.IndexOf(d, d.Max());
+                log.WriteLine($"{probe}: {d.Length} points at {sites.Count} steep places: |anchor A − anchor B| worst {d.Max():0.0000} mm (at {twin[worstAt]:0.000} km), mean {d.Average():0.0000} mm; |anchor A − twin| worst {dt.Max():0.0000} mm");
+                Assert.True(d.Max() < 1, $"{probe}: worst |anchor A − anchor B| {d.Max():0.000} mm");
+            }
+    }
+
+    [Fact]
+    public void Heights_StayInTheirBounds()
+    {
+        var rng = new Random(7);
+        double lo = double.MaxValue, hi = double.MinValue;
+        int above20 = 0, belowMinus5 = 0;
+        for (var i = 0; i < 100_000; i++)
+        {
+            var h = HalogenTerrain.HeightKm(W, RandomDir(rng), 1e-7);
+            lo = Math.Min(lo, h); hi = Math.Max(hi, h);
+            if (h > .8 * W.PeakKm) above20++;
+            if (h < -5) belowMinus5++;
+        }
+        log.WriteLine($"100,000 heights: {lo:0.000} to {hi:0.000} km; above {.8 * W.PeakKm} km: {above20}; below −5 km: {belowMinus5}");
+        Assert.True(lo >= -W.RiftKm - 1, $"lowest {lo} km");
+        Assert.True(hi <= W.PeakKm + 1, $"highest {hi} km");
+        Assert.True(hi >= .8 * W.PeakKm, $"highest {hi} km, under 0.8 of the peaks");
+    }
+
+    [Fact]
+    public void NoRepeats_AtMetreScale()
+    {
+        // ledger Ruling D: heights along 10 km are dominated by the massifs, so test the detail the hash makes: the residual
+        // after a 100 m running mean. If the integer hash repeated, the residual would correlate with itself at the period.
+        var rng = new Random(11);
+        const int n = 10_001, half = 50;
+        for (var line = 0; line < 3; line++)
+        {
+            var q0 = RandomDir(rng); var e = Tangent(q0, rng);
+            var h = new double[n];
+            for (var i = 0; i < n; i++) h[i] = HalogenTerrain.HeightKm(W, (q0 + e * (i * 1e-3 / R)).Normalized, 1e-9);
+            var res = new double[n - 2 * half];
+            for (var i = half; i < n - half; i++)
+            {
+                double s = 0;
+                for (var j = -half; j <= half; j++) s += h[i + j];
+                res[i - half] = h[i] - s / (2 * half + 1);
+            }
+            var mean = res.Average();
+            for (var i = 0; i < res.Length; i++) res[i] -= mean;
+            var v = res.Sum(x => x * x);
+            double worst = double.MinValue; var at = 0;
+            for (var lag = 51; lag <= res.Length / 2; lag++)
+            {
+                double c = 0;
+                for (var i = 0; i + lag < res.Length; i++) c += res[i] * res[i + lag];
+                c /= v * (res.Length - lag) / res.Length;
+                if (c > worst) { worst = c; at = lag; }
+            }
+            log.WriteLine($"line {line}: residual rms {Math.Sqrt(v / res.Length) * 1e5:0.00} cm; highest autocorrelation past 50 m {worst:0.000} at {at} m");
+            Assert.True(worst < .5, $"line {line}: autocorrelation {worst:0.000} at a lag of {at} m");
+        }
+    }
+
+    [Fact]
+    public void RaysHitTheTerrain_ToACentimetre()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // A camera at 10 km altitude, anchored, and a ray aimed at the twin's terrain point at 1 km and at 10 km range. The
+        // GPU gets the camera relative to its anchor, and the ray's direction, in float: so that the twin marches the very
+        // ray the GPU does, the camera is put where its float offset from the anchor puts it (under a millimetre away), and
+        // P is where that exact ray meets the twin's terrain (its fine march, bisected to the bottom): still a point of the
+        // twin's surface, but not the one aimed at, which the float ray misses by up to a millimetre (centimetres along a
+        // grazing ray). |hit − P| < 1 cm.
+        var rng = new Random(13);
+        var cams = new List<D3>(); var ds = new List<D3>(); var ps = new List<D3>(); var ranges = new List<double>(); var worlds = new List<GpuWorld>();
+        foreach (var range in new[] { 1.0, 10.0 })
+            for (var found = 0; found < 8;)
+            {
+                var q = RandomDir(rng);
+                var h = HalogenTerrain.HeightKm(W, q, Pix * range / R);
+                if (Math.Abs(10 - h) > .8 * range) continue;
+                var aim = q * (1 + h / R);
+                double rc = 1 + 10 / R, rho = range / R, pl = aim.Length;
+                var cb = (rc * rc - pl * pl - rho * rho) / (2 * rho * pl);
+                var world = World(aim + (q * cb + Tangent(q, rng) * Math.Sqrt(1 - cb * cb)) * rho);
+                var cam = new D3(world.Anchor.X, world.Anchor.Y, world.Anchor.Z) + new D3(world.CamRel.X, world.CamRel.Y, world.CamRel.Z);
+                var d = F((aim - cam).Normalized);
+                var (hit, t) = FineMarch(cam, d, ShellEnd(cam, d), Pix);
+                if (!hit || Math.Abs(t - rho) * R > 1e-3) continue;   // something else is in the way
+                cams.Add(cam); ds.Add(d); ps.Add(cam + d * t); ranges.Add(range); worlds.Add(world); found++;
+            }
+        var ws = worlds.ToArray();
+        var input = new List<Vector4>();
+        for (var i = 0; i < cams.Count; i++) { input.Add(ws[i].CamRel with { W = 0 }); input.Add(V(ds[i], ShellEnd(cams[i], ds[i]))); input.Add(new Vector4((float)Pix, 1, i, 0)); }
+        // the GPU's own height at (the float point nearest) P, against the twin's there: how much of a miss is the height
+        // field; and the ray's angle to the surface, which divides it
+        var pf = ps.Select((p, i) => F(p - new D3(ws[i].Anchor.X, ws[i].Anchor.Y, ws[i].Anchor.Z))).ToArray();
+        var twinAtP = pf.Select((p, i) => HalogenTerrain.HeightKm(W, (p + new D3(ws[i].Anchor.X, ws[i].Anchor.Y, ws[i].Anchor.Z)).Normalized, Pix * ranges[i] / R)).ToArray();
+        var incidence = ps.Select((p, i) =>
+        {
+            var q = p.Normalized; var e1 = Tangent(q, rng); var e2 = D3.Cross(q, e1);
+            double fp = Pix * ranges[i] / R, h0 = HalogenTerrain.HeightKm(W, q, fp);
+            double g1 = (HalogenTerrain.HeightKm(W, (q + e1 * (1e-3 / R)).Normalized, fp) - h0) / 1e-3, g2 = (HalogenTerrain.HeightKm(W, (q + e2 * (1e-3 / R)).Normalized, fp) - h0) / 1e-3;
+            var n = (q - e1 * g1 - e2 * g2).Normalized;
+            return Math.Asin(Math.Abs(D3.Dot(ds[i], n))) * 180 / Math.PI;
+        }).ToArray();
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var res = probe.March(ws, [.. input]);
+                var hg = probe.Heights(ws, pf.SelectMany((p, i) => new[] { V(p, Pix * ranges[i] / R), new Vector4(1, i, 0, 0) }).ToArray());
+                var worst = 0.0;
+                for (var i = 0; i < cams.Count; i++)
+                {
+                    var miss = (cams[i] + ds[i] * res[i].X - ps[i]).Length * R * 1e5;
+                    log.WriteLine($"{probe}: range {ranges[i],4} km: hit {res[i].Y}, steps {res[i].Z,4}, ray–surface angle {incidence[i],5:0.0}°, |hit − P| {miss:0.0000} cm, GPU − twin height at P {(hg[i] - twinAtP[i]) * 1e5:0.0000} cm");
+                    Assert.Equal(1, res[i].Y);
+                    worst = Math.Max(worst, miss);
+                }
+                Assert.True(worst < 1, $"{probe}: worst |hit − P| {worst:0.000} cm");
+            }
+    }
+
+    [Fact]
+    public void GrazingRays_HitWhereAFineMarchHits()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // ledger Ruling T: 2,000 rays (at most 2 may disagree), the reference stepping max(1 m, a quarter pixel)
+        const int n = 2000;
+        var rng = new Random(17);
+        var cams = new D3[n]; var ds = new D3[n]; var t1 = new double[n];
+        var worlds = new GpuWorld[n]; var input = new Vector4[3 * n];
+        for (var i = 0; i < n; i++)
+        {
+            // a camera 10 km above the datum, in the open air (over the massifs that reach 10 km, it would be inside one)
+            D3 q;
+            do q = RandomDir(rng); while (HalogenTerrain.HeightKm(W, q, 0) > 9.5);
+            cams[i] = q * (1 + 10 / R);
+            var el = (6 * rng.NextDouble() - 3) * Math.PI / 180;
+            ds[i] = F(Tangent(q, rng) * Math.Cos(el) + q * Math.Sin(el));
+            t1[i] = ShellEnd(cams[i], ds[i]);
+            worlds[i] = World(cams[i]);
+            input[3 * i] = worlds[i].CamRel with { W = 0 }; input[3 * i + 1] = V(ds[i], t1[i]); input[3 * i + 2] = new Vector4((float)Pix, 1, i, 0);
+        }
+        var clock = Stopwatch.StartNew();
+        var refs = new (bool Hit, double T)[n];
+        Parallel.For(0, n, i => refs[i] = FineMarch(cams[i], ds[i], t1[i], Pix));
+        clock.Stop();
+
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var res = probe.March(worlds, input);
+                int disagree = 0, hits = 0, capped = 0; double worstRel = 0, maxSteps = 0;
+                for (var i = 0; i < n; i++)
+                {
+                    var hit = res[i].Y > .5;
+                    maxSteps = Math.Max(maxSteps, res[i].Z);
+                    if (res[i].Z >= HalogenTerrain.MaxSteps) capped++;
+                    if (hit != refs[i].Hit) { disagree++; log.WriteLine($"{probe}: ray {i}: probe {(hit ? "hit" : "miss")} at {res[i].X * R:0.000} km ({res[i].Z} steps), fine march {(refs[i].Hit ? "hit" : "miss")} at {refs[i].T * R:0.000} km"); continue; }
+                    if (!hit) continue;
+                    hits++;
+                    var rel = Math.Abs(res[i].X - refs[i].T) / refs[i].T;
+                    if (rel > .01) log.WriteLine($"{probe}: ray {i}: probe hit at {res[i].X * R:0.000} km, fine march at {refs[i].T * R:0.000} km");
+                    worstRel = Math.Max(worstRel, rel);
+                }
+                log.WriteLine($"{probe}: {n} rays, {hits} hit in both; {disagree} disagree; worst hit-distance difference {worstRel:P3}; most steps {maxSteps} (cap {HalogenTerrain.MaxSteps}), {capped} at the cap; fine march {clock.Elapsed.TotalSeconds:0.0} s");
+                Assert.True(disagree <= 2, $"{probe}: {disagree} of {n} rays disagree on hit or miss");
+                Assert.True(worstRel < .01, $"{probe}: hit distances differ by up to {worstRel:P3}");
+                Assert.Equal(0, capped);
+            }
+    }
+
+    [Fact]
+    public void FloatHeights_BeyondThePreciseFootprint_AreWithinAFiftiethOfIt()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // An anchored height runs in df64 under the footprint PreciseFootprint and in float from it up; there the float
+        // height's error must be under 1/50 of the footprint, or normals taken a footprint apart turn grainy. The float
+        // error is worst where the height is most sensitive to the coarse noise, on the terrace risers of the rift walls,
+        // and hardly depends on the distance from the anchor: steep places and random ones, 0 to 300 km from their anchors
+        // (the footprint PreciseFootprint is 28 km from the camera at 1920 px over 60°, 112 km at 8K).
+        var rng = new Random(29);
+        var places = SteepPlaces(rng, 120, 120, 1).Concat(Enumerable.Range(0, 240).Select(_ => RandomDir(rng))).ToList();
+        double fp = HalogenTerrain.PreciseFootprint;
+        var worlds = new List<GpuWorld>(); var input = new List<Vector4>(); var twin = new List<double>(); var dist = new List<double>();
+        double[] kms = [0, 3, 30, 100, 300];
+        foreach (var q in places)
+            foreach (var km in kms)
+            {
+                var g = World((q * Math.Cos(km / R) + Tangent(q, rng) * Math.Sin(km / R)) * (1 + 10 / R));
+                var a = new D3(g.Anchor.X, g.Anchor.Y, g.Anchor.Z);
+                var p = F(q * (1 + HalogenTerrain.HeightKm(W, q, fp) / R) - a);
+                input.Add(V(p, fp)); input.Add(new Vector4(1, worlds.Count, 1, 0));
+                twin.Add(HalogenTerrain.HeightKm(W, (p + a).Normalized, fp));
+                worlds.Add(g); dist.Add(km);
+            }
+        var bound = fp * R * 1000 / 50;
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var h = probe.Heights([.. worlds], [.. input]);
+                var err = h.Select((x, i) => Math.Abs(x - twin[i]) * 1000).ToArray();
+                log.WriteLine($"{probe}: float heights at the footprint {fp * R * 1000:0.0} m, worst |GPU − twin| " +
+                    string.Join(", ", kms.Select(km => $"{err.Where((_, i) => dist[i] == km).Max():0.000} m at {km} km")) + $" from the anchor; bound {bound:0.000} m");
+                var sorted = err.OrderBy(x => x).ToArray();
+                log.WriteLine($"{probe}: {err.Length} heights: median {sorted[sorted.Length / 2]:0.0000} m, 99th percentile {sorted[(int)(sorted.Length * .99)]:0.0000} m, worst {sorted[^1]:0.0000} m");
+                Assert.True(err.Max() < bound, $"{probe}: worst float error {err.Max():0.000} m, over 1/50 of the footprint");
+            }
+    }
+}

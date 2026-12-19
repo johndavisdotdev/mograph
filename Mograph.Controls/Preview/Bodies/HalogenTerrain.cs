@@ -1,0 +1,335 @@
+using System.Numerics;
+
+namespace Mograph.Controls.Preview.Bodies;
+
+/// <summary>
+/// The halogen planet's terrain, the twin in double of Halogen.metal (line for line the same algorithm; the shader runs it
+/// in float): integer-hash gradient noise on a ladder of octaves, the height field built from it, and the anchor that
+/// keeps it exact near the camera.
+/// <para>
+/// Octave k of the ladder samples the noise at <c>Tᵏ q</c>: q the unit direction, T Bodies.metal's lkTurn (a rotation
+/// times 2.03), so octave k has 2.03ᵏ lattice cells per planet radius: 3390 km at k = 0, 2.8 km at k = 10 and 1.2 m at
+/// k = 21, the finest. Float can't hold a metre at planet scale, so when the camera is near, the CPU anchors every octave
+/// (<see cref="Anchor"/>): it computes the anchor direction's lattice cell and fraction in double, and the shader adds
+/// <c>Tᵏ dq</c>, dq the small, precise offset of the point's direction from the anchor's. Octaves 0–10 (wavelengths over
+/// 2 km) shape the land and may be domain-warped; octaves 11–21 are detail and never are.
+/// </para>
+/// <para>
+/// The height (km above the datum), as layers: provinces (−2 to +4 km); massifs, a ridged multifractal at ~200 km in
+/// mountain belts, peaks to <see cref="HalogenWorld.PeakKm"/>; rifts, canyons ~100 km wide along the warped zero lines of
+/// a noise, floors to −<see cref="HalogenWorld.RiftKm"/>, their walls eroded into alcoves and terraced into strata in
+/// steps of 300–600 m; and detail down to the pixel footprint. Every octave fades to its mean as its cells near the
+/// footprint, as lkFbm's do. The height stays within [−RiftKm − 1, PeakKm + 1] by construction.
+/// </para>
+/// </summary>
+public static class HalogenTerrain
+{
+    /// <summary>Octaves on the ladder (k = 0 … 21), all anchored when the camera is near.</summary>
+    public const int Octaves = 22;
+    /// <summary>The last octave that shapes the land (warped; 2.8 km); octaves above it are detail.</summary>
+    public const int Land = 10;
+    /// <summary>The march's slope bound L (halSlopeBound): a step is (altitude − height)/L, at least half a pixel. The
+    /// steepest slopes, terrace risers in the rift walls, reach about 3 (measured from 1 m to 10 km baselines); with L = 3 a
+    /// step can't pass through a crest, so massifs keep their silhouettes against the sky.</summary>
+    public const float SlopeBound = 3f;
+    /// <summary>The march's step cap (halMaxSteps): no test ray comes near it (at most 707 steps, a ray grazing the
+    /// terrain from 10 km up).</summary>
+    public const int MaxSteps = 2048;
+    /// <summary>The footprint (planet radii, 23.7 m) under which an anchored height runs in double-float (df64), not float
+    /// (halPreciseFp). The float height's error doesn't shrink with the footprint until the terraces fade (from 1.7e-4): it
+    /// is up to 0.36 m (measured on terrace risers in the rift walls, 0 to 300 km from the anchor; 99th percentile 0.12 m).
+    /// From this footprint up that is under 1/50 of it (0.47 m), so normals taken a footprint apart aren't grainy.</summary>
+    public const float PreciseFootprint = 7e-6f;
+
+    // The recipe's constants are the shader's floats (Halogen.metal writes them as float literals), so that the twin, in
+    // double, and the shader's double-float path compute the same function to ~1e-14.
+    const double Lacunarity = 2.03f;                 // octave frequency ratio
+    const double WarpAmp = .015f / 1.5f;             // the warp's first amplitude (planet radii; .015 over the octaves' 1.5)
+    const double ProvScale = .15f;                   // provinces: the fBm value that gives ±0.7 of the −2…+4 km range
+    const double BeltLo = -.04f, BeltHi = .12f;      // mountain belts where the belt noise rises through these
+    const double DomeHi = .22f;                      // a massif's dome is full where the dome noise reaches this
+    const double CrestTop = .8f;                     // km under the peak height that the highest crests reach
+    const double RiftLo = .05f, RiftHi = .15f;       // rift provinces where the rift-belt noise rises through these
+    const double Tau1 = .07f, Tau2 = .05f;           // the canyon fields' values at the rims: main canyons, tributaries
+    const double FloorEdge = .3f;                    // a canyon's flat floor reaches .3 of the way to its rim
+    const double Alcove = 2;                         // alcoves cut back into the walls, in units of the rim distance
+    const double Branch = .65f;                      // tributaries' depth, of the main canyons'
+    const double Dip = .4f;                          // the strata's slow dip (km)
+    const double DetailAmp = .3f, DetailGain = .55f; // detail: amplitude at octave 6 (48 km), and per octave after
+
+    // the layers' seeds (offsets of the integer lattice)
+    const int LProv = 0, LBelt = 1, LRiftBelt = 2, LRift = 3, LStep = 4, LDip = 5, LRidge = 6, LDetail = 7, LWarp = 8, LErode = 11,
+        LDome = 12, LBranch = 13;
+
+    /// <summary>lkTurn's entries, row-major, as the float the shader has: Bodies.metal's float3x3 of columns
+    /// (0, 1.6, 1.2), (−1.6, .72, −.96), (−1.2, −.96, 1.28), times 2.03/2 (halTurn in Halogen.metal is the same).</summary>
+    public static readonly IReadOnlyList<float> Turn = TurnEntries();
+    static readonly double T0 = Turn[0], T1 = Turn[1], T2 = Turn[2], T3 = Turn[3], T4 = Turn[4], T5 = Turn[5], T6 = Turn[6], T7 = Turn[7], T8 = Turn[8];
+
+    /// <summary>Tᵏ for k = 0 … 21, row-major, 9 entries an octave: each computed in double from <see cref="Turn"/>'s float
+    /// entries, then rounded to float. The shader turns a direction to octave k with one product by its table (halTurnPow),
+    /// not k products by T, whose float errors would grow with k (to a metre at planet scale).</summary>
+    public static readonly IReadOnlyList<float> TurnPowers = TurnPowerEntries(false);
+
+    /// <summary>The rest of Tᵏ for the land octaves k = 0 … <see cref="Land"/>: Tᵏ − <see cref="TurnPowers"/>, rounded to
+    /// float (halTurnPowLo). With it the shader's double-float path turns dq by Tᵏ to ~48 bits.</summary>
+    public static readonly IReadOnlyList<float> TurnPowersLo = TurnPowerEntries(true);
+
+    static float[] TurnPowerEntries(bool lo)
+    {
+        var r = new float[(lo ? Land + 1 : Octaves) * 9];
+        double[] m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        for (var k = 0; k < r.Length / 9; k++)
+        {
+            for (var i = 0; i < 9; i++) r[9 * k + i] = lo ? (float)(m[i] - (float)m[i]) : (float)m[i];
+            var n = new double[9];
+            for (var row = 0; row < 3; row++)
+                for (var col = 0; col < 3; col++)
+                    n[3 * row + col] = Turn[3 * row] * m[col] + Turn[3 * row + 1] * m[3 + col] + (double)Turn[3 * row + 2] * m[6 + col];
+            m = n;
+        }
+        return r;
+    }
+
+    static float[] TurnEntries()
+    {
+        const float s = 2.03f / 2f;
+        float[] cols = [0f, 1.6f, 1.2f, -1.6f, .72f, -.96f, -1.2f, -.96f, 1.28f];
+        var m = new float[9];
+        for (var row = 0; row < 3; row++) for (var col = 0; col < 3; col++) m[3 * row + col] = (float)(cols[3 * col + row] * s);
+        return m;
+    }
+
+    /// <summary>T·y.</summary>
+    static D3 Turned(D3 y) => new(T0 * y.X + T1 * y.Y + T2 * y.Z, T3 * y.X + T4 * y.Y + T5 * y.Z, T6 * y.X + T7 * y.Y + T8 * y.Z);
+
+    /// <summary>The shell the terrain lies in, as radii of the planet: [1 + (−RiftKm − 1)/R, 1 + (PeakKm + 1)/R].</summary>
+    public static (double Inner, double Outer) Shell(HalogenWorld w) => (1 + (-w.RiftKm - 1) / w.RadiusKm, 1 + (w.PeakKm + 1) / w.RadiusKm);
+
+    // ── noise ──
+
+    const float Inv32 = 1f / 4294967296f;
+
+    /// <summary>A layer's lattice offset s = seed·16 + layer; the lattice is shifted by int3(s·7919, s·104729, s·1299709).</summary>
+    static uint Layer(int seed, int layer) => unchecked((uint)(seed * 16 + layer));
+
+    /// <summary>
+    /// Gradient (Perlin) noise with the quintic fade at octave coordinate (x, y, z), within ±√3/2: the cell is floor of the
+    /// coordinate, offset by layer s's shift; each corner's gradient is normalize(float3(h)/2³² − .5) for h = PCG3D of the
+    /// corner (Jarzynski and Olano 2020: v = v·1664525 + 1013904223; v.x += v.y·v.z, …; v ^= v ≫ 16; v.x += v.y·v.z, …),
+    /// its components made in float exactly as the shader makes them (they are the lattice's constants), then normalized in
+    /// double. Written out in full, since the tests run a debug build, where the JIT inlines nothing.
+    /// </summary>
+    static double N(double x, double y, double z, uint s)
+    {
+        double cx = Math.Floor(x), cy = Math.Floor(y), cz = Math.Floor(z);
+        double fx = x - cx, fy = y - cy, fz = z - cz;
+        return Cell((int)cx, (int)cy, (int)cz, fx, fy, fz, s);
+    }
+
+    /// <summary>The noise at fraction f of the integer cell c (of layer s's lattice).</summary>
+    static double Cell(int cx, int cy, int cz, double fx, double fy, double fz, uint s)
+    {
+        uint bx, by, bz, hx, hy, hz;
+        double gx, gy, gz, l;
+        unchecked { bx = (uint)cx + s * 7919u; by = (uint)cy + s * 104729u; bz = (uint)cz + s * 1299709u; }
+        double ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10), uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+        unchecked
+        {
+            hx = (bx) * 1664525u + 1013904223u; hy = (by) * 1664525u + 1013904223u; hz = (bz) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n000 = (gx * (fx) + gy * (fy) + gz * (fz)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx + 1) * 1664525u + 1013904223u; hy = (by) * 1664525u + 1013904223u; hz = (bz) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n100 = (gx * (fx - 1) + gy * (fy) + gz * (fz)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx) * 1664525u + 1013904223u; hy = (by + 1) * 1664525u + 1013904223u; hz = (bz) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n010 = (gx * (fx) + gy * (fy - 1) + gz * (fz)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx + 1) * 1664525u + 1013904223u; hy = (by + 1) * 1664525u + 1013904223u; hz = (bz) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n110 = (gx * (fx - 1) + gy * (fy - 1) + gz * (fz)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx) * 1664525u + 1013904223u; hy = (by) * 1664525u + 1013904223u; hz = (bz + 1) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n001 = (gx * (fx) + gy * (fy) + gz * (fz - 1)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx + 1) * 1664525u + 1013904223u; hy = (by) * 1664525u + 1013904223u; hz = (bz + 1) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n101 = (gx * (fx - 1) + gy * (fy) + gz * (fz - 1)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx) * 1664525u + 1013904223u; hy = (by + 1) * 1664525u + 1013904223u; hz = (bz + 1) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n011 = (gx * (fx) + gy * (fy - 1) + gz * (fz - 1)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            hx = (bx + 1) * 1664525u + 1013904223u; hy = (by + 1) * 1664525u + 1013904223u; hz = (bz + 1) * 1664525u + 1013904223u;
+            hx += hy * hz; hy += hz * hx; hz += hx * hy; hx ^= hx >> 16; hy ^= hy >> 16; hz ^= hz >> 16; hx += hy * hz; hy += hz * hx; hz += hx * hy;
+            gx = (float)((float)hx * Inv32 - .5f); gy = (float)((float)hy * Inv32 - .5f); gz = (float)((float)hz * Inv32 - .5f); l = gx * gx + gy * gy + gz * gz;
+            var n111 = (gx * (fx - 1) + gy * (fy - 1) + gz * (fz - 1)) / Math.Sqrt(l > 1e-20 ? l : 1e-20);
+            double x00 = n000 + (n100 - n000) * ux, x10 = n010 + (n110 - n010) * ux, x01 = n001 + (n101 - n001) * ux, x11 = n011 + (n111 - n011) * ux;
+            double y0 = x00 + (x10 - x00) * uy, y1 = x01 + (x11 - x01) * uy;
+            return y0 + (y1 - y0) * uz;
+        }
+    }
+
+    static double Mix(double a, double b, double t) => a + (b - a) * t;
+    static double Smoothstep(double e0, double e1, double x) { var t = Math.Clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); }
+
+    static int SeedOf(HalogenWorld w) => (int)Math.Floor((double)(float)w.Seed + .5);
+
+    // ── the height field ──
+
+    /// <summary>The terrain height (km above the datum) at unit direction q, its detail faded at the footprint fp (planet
+    /// radii; 0 keeps every octave).</summary>
+    public static double HeightKm(HalogenWorld w, D3 q, double footprintRadii)
+    {
+        var fp = footprintRadii;
+        var seed = SeedOf(w);
+        uint sWarp = Layer(seed, LWarp), sProv = Layer(seed, LProv), sBelt = Layer(seed, LBelt), sRiftBelt = Layer(seed, LRiftBelt),
+            sDip = Layer(seed, LDip), sStep = Layer(seed, LStep), sRift = Layer(seed, LRift), sBranch = Layer(seed, LBranch),
+            sDome = Layer(seed, LDome), sErode = Layer(seed, LErode), sRidge = Layer(seed, LRidge), sDetail = Layer(seed, LDetail);
+        double yx, yy, yz, t0, t1, f, wk;
+
+        // the warp: three noises over octaves 1–2, a displacement (planet radii) of the land layers that are warped
+        double wx = 0, wy = 0, wz = 0, a = WarpAmp;
+        yx = q.X; yy = q.Y; yz = q.Z; f = 1;
+        for (var k = 0; k <= 2; k++)
+        {
+            wk = 2 - f * fp * 2.5; wk = wk < 0 ? 0 : wk > 1 ? 1 : wk;
+            if (k >= 1)
+            {
+                var aw = a * wk;
+                wx += aw * N(yx, yy, yz, sWarp); wy += aw * N(yx, yy, yz, sWarp + 1); wz += aw * N(yx, yy, yz, sWarp + 2);
+                a *= .5;
+            }
+            t0 = T0 * yx + T1 * yy + T2 * yz; t1 = T3 * yx + T4 * yy + T5 * yz; yz = T6 * yx + T7 * yy + T8 * yz; yx = t0; yy = t1;
+            f *= Lacunarity;
+        }
+
+        // the octaves; each layer's sum is normalized by its amplitudes' total, so a faded octave leaves its mean
+        double prov = 0, belt = 0, riftBelt = 0, rift = 0, branch = 0, dome = 0, step = 0, dip = 0, erode = 0, detail = 0;
+        double ridge = 0, ridgeW = 1, ridgeA = 1, ridgeN = 0, detailA = DetailAmp;
+        yx = q.X; yy = q.Y; yz = q.Z; f = 1;
+        for (var k = 0; k < Octaves; k++)
+        {
+            wk = 2 - f * fp * 2.5; wk = wk < 0 ? 0 : wk > 1 ? 1 : wk;
+            if (k > Land && wk <= 0) break;
+            double xx = yx + wx, xy = yy + wy, xz = yz + wz;                       // the warped coordinate
+            if (k <= 3) prov += wk * N(yx, yy, yz, sProv) * (k == 0 ? 1f / 1.875f : k == 1 ? .5f / 1.875f : k == 2 ? .25f / 1.875f : .125f / 1.875f);
+            if (k <= 2) belt += wk * N(yx, yy, yz, sBelt) * (k == 0 ? 1f / 1.75f : k == 1 ? .5f / 1.75f : .25f / 1.75f);
+            if (k <= 1) riftBelt += wk * N(yx, yy, yz, sRiftBelt) * (k == 0 ? 1f / 1.5f : .5f / 1.5f);
+            if (k == 1) dip = wk * N(yx, yy, yz, sDip);
+            if (k == 2) step = wk * N(yx, yy, yz, sStep);
+            if (k == 2 || k == 3) rift += wk * N(xx, xy, xz, sRift) * (k == 2 ? 1f / 1.4f : .4f / 1.4f);
+            if (k == 4 || k == 5) branch += wk * N(xx, xy, xz, sBranch) * (k == 4 ? 1f / 1.4f : .4f / 1.4f);
+            if (k >= 3 && k <= 5) dome += wk * N(xx, xy, xz, sDome) * (k == 3 ? 1f / 1.75f : k == 4 ? .5f / 1.75f : .25f / 1.75f);
+            if (k == 6 || k == 7) erode += wk * N(yx, yy, yz, sErode) * (k == 6 ? 1f / 1.5f : .5f / 1.5f);
+            if (k >= 5 && k <= Land)
+            {
+                // ridged multifractal (Musgrave): crests where the noise is 0, each octave weighted by the last one's crest
+                var r = 1 - 2 * Math.Abs(N(xx, xy, xz, sRidge));
+                r = r < 0 ? 0 : r;
+                r = (.4f + (r * r - .4f) * wk) * ridgeW;
+                ridge += ridgeA * r; ridgeN += ridgeA;
+                ridgeW = 2 * r > 1 ? 1 : 2 * r; ridgeA *= .5;
+            }
+            if (k >= 6) { detail += detailA * wk * N(yx, yy, yz, sDetail); detailA *= DetailGain; }
+            t0 = T0 * yx + T1 * yy + T2 * yz; t1 = T3 * yx + T4 * yy + T5 * yz; yz = T6 * yx + T7 * yy + T8 * yz; yx = t0; yy = t1;
+            t0 = T0 * wx + T1 * wy + T2 * wz; t1 = T3 * wx + T4 * wy + T5 * wz; wz = T6 * wx + T7 * wy + T8 * wz; wx = t0; wy = t1;
+            f *= Lacunarity;
+        }
+        return Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erode, ridge / ridgeN, detail);
+    }
+
+    /// <summary>The layers made into a height (km).</summary>
+    static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch, double dome,
+        double step, double dip, double erode, double ridge, double detail)
+    {
+        double peak = (float)w.PeakKm, depth = (float)w.RiftKm;    // as the shader has them
+        // provinces: −2 to +4 km
+        var pv = prov / ProvScale;
+        var P = 1 + 3 * pv / Math.Sqrt(1 + pv * pv);
+        // massifs: domes in the mountain belts, carved by the ridges, their crests up to CrestTop under the peak height
+        var m = Smoothstep(BeltLo, BeltHi, belt) * Smoothstep(0, DomeHi, dome);
+        var h = P + m * Math.Sqrt(m) * (.45f + .55f * ridge) * (peak - CrestTop - P);
+        // rifts: main canyons along the zero lines of the warped rift field, alcoves cut back into their walls, tributaries
+        // along the zero lines of a finer field near them; in rift provinces, seldom through the massifs
+        var rm = Smoothstep(RiftLo, RiftHi, riftBelt) * (1 - .8f * m);
+        var d1 = Math.Abs(rift) / Tau1;
+        var c1 = 1 - Smoothstep(FloorEdge, 1, d1 - Alcove * Math.Max(erode, 0));
+        var near = 1 - Smoothstep(1, 2.5, d1);
+        var c2 = Branch * near * (1 - Smoothstep(.2f, 1, Math.Abs(branch) / (Tau2 * (.5 + near))));
+        var c = Math.Max(c1, c2) * rm;
+        h = Mix(h, -depth, c);
+        // strata: terraced walls, steps of 300–600 m, flat benches and steep risers, faded as the risers near the footprint
+        var sigma = .3f + .3f * Smoothstep(-.25f, .25f, step);
+        var phi = Dip * dip;
+        var u = (h - phi) / sigma;
+        var i = Math.Floor(u);
+        var fr = u - i;
+        var ht = phi + sigma * (i + Mix(fr, Smoothstep(.3f, .7f, fr), .85f));
+        var terrace = Smoothstep(.02f, .2f, c) * Math.Clamp(2 - 2416.0 * fp * 2.5, 0, 1);
+        h = Mix(h, ht, terrace);
+        // detail: rougher on the massifs and the canyon walls
+        var rough = .6f + .6f * Math.Clamp(m * ridge + 4 * c * (1 - c), 0, 1);
+        return h + rough * detail;
+    }
+
+    // ── the anchor ──
+
+    /// <summary>
+    /// The anchor for a camera at <paramref name="cameraObject"/> (object space, planet radii): its direction rounded to a
+    /// 1/4096-radius grid (exact in float), with w = |anchor|² − 1 (computed in double; a small integer over 2²⁴, so exact
+    /// in float too); the camera relative to it (w its altitude in km); and every octave's lattice cell and fraction at the
+    /// anchor direction, in double, for the shader to add its precise Tᵏ·dq to. The fraction F goes as float hi + lo
+    /// (lo = F − hi, rounded) for the land octaves k = 0 … <see cref="Land"/>, whose noise the shader runs in double-float
+    /// near the camera: in the spare slots, lo.x in cell.w (as float bits), lo.y in frac.w, and lo.z in octave 22 + k/8,
+    /// slot k % 8 (cell.xyzw as float bits, then frac.xyzw). The World layout is unchanged.
+    /// </summary>
+    public static (Vector4 Anchor, Vector4 CamRel, GpuOctave[] Oct) Anchor(HalogenWorld w, D3 cameraObject)
+    {
+        var dir = cameraObject.Normalized;
+        var a = new D3(Math.Round(dir.X * 4096) / 4096, Math.Round(dir.Y * 4096) / 4096, Math.Round(dir.Z * 4096) / 4096);
+        var a2 = D3.Dot(a, a);
+        var rel = cameraObject - a;
+        var anchor = new Vector4((float)a.X, (float)a.Y, (float)a.Z, (float)(a2 - 1));
+        var camRel = new Vector4((float)rel.X, (float)rel.Y, (float)rel.Z, (float)((cameraObject.Length - 1) * w.RadiusKm));
+        var oct = new GpuOctave[GpuWorld.Octaves];
+        var loZ = new float[16];
+        var y = a * (1 / Math.Sqrt(a2));
+        for (var k = 0; k < Octaves; k++, y = Turned(y))
+        {
+            double cx = Math.Floor(y.X), cy = Math.Floor(y.Y), cz = Math.Floor(y.Z);
+            double fx = y.X - cx, fy = y.Y - cy, fz = y.Z - cz;
+            float hx = (float)fx, hy = (float)fy, hz = (float)fz;
+            bool land = k <= Land;
+            oct[k] = new GpuOctave
+            {
+                Cell = new LookInfo { X = (int)cx, Y = (int)cy, Z = (int)cz, W = land ? BitConverter.SingleToInt32Bits((float)(fx - hx)) : 0 },
+                Frac = new Vector4(hx, hy, hz, land ? (float)(fy - hy) : 0),
+            };
+            if (land) loZ[k] = (float)(fz - hz);
+        }
+        for (var j = 0; j < 2; j++)
+            oct[Octaves + j] = new GpuOctave
+            {
+                Cell = new LookInfo
+                {
+                    X = BitConverter.SingleToInt32Bits(loZ[8 * j]), Y = BitConverter.SingleToInt32Bits(loZ[8 * j + 1]),
+                    Z = BitConverter.SingleToInt32Bits(loZ[8 * j + 2]), W = BitConverter.SingleToInt32Bits(loZ[8 * j + 3]),
+                },
+                Frac = new Vector4(loZ[8 * j + 4], loZ[8 * j + 5], loZ[8 * j + 6], loZ[8 * j + 7]),
+            };
+        return (anchor, camRel, oct);
+    }
+
+    /// <summary>Anchor a world block at a camera (<see cref="Anchor"/>).</summary>
+    public static void AnchorInto(ref GpuWorld g, HalogenWorld w, D3 cameraObject)
+    {
+        var (anchor, camRel, oct) = Anchor(w, cameraObject);
+        g.Anchor = anchor; g.CamRel = camRel;
+        for (var i = 0; i < oct.Length; i++) g.SetOctave(i, oct[i]);
+    }
+}

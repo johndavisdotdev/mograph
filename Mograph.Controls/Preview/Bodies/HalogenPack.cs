@@ -19,7 +19,9 @@ public struct GpuOctave { public LookInfo Cell; public Vector4 Frac; }
 ///   anchor   xyz the anchor in object space, w |anchor|² − 1; w = NaN: the planet is not anchored
 ///   camRel   xyz camera − anchor in object space, w the camera's altitude km; zero when not anchored
 ///   lake     (offset into lakes, width, height, 0)
-///   oct[24]  per anchored octave
+///   oct[24]  per anchored octave k = 0 … 21: cell.xyz the anchor's lattice cell, frac.xyz its fraction (hi); for the land
+///            octaves (k ≤ 10) the fraction's rest (lo) in cell.w (as float bits), frac.w and slot k % 8 of oct[22 + k/8]
+///            (cell.xyzw as float bits, then frac.xyzw), for the df64 heights near the camera (HalogenTerrain.Anchor)
 /// </code>
 /// The arrays are fixed buffers of floats (the octaves' ints ride as float bits); the accessors read them as float4s.
 /// </summary>
@@ -58,9 +60,13 @@ public static class HalogenPack
 
     /// <summary>The world block of a halogen planet lit by a star of effective temperature <paramref name="teff"/>. It is
     /// unanchored (anchor.w = NaN, camRel and the octaves zero) until the geometry fills the anchor in per frame.</summary>
-    public static GpuWorld Pack(PlanetLayer p, double teff)
+    public static GpuWorld Pack(PlanetLayer p, double teff) => Pack(WorldOf(p), teff);
+
+    /// <summary>The world block of a halogen world lit by a star of effective temperature <paramref name="teff"/>, unanchored
+    /// (<see cref="HalogenTerrain.AnchorInto"/> anchors it at a camera).</summary>
+    public static GpuWorld Pack(HalogenWorld w, double teff)
     {
-        var w = WorldOf(p); var kn = HalogenTables.Kn;
+        var kn = HalogenTables.Kn;
         if (kn * 9 * 3 != 216) throw new InvalidOperationException($"halogen-tables.txt has K = {kn}; the world block holds 8 terms per channel");
         var g = new GpuWorld();
         var airH = HalogenAir.AirScaleHeightKm(w, w.DatumK);

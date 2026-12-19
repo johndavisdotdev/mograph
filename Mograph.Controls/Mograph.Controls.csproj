@@ -30,6 +30,7 @@
     <EmbeddedResource Include="Preview\Kerr.metal" LogicalName="Mograph.Controls.Kerr.metal" />
     <EmbeddedResource Include="Preview\Bodies\Bodies.metal" LogicalName="Mograph.Controls.Bodies.metal" />
     <EmbeddedResource Include="Preview\Bodies\Halogen.metal" LogicalName="Mograph.Controls.Halogen.metal" />
+    <EmbeddedResource Include="Preview\Bodies\HalogenProbe.metal" LogicalName="Mograph.Controls.HalogenProbe.metal" />
     <EmbeddedResource Include="Preview\Bodies\look-tables.txt" LogicalName="Mograph.Controls.look-tables.txt" />
     <EmbeddedResource Include="Preview\Bodies\halogen-tables.txt" LogicalName="Mograph.Controls.halogen-tables.txt" />
     <EmbeddedResource Include="Preview\Relativity\NR.metal" LogicalName="Mograph.Controls.Relativity.NR.metal" />

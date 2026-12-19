@@ -10,10 +10,17 @@ internal sealed unsafe class MetalCompute : IDisposable
     readonly Dictionary<string, (nint Pso, nuint Width)> _kernels = [];
     readonly List<nint> _buffers = [];
 
-    public MetalCompute(string resource) : this(ReadResource(resource), 0) { }
+    /// <summary>A library compiled from embedded shader resources, their sources concatenated in order: one file, or a
+    /// prelude and then a file that is otherwise spliced into a larger kernel (HalogenProbe.metal, then Halogen.metal).
+    /// Compiled without fast math.</summary>
+    public MetalCompute(params string[] resources) : this(string.Join("\n", resources.Select(ReadResource)), false) { }
+
+    /// <summary>As <see cref="MetalCompute(string[])"/>, but compiled with the Kerr kernel's own options (fast math on), for
+    /// probes of code that is spliced into the kernel and must behave there as it does in the probe.</summary>
+    public static MetalCompute WithKernelOptions(params string[] resources) => new(string.Join("\n", resources.Select(ReadResource)), true);
 
     /// <summary>A library compiled from MSL source text (for checks of a struct's layout and the like).</summary>
-    public static MetalCompute FromSource(string source) => new(source, 0);
+    public static MetalCompute FromSource(string source) => new(source, false);
 
     static string ReadResource(string resource)
     {
@@ -22,7 +29,7 @@ internal sealed unsafe class MetalCompute : IDisposable
         return new StreamReader(stream).ReadToEnd();
     }
 
-    MetalCompute(string source, int _)
+    MetalCompute(string source, bool kernelOptions)
     {
         Device = Native.MTLCreateSystemDefaultDevice();
         if (Device == 0) throw new InvalidOperationException("No Metal device is available.");
@@ -31,8 +38,13 @@ internal sealed unsafe class MetalCompute : IDisposable
         try
         {
             nint err = 0;
-            var options = ObjC.Send(ObjC.Send(ObjC.objc_getClass("MTLCompileOptions"), ObjC.Sel("alloc")), ObjC.Sel("init"));
-            ObjC.Send(options, ObjC.Sel("setFastMathEnabled:"), 0);
+            nint options;
+            if (kernelOptions) options = MetalKerrRenderer.NewKernelCompileOptions();
+            else
+            {
+                options = ObjC.Send(ObjC.Send(ObjC.objc_getClass("MTLCompileOptions"), ObjC.Sel("alloc")), ObjC.Sel("init"));
+                ObjC.Send(options, ObjC.Sel("setFastMathEnabled:"), 0);
+            }
             var library = ObjC.Send(Device, ObjC.Sel("newLibraryWithSource:options:error:"), ObjC.NSString(source), options, (nint)(&err));
             ObjC.Release(options);
             if (library == 0) throw new InvalidOperationException("The relativity shaders did not compile: " + ObjC.ErrorText(err));
