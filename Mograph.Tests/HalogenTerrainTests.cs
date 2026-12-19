@@ -228,7 +228,30 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         const int n = 1000;
         var rng = new Random(3);
         var qs = Enumerable.Range(0, n).Select(_ => RandomDir(rng)).ToArray();
-        var worlds = qs.Select(q => World(q)).ToArray();
+
+        // anchored, so in df64: points on the twin's terrain, random ones and steep ones (rift walls with their terrace
+        // risers, massif flanks), each seen from a camera 1 km above the terrain 0 to 43 km away, at the footprint
+        // pix·distance: out to where the gate still admits df64 (PreciseFootprint/Pix = 43.5 km at 1920 px over 60°)
+        var reach = HalogenTerrain.PreciseFootprint / Pix * R;
+        var pts = qs.Concat(SteepPlaces(rng, 100, 100, 1)).ToArray();
+        var worlds = new GpuWorld[pts.Length];
+        var input = new Vector4[2 * pts.Length];
+        var twin = new double[pts.Length]; var km = new double[pts.Length];
+        for (var i = 0; i < pts.Length; i++)
+        {
+            var q = pts[i];
+            km[i] = i % 10 == 0 ? 0 : .99 * reach * rng.NextDouble();
+            var fp = (float)Math.Max(1e-8, Pix * km[i] / R);
+            Assert.True(fp < HalogenTerrain.PreciseFootprint);
+            var p = q * (1 + HalogenTerrain.HeightKm(W, q, fp) / R);
+            var cq = (q * Math.Cos(km[i] / R) + Tangent(q, rng) * Math.Sin(km[i] / R)).Normalized;
+            worlds[i] = World(cq * (1 + (HalogenTerrain.HeightKm(W, cq, 1e-6) + 1) / R));
+            var a = new D3(worlds[i].Anchor.X, worlds[i].Anchor.Y, worlds[i].Anchor.Z);
+            var rel = F(p - a);
+            input[2 * i] = V(rel, fp); input[2 * i + 1] = new Vector4(1, i, 0, 0);       // mode 0: as the march chooses
+            twin[i] = HalogenTerrain.HeightKm(W, (rel + a).Normalized, fp);
+        }
+
         foreach (var probe in Probes())
             using (probe)
             {
@@ -236,13 +259,15 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 var gu = probe.Heights([World()], qs.SelectMany(q => new[] { V(q, 1e-4), new Vector4(0, 0, 0, 0) }).ToArray());
                 var du = qs.Select((q, i) => Math.Abs(gu[i] - HalogenTerrain.HeightKm(W, F(q), 1e-4)) * 1000).ToArray();
 
-                // anchored at each point: the point relative to its anchor, footprint 1e-8 radii (3.4 cm), so in df64
-                var ga = probe.Heights(worlds, qs.SelectMany((q, i) => new[] { worlds[i].CamRel with { W = 1e-8f }, new Vector4(1, i, 0, 0) }).ToArray());
-                var da = qs.Select((q, i) => Math.Abs(ga[i] - HalogenTerrain.HeightKm(W, q, 1e-8)) * 1000).ToArray();
+                var ga = probe.Heights(worlds, input);
+                var da = ga.Select((h, i) => Math.Abs(h - twin[i]) * 1e6).ToArray();
+                string Worst(Func<int, bool> which) { var v = da.Where((_, i) => which(i)).ToArray(); return $"{v.Max():0.0000} mm (mean {v.Average():0.0000})"; }
 
-                log.WriteLine($"{probe}: |GPU − twin|: unanchored worst {du.Max():0.0000} m, mean {du.Average():0.0000} m; anchored (df64) worst {da.Max() * 1000:0.0000} mm, mean {da.Average() * 1000:0.0000} mm");
+                log.WriteLine($"{probe}: |GPU − twin|: unanchored worst {du.Max():0.0000} m, mean {du.Average():0.0000} m");
+                log.WriteLine($"{probe}: anchored (df64) worst: random places {Worst(i => i < n)}, steep places {Worst(i => i >= n)}; " +
+                    $"0 to 10 km from the camera {Worst(i => km[i] < 10)}, 10 to 43 km {Worst(i => km[i] >= 10)}");
                 Assert.True(du.Max() < .5, $"{probe}: unanchored: worst |GPU − twin| {du.Max():0.000} m");
-                Assert.True(da.Max() < .5, $"{probe}: anchored: worst |GPU − twin| {da.Max():0.000} m");
+                Assert.True(da.Max() < 1, $"{probe}: anchored (df64): worst |GPU − twin| {da.Max():0.000} mm");
             }
     }
 
@@ -268,13 +293,16 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 plain.Add(V(p, 2e-4)); plain.Add(new Vector4(0, a, 0, 0));
             }
         }
-        using var probe = new Probe(false);
         var ws = worlds.ToArray();
-        var ha = probe.Heights(ws, [.. anchored]);
-        var hu = probe.Heights(ws, [.. plain]);
-        var d = ha.Select((h, i) => Math.Abs(h - hu[i]) * 1000).ToArray();
-        log.WriteLine($"|anchored − unanchored| over {d.Length} points: worst {d.Max():0.0000} m, mean {d.Average():0.0000} m");
-        Assert.True(d.Max() < 1, $"worst |anchored − unanchored| {d.Max():0.000} m");
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var ha = probe.Heights(ws, [.. anchored]);
+                var hu = probe.Heights(ws, [.. plain]);
+                var d = ha.Select((h, i) => Math.Abs(h - hu[i]) * 1000).ToArray();
+                log.WriteLine($"{probe}: |anchored − unanchored| over {d.Length} points: worst {d.Max():0.0000} m, mean {d.Average():0.0000} m");
+                Assert.True(d.Max() < 1, $"{probe}: worst |anchored − unanchored| {d.Max():0.000} m");
+            }
     }
 
     /// <summary>Steep places, found by sampling the twin: rift walls (below the plateaus, their terrace risers included) and
@@ -304,7 +332,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         // The anchor snaps to a new grid point every ~0.8 km of camera travel; a height that jumps there flickers in the film.
         // At each steep place, two cameras ~1 km apart get different anchors; points within 2 km of the place, on the twin's
         // terrain, are given to the GPU relative to each anchor, on a 2⁻³⁰-radius grid so both offsets are exact in float
-        // (the same point, to the bit, from either anchor). Their heights must agree within 1 mm.
+        // (the same point, to the bit, from either anchor). Their heights must agree within 1 mm, and match the twin's within
+        // 1 mm.
         var rng = new Random(19);
         var sites = SteepPlaces(rng, 6, 6, 1);
         var worlds = new List<GpuWorld>();
@@ -347,6 +376,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 var worstAt = Array.IndexOf(d, d.Max());
                 log.WriteLine($"{probe}: {d.Length} points at {sites.Count} steep places: |anchor A − anchor B| worst {d.Max():0.0000} mm (at {twin[worstAt]:0.000} km), mean {d.Average():0.0000} mm; |anchor A − twin| worst {dt.Max():0.0000} mm");
                 Assert.True(d.Max() < 1, $"{probe}: worst |anchor A − anchor B| {d.Max():0.000} mm");
+                Assert.True(dt.Max() < 1, $"{probe}: worst |anchor A − twin| {dt.Max():0.000} mm");
             }
     }
 
@@ -468,8 +498,14 @@ public class HalogenTerrainTests(ITestOutputHelper log)
     public void GrazingRays_HitWhereAFineMarchHits()
     {
         if (!OperatingSystem.IsMacOS()) return;
-        // ledger Ruling T: 2,000 rays (at most 2 may disagree), the reference stepping max(1 m, a quarter pixel)
-        const int n = 2000;
+        // ledger Ruling T: 2,000 rays (at most 2 may disagree), the reference stepping max(1 m, a quarter pixel). Ruling AB:
+        // the rays are within 3° of the visible horizon, dip = acos(R/(R + h)) below the horizontal (4.4° from 10 km), so
+        // half of them come down on the plains, rifts and terraced walls far off and the rest skim the land beyond the
+        // horizon, the march's longest. The half below the horizon meets the datum sphere, so about 1000 rays hit (1202
+        // with this draw, the rest on massifs); at least MinHits must hit in the reference, so the agreement is judged on
+        // real hits and a draw that drifts back to trivial misses fails.
+        const int n = 2000, MinHits = 1000;
+        var dip = Math.Acos(1 / (1 + 10 / R));
         var rng = new Random(17);
         var cams = new D3[n]; var ds = new D3[n]; var t1 = new double[n];
         var worlds = new GpuWorld[n]; var input = new Vector4[3 * n];
@@ -479,7 +515,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             D3 q;
             do q = RandomDir(rng); while (HalogenTerrain.HeightKm(W, q, 0) > 9.5);
             cams[i] = q * (1 + 10 / R);
-            var el = (6 * rng.NextDouble() - 3) * Math.PI / 180;
+            var el = -dip + (6 * rng.NextDouble() - 3) * Math.PI / 180;
             ds[i] = F(Tangent(q, rng) * Math.Cos(el) + q * Math.Sin(el));
             t1[i] = ShellEnd(cams[i], ds[i]);
             worlds[i] = World(cams[i]);
@@ -489,16 +525,19 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         var refs = new (bool Hit, double T)[n];
         Parallel.For(0, n, i => refs[i] = FineMarch(cams[i], ds[i], t1[i], Pix));
         clock.Stop();
+        var refHits = refs.Count(r => r.Hit);
+        log.WriteLine($"fine march: {refHits} of {n} rays hit, at {refs.Where(r => r.Hit).Min(r => r.T) * R:0.0} to {refs.Where(r => r.Hit).Max(r => r.T) * R:0.0} km; {clock.Elapsed.TotalSeconds:0.0} s");
+        Assert.True(refHits >= MinHits, $"only {refHits} of {n} rays hit in the reference march");
 
         foreach (var probe in Probes())
             using (probe)
             {
                 var res = probe.March(worlds, input);
-                int disagree = 0, hits = 0, capped = 0; double worstRel = 0, maxSteps = 0;
+                int disagree = 0, hits = 0, capped = 0, maxAt = 0; double worstRel = 0, maxSteps = 0;
                 for (var i = 0; i < n; i++)
                 {
                     var hit = res[i].Y > .5;
-                    maxSteps = Math.Max(maxSteps, res[i].Z);
+                    if (res[i].Z > maxSteps) { maxSteps = res[i].Z; maxAt = i; }
                     if (res[i].Z >= HalogenTerrain.MaxSteps) capped++;
                     if (hit != refs[i].Hit) { disagree++; log.WriteLine($"{probe}: ray {i}: probe {(hit ? "hit" : "miss")} at {res[i].X * R:0.000} km ({res[i].Z} steps), fine march {(refs[i].Hit ? "hit" : "miss")} at {refs[i].T * R:0.000} km"); continue; }
                     if (!hit) continue;
@@ -507,7 +546,12 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                     if (rel > .01) log.WriteLine($"{probe}: ray {i}: probe hit at {res[i].X * R:0.000} km, fine march at {refs[i].T * R:0.000} km");
                     worstRel = Math.Max(worstRel, rel);
                 }
-                log.WriteLine($"{probe}: {n} rays, {hits} hit in both; {disagree} disagree; worst hit-distance difference {worstRel:P3}; most steps {maxSteps} (cap {HalogenTerrain.MaxSteps}), {capped} at the cap; fine march {clock.Elapsed.TotalSeconds:0.0} s");
+                var order = Enumerable.Range(0, n).OrderByDescending(i => res[i].Z).Take(3).ToArray();
+                log.WriteLine($"{probe}: most steps " + string.Join(", ", order.Select(i => $"{res[i].Z} (ray {i}, {(res[i].Y > .5 ? "hit" : "miss")} at {res[i].X * R:0.0} km, el {Math.Asin(D3.Dot(ds[i], cams[i].Normalized)) * 180 / Math.PI:0.00}°)")));
+                var hs = Enumerable.Range(0, n).Where(i => res[i].Y > .5).Select(i => (double)res[i].Z).OrderBy(x => x).ToArray();
+                var ms = Enumerable.Range(0, n).Where(i => res[i].Y <= .5).Select(i => (double)res[i].Z).OrderBy(x => x).ToArray();
+                log.WriteLine($"{probe}: steps: hits median {hs[hs.Length / 2]}, 99th {hs[(int)(hs.Length * .99)]}, max {hs[^1]}; misses median {ms[ms.Length / 2]}, 99th {ms[(int)(ms.Length * .99)]}, max {ms[^1]}");
+                log.WriteLine($"{probe}: {n} rays, {hits} hit in both; {disagree} disagree; worst hit-distance difference {worstRel:P3}; most steps {maxSteps} (cap {HalogenTerrain.MaxSteps}; ray {maxAt}, {(res[maxAt].Y > .5 ? "a hit" : "a miss")} at {res[maxAt].X * R:0.0} km), {capped} at the cap");
                 Assert.True(disagree <= 2, $"{probe}: {disagree} of {n} rays disagree on hit or miss");
                 Assert.True(worstRel < .01, $"{probe}: hit distances differ by up to {worstRel:P3}");
                 Assert.Equal(0, capped);

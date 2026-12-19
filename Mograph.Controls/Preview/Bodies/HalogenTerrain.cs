@@ -32,9 +32,9 @@ public static class HalogenTerrain
     /// steepest slopes, terrace risers in the rift walls, reach about 3 (measured from 1 m to 10 km baselines); with L = 3 a
     /// step can't pass through a crest, so massifs keep their silhouettes against the sky.</summary>
     public const float SlopeBound = 3f;
-    /// <summary>The march's step cap (halMaxSteps): no test ray comes near it (at most 707 steps, a ray grazing the
-    /// terrain from 10 km up).</summary>
-    public const int MaxSteps = 2048;
+    /// <summary>The march's step cap (halMaxSteps), about twice what any test ray takes: at most 2108 steps, a ray from
+    /// 10 km up that skims the land beyond the visible horizon and misses it, out to 600 km (hits take at most 1112).</summary>
+    public const int MaxSteps = 4096;
     /// <summary>The footprint (planet radii, 23.7 m) under which an anchored height runs in double-float (df64), not float
     /// (halPreciseFp). The float height's error doesn't shrink with the footprint until the terraces fade (from 1.7e-4): it
     /// is up to 0.36 m (measured on terrace risers in the rift walls, 0 to 300 km from the anchor; 99th percentile 0.12 m).

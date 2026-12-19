@@ -74,7 +74,7 @@ constant float halTurnPowLo[11][9] = {
 constant int halOctaves = 22;              // k = 0 … 21
 constant int halLand = 10;                 // octaves 0–10 shape the land (and may be warped); 11–21 are detail
 constant float halSlopeBound = 3.f;        // the march's L: a step is (altitude − height)/L, at least half a pixel
-constant int halMaxSteps = 2048;           // the march's step cap (the tests' rays take at most 707)
+constant int halMaxSteps = 4096;           // the march's step cap (the tests' rays take at most 2108)
 /// The footprint (planet radii, 23.7 m) under which an anchored height runs in df64. From it up the float height's error
 /// (measured: up to 0.36 m, on terrace risers in the rift walls) is under 1/50 of the footprint, so normals taken a
 /// footprint apart aren't grainy (HalogenTerrain.PreciseFootprint).
