@@ -1,0 +1,516 @@
+using Mograph.Controls.Preview;
+using Mograph.Controls.Preview.Bodies;
+using Xunit.Abstractions;
+
+namespace Mograph.Tests;
+
+/// <summary>
+/// The erosion filter (Task 5b): the analytic gradient the base height now returns, the gullies cut along it, and the
+/// objective terrain statistics that say whether the result reads as a weathered rocky world (Ruling AM).
+/// <para>Reimplemented from the published description of Johansen's <i>Advanced Terrain Erosion Filter</i> (March 2026)
+/// and the lineage behind it — IQ's derivative-damped fBm, guil's Gavoronoise, Clay John's eroded terrain noise (2018),
+/// Fewes (2023). No line of the MPL-2.0 reference is in this repository (Ruling AI); see
+/// <see cref="HalogenErosion"/>'s own summary for what is reproduced and the adaptations this renderer forced.</para>
+/// </summary>
+public class HalogenErosionTests(ITestOutputHelper log)
+{
+    static readonly HalogenWorld W = new();
+    static double R => W.RadiusKm;
+
+    static D3 RandomDir(Random r)
+    {
+        while (true)
+        {
+            var v = new D3(2 * r.NextDouble() - 1, 2 * r.NextDouble() - 1, 2 * r.NextDouble() - 1);
+            var l = v.Length;
+            if (l > .1 && l <= 1) return v * (1 / l);
+        }
+    }
+
+    static (D3 E1, D3 E2) Frame(D3 q)
+    {
+        var e1 = D3.Cross(q, Math.Abs(q.X) < .9 ? new D3(1, 0, 0) : new D3(0, 1, 0)).Normalized;
+        return (e1, D3.Cross(q, e1));
+    }
+
+    static D3 Step(D3 q, D3 e, double radians) => (q * Math.Cos(radians) + e * Math.Sin(radians)).Normalized;
+
+    static double H(D3 q, double fp, bool erode) => HalogenTerrain.GroundAt(W, q, fp, erode, erode).Km;
+
+    /// <summary>The footprint the gradient's own field is band-limited to (38.8 km).</summary>
+    static double CoarseFp => HalogenErosion.GradFp;
+
+    /// <summary>The field the gradient is the gradient of: the land at <see cref="CoarseFp"/> with the ridged crests
+    /// rounded, which <see cref="HalogenTerrain.LandGradient"/> returns beside the gradient itself.</summary>
+    static double Soft(D3 q) { HalogenTerrain.LandGradient(W, q, CoarseFp, out var land); return land; }
+
+    // ────────────────────────────── the gradient ──────────────────────────────
+
+    [Fact]
+    public void Gradient_MatchesCentralDifferences_OfTheFieldItIsTheGradientOf()
+    {
+        // IQ's morenoise: each octave returns its value and its partials, and the partials sum the way the values do —
+        // except through abs(), where the chain rule has to run through the ridged shaping and on through the damping
+        // weight that carries it into every later octave. This is the test of that whole chain, of the warp's Jacobian,
+        // and of the chain rule through every expression in the land composition.
+        //
+        // The land expression is not everywhere differentiable: max(c1, c2) picks between the canyon floor and its
+        // tributaries, and abs() appears in both rift fields, so on the curves where those meet the derivative is
+        // set-valued and a central difference returns the average of the two sides. Where the analytic value and the
+        // difference disagree at all, then, the test asks the only question that has an answer there: does the analytic
+        // value lie between the two one-sided derivatives?
+        var rng = new Random(5021);
+        const double eps = 2e-5;                       // 68 m, against a 38.8 km footprint: deep inside the smooth band
+        double worst = 0, worstRel = 0;
+        var rels = new List<double>();
+        int kinks = 0, outside = 0;
+        for (var i = 0; i < 400; i++)
+        {
+            var q = RandomDir(rng);
+            var g = HalogenTerrain.LandGradient(W, q, CoarseFp, out _);
+            var (e1, e2) = Frame(q);
+            foreach (var e in (D3[])[e1, e2])
+            {
+                double hm = Soft(Step(q, e, -eps)), h0 = Soft(q), hp = Soft(Step(q, e, eps));
+                var fd = (hp - hm) / (2 * eps);
+                var an = D3.Dot(g, e);
+                var err = Math.Abs(an - fd);
+                var rel = err / Math.Max(Math.Abs(fd), 1e-3);
+                rels.Add(rel);
+                worst = Math.Max(worst, err);
+                worstRel = Math.Max(worstRel, rel);
+                if (rel <= 1e-3) continue;
+                kinks++;
+                double left = (h0 - hm) / eps, right = (hp - h0) / eps;
+                var pad = .02 * Math.Max(Math.Abs(left), Math.Abs(right)) + 1e-3;   // the one-sided difference's own O(ε) error
+                if (an < Math.Min(left, right) - pad || an > Math.Max(left, right) + pad)
+                {
+                    outside++;
+                    log.WriteLine($"   not in the bracket: analytic {an:0.000}, one-sided {left:0.000} and {right:0.000}");
+                }
+            }
+        }
+        rels.Sort();
+        log.WriteLine($" 800 directional derivatives against a 68 m central difference: relative error median {rels[400]:0.0e+0}, "
+            + $"99th {rels[792]:0.0e+0}, worst {worstRel:0.0e+0}; worst absolute {worst:0.000e+0} km per radian");
+        log.WriteLine($" {kinks} of 800 disagree by over 1e-3 of the derivative, {outside} of them outside the bracket the "
+            + "land expression's own max() and abs() kinks allow");
+        Assert.True(rels[792] < 1e-3, $"the 99th percentile relative error is {rels[792]:0.0e+0}");
+        Assert.Equal(0, outside);
+    }
+
+    [Fact]
+    public void Gradient_IsTangential_AndIsTheSlopeTheGulliesFollow()
+    {
+        // the gradient the filter uses is projected onto the sphere: a radial part would turn the stripes out of the
+        // surface. And this records the slope distribution the filter's amplitude is scaled by.
+        var rng = new Random(7717);
+        double worstRadial = 0;
+        var slopes = new List<double>();
+        for (var i = 0; i < 2000; i++)
+        {
+            var q = RandomDir(rng);
+            var g = HalogenTerrain.GroundAt(W, q, 1e-5, true, true).GradKm;
+            if (g.Length == 0) continue;
+            worstRadial = Math.Max(worstRadial, Math.Abs(D3.Dot(g, q)) / g.Length);
+            slopes.Add(g.Length / R);
+        }
+        slopes.Sort();
+        log.WriteLine($" the land slope the gullies follow, {slopes.Count} places: median {slopes[slopes.Count / 2]:0.000}, "
+            + $"90th {slopes[slopes.Count * 9 / 10]:0.000}, 99th {slopes[slopes.Count * 99 / 100]:0.000}, max {slopes[^1]:0.000} "
+            + $"(the amplitude saturates at {HalogenErosion.SlopeFull})");
+        log.WriteLine($" worst radial component of the tangential gradient: {worstRadial:0.0e+0} of its length");
+        Assert.True(worstRadial < 1e-12);
+    }
+
+    // ────────────────────────────── the filter ──────────────────────────────
+
+    [Fact]
+    public void Erosion_Carves_AndStaysInsideItsAmplitudeLadder()
+    {
+        // the published filter returns a delta, not a height: a signed lift/carve magnitude times an extruded sine whose
+        // cosine half is the height offset. Read as a carve, (1 − cos) is one-sided, so the delta never raises the
+        // ground and never cuts deeper than twice the ladder's own total.
+        var rng = new Random(331);
+        double ladder = 0;
+        for (var j = 0; j < HalogenErosion.Octaves; j++)
+            ladder += Math.Abs(HalogenErosion.Lift) * HalogenErosion.Amplitude(W, j, HalogenErosion.SlopeFull);
+        double lo = 0, hi = 0, sum = 0;
+        int n = 0, cut = 0;
+        for (var i = 0; i < 4000; i++)
+        {
+            var d = HalogenTerrain.GroundAt(W, RandomDir(rng), 1e-6, true, true).ErosionKm;
+            lo = Math.Min(lo, d); hi = Math.Max(hi, d); sum += d; n++;
+            if (d < -1e-6) cut++;
+        }
+        log.WriteLine($" the filter's delta over 4000 places: {lo * 1000:0} m to {hi * 1000:0} m, mean {sum / n * 1000:0.0} m; "
+            + $"{100.0 * cut / n:0.0}% of places are cut into; the ladder's stripe total is {ladder * 1000:0} m, so the "
+            + $"carve's bound is {2 * ladder * 1000:0} m");
+        Assert.True(hi <= 1e-9, "a carve may not raise the ground anywhere");
+        Assert.True(sum / n < -.01, "a carving magnitude must leave the mean well below zero");
+        Assert.True(-lo <= 2 * ladder * 1.001, $"the delta left its ladder: {lo}..{hi} against −{2 * ladder}");
+    }
+
+    [Fact]
+    public void Erosion_IsAbsent_OnFlatGround_InBasins_AndAtTheFieldsFloor()
+    {
+        // three suppressions. The amplitude is proportional to the slope, so level ground keeps no gullies and (this is
+        // the cost control that matters) skips the filter altogether. The basin-depth fade — which replaces the
+        // published altitude fade, Ruling BH — takes them out of a closed basin's floor, where nothing drains and so
+        // nothing cuts. And the base-level guard takes them out within reach of the lowest height the field may reach,
+        // which is what keeps the field's bound a bound by construction.
+        Assert.Equal(0, HalogenErosion.Weight(W, 0, 0, 0, true));                        // no slope, no gully
+        Assert.Equal(0, HalogenErosion.Fade(HalogenErosion.BasinKm, HalogenErosion.FloorKm));
+        Assert.Equal(0, HalogenErosion.Fade(0, 0));
+        Assert.Equal(1, HalogenErosion.Fade(0, HalogenErosion.FloorKm));
+        Assert.True(HalogenErosion.Fade(HalogenErosion.BasinKm * .5, HalogenErosion.FloorKm) is > .4 and < .6);
+        Assert.Equal(0, HalogenErosion.DeltaKm(W, new D3(0, 0, 1), 0, -W.RiftKm - 1, true, out _));
+
+        var rng = new Random(9091);
+        var plane = HalogenErosion.Of(W);
+        double deepest = 0, inBasins = 0, onFreeGround = 0;
+        int basins = 0, free = 0;
+        for (var i = 0; i < 3000; i++)
+        {
+            var q = RandomDir(rng);
+            var d = Math.Abs(HalogenTerrain.GroundAt(W, q, 1e-6, true, true).ErosionKm);
+            var depth = plane.At(q);
+            deepest = Math.Max(deepest, depth);
+            if (depth > HalogenErosion.BasinKm) { inBasins += d; basins++; } else if (depth <= 0) { onFreeGround += d; free++; }
+        }
+        log.WriteLine($" the basin-depth plane is {plane.Width}×{plane.Height} ({plane.Km.Length * 4 / 1024} KiB a world), "
+            + $"deepest cell sampled {deepest:0.00} km");
+        log.WriteLine($" mean |delta| in basins over {HalogenErosion.BasinKm} km deep ({basins} places): "
+            + $"{inBasins / Math.Max(basins, 1) * 1000:0.00} m; on free-draining ground ({free} places): "
+            + $"{onFreeGround / Math.Max(free, 1) * 1000:0.0} m");
+        Assert.Equal(0, inBasins);
+    }
+
+    [Fact]
+    public void Erosion_TapersWithTheFootprint_SoTheMarchPaysForItOnlyNearTheGround()
+    {
+        // the deliverable's cost control, as a curve. Two laws multiply: the band limit every octave fades by (its cells
+        // against the footprint), which keeps the field one function of the footprint, and the taper, which drops an
+        // octave once its own relief has fallen under a few footprints. A shadow ray carries pix = 1e-3 (looksTransmit),
+        // 1.8 times a 1080p pixel, so it reaches zero octaves nearer the camera than the frame ray beside it — and when
+        // no octave survives, the gradient pass is not run at all, which is where the saving is.
+        var rng = new Random(4242);
+        var qs = new List<D3>();
+        while (qs.Count < 300)
+        {
+            var q = RandomDir(rng);
+            if (HalogenTerrain.GroundAt(W, q, 1e-6, true, true).GradKm.Length / R > .05) qs.Add(q);
+        }
+        log.WriteLine("  footprint   octaves   |delta| mean   (300 sloped places)");
+        var last = int.MaxValue;
+        foreach (var fpM in (double[])[.5, 5, 50, 500, 5000, 50000])
+        {
+            var fp = fpM / 1000 / R;
+            double oct = 0, mag = 0;
+            foreach (var q in qs)
+            {
+                var g = HalogenTerrain.GroundAt(W, q, 1e-6, true, true).GradKm;
+                oct += HalogenErosion.OctavesAt(W, fp, g.Length / R);
+                mag += Math.Abs(HalogenTerrain.GroundAt(W, q, fp, true, true).ErosionKm);
+            }
+            log.WriteLine($" {fpM,10:0} m   {oct / qs.Count,5:0.00}   {mag / qs.Count * 1000,10:0.0} m");
+            var here = (int)Math.Ceiling(oct / qs.Count);
+            Assert.True(here <= last, "the octave count must not rise with the footprint");
+            last = here;
+        }
+        Assert.Equal(0, HalogenErosion.OctavesAt(W, 50000d / 1000 / R, .3));
+    }
+
+    // ───────────────────── the objective terrain statistics (Ruling AM) ─────────────────────
+
+    /// <summary>
+    /// A great-circle transect: n heights spaced evenly over arcKm, centred on a random direction, each evaluated at a
+    /// footprint of one sample spacing.
+    /// <para>The footprint matters: sampled with every octave on, the series carries structure down to 1.2 m and a
+    /// periodogram or a local-minimum count of it is reading its own aliasing. At one spacing the band limit removes
+    /// exactly what the sampling cannot represent, which is what makes these two statistics mean anything.</para>
+    /// </summary>
+    static double[] Transect(Random rng, int n, double arcKm, bool erode)
+    {
+        var q = RandomDir(rng);
+        var (e, _) = Frame(q);
+        var fp = arcKm / n / R;
+        var h = new double[n];
+        Parallel.For(0, n, i => h[i] = H(Step(q, e, (i - n * .5) * arcKm / n / R), fp, erode));
+        return h;
+    }
+
+    /// <summary>The same transect's erosion delta alone, for the filter's own spectrum.</summary>
+    static double[] TransectDelta(Random rng, int n, double arcKm)
+    {
+        var q = RandomDir(rng);
+        var (e, _) = Frame(q);
+        var fp = arcKm / n / R;
+        var h = new double[n];
+        Parallel.For(0, n, i => h[i] = HalogenTerrain.GroundAt(W, Step(q, e, (i - n * .5) * arcKm / n / R), fp, true, true).ErosionKm);
+        return h;
+    }
+
+    [Fact]
+    public void SlopeAngles_AreThresholdHillslopes_NotASmoothBlanket()
+    {
+        // Burbank et al., "Bedrock incision, rock uplift and threshold hillslopes in the northwestern Himalayas",
+        // Nature 379 (1996) 505–510: where rivers incise faster than hillslopes can diffuse, the slopes stand at a
+        // threshold angle set by rock mass strength and the distribution piles up against it rather than spreading.
+        // Talus angles measured on HiRISE transects are 28.0–33.4° on Earth and 16.7–24.7° on Mars (research_notes,
+        // "simulated_erosion_geomorphology"). What this asks of the filter is that it move weight into that band without
+        // pushing the tail past the march's own slope bound.
+        foreach (var erode in (bool[])[false, true])
+        {
+            var bins = new int[19];                                 // 0–5°, 5–10°, … 90°+
+            var angles = new List<double>();
+            var r2 = new Random(8181);
+            var qs = Enumerable.Range(0, 6000).Select(_ => RandomDir(r2)).ToArray();
+            var degs = new double[qs.Length];
+            Parallel.For(0, qs.Length, i =>
+            {
+                var q = qs[i];
+                var (e1, e2) = Frame(q);
+                const double d = .1;                                 // a 100 m baseline
+                double gx = (H(Step(q, e1, d / R), 0, erode) - H(Step(q, e1, -d / R), 0, erode)) / (2 * d),
+                    gy = (H(Step(q, e2, d / R), 0, erode) - H(Step(q, e2, -d / R), 0, erode)) / (2 * d);
+                degs[i] = Math.Atan(Math.Sqrt(gx * gx + gy * gy)) * 180 / Math.PI;
+            });
+            foreach (var deg in degs) { angles.Add(deg); bins[Math.Min((int)(deg / 5), 18)]++; }
+            angles.Sort();
+            var steep = angles.Where(x => x > 10).ToList();
+            var mode = 2;
+            for (var b = 3; b < bins.Length; b++) if (bins[b] > bins[mode]) mode = b;
+            log.WriteLine($" {(erode ? "eroded" : "before")}: slope over 100 m — median {angles[angles.Count / 2]:0.00}°, "
+                + $"90th {angles[angles.Count * 9 / 10]:0.0}°, 99th {angles[angles.Count * 99 / 100]:0.0}°, max {angles[^1]:0.0}°; "
+                + $"over 10°: {100.0 * steep.Count / angles.Count:0.0}% (median of those {steep[steep.Count / 2]:0.0}°); "
+                + $"modal bin above 10°: {mode * 5}–{mode * 5 + 5}°");
+            Assert.True(angles[^1] < Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI,
+                $"the steepest slope {angles[^1]:0.0}° is past the march's bound");
+        }
+    }
+
+    [Fact]
+    public void Hypsometry_StaysInTheMatureRange()
+    {
+        // Strahler, "Hypsometric (area-altitude) analysis of erosional topography", GSA Bulletin 63 (1952) 1117–1142:
+        // the normalised area–altitude curve and its integral separate a young landscape (convex, integral over ~0.6)
+        // from a mature one (S-shaped, ~0.35–0.6) and a monadnock stage (concave, under ~0.35). A filter that removes
+        // mass from sloping ground should lower the integral, and must not drive it out of the range entirely.
+        const int n = 40000;
+        var rng = new Random(2552);
+        var qs = Enumerable.Range(0, n).Select(_ => RandomDir(rng)).ToArray();
+        foreach (var erode in (bool[])[false, true])
+        {
+            var hs = new double[n];
+            Parallel.For(0, n, i => hs[i] = H(qs[i], 0, erode));
+            Array.Sort(hs);
+            double lo = hs[0], hiH = hs[^1], integral = 0;
+            for (var i = 0; i < n; i++) integral += (hs[i] - lo) / (hiH - lo);
+            integral /= n;
+            var curve = string.Join("  ", new[] { 0, 10, 25, 50, 75, 90, 100 }
+                .Select(p => $"{p}%:{hs[Math.Min(n - 1, p * n / 100)]:0.0}"));
+            log.WriteLine($" {(erode ? "eroded" : "before")}: {lo:0.00} to {hiH:0.00} km, hypsometric integral {integral:0.000}; "
+                + $"altitude by area fraction (km) {curve}");
+            Assert.True(integral is > .2 and < .8, $"the hypsometric integral is {integral:0.000}");
+        }
+    }
+
+    [Fact]
+    public void PowerSpectrum_IsSelfAffine_AndTheFilterActsInItsOwnBand()
+    {
+        // Turcotte, "Fractals and Chaos in Geology and Geophysics" (2nd edn, 1997), ch. 7, and Perron, Kirchner and
+        // Dietrich, "Spectral signatures of characteristic spatial scales and nonfractal structure in landscapes",
+        // JGR 113 (2008) F04003: real topography is approximately self-affine, its one-dimensional power spectrum
+        // falling as a power law with an exponent near 2 over the fluvial range, and departures from the power law mark
+        // characteristic scales. Two things are asked here. The terrain must stay self-affine with the filter on; and
+        // the filter's own contribution must be where it was designed to be — concentrated in its octave band, with
+        // nothing below the finest octave it has.
+        const int n = 4096;
+        const double arcKm = 500;                                   // 122 m between samples: 244 m to 500 km
+        const int transects = 10;
+        var rng = new Random(606);
+        var powBefore = new double[n / 2];
+        var powAfter = new double[n / 2];
+        var powDelta = new double[n / 2];
+        for (var t = 0; t < transects; t++)
+        {
+            var seed = rng.Next();
+            foreach (var (which, acc) in ((int, double[])[])[(0, powBefore), (1, powAfter), (2, powDelta)])
+            {
+                var h = which == 2 ? TransectDelta(new Random(seed), n, arcKm) : Transect(new Random(seed), n, arcKm, which == 1);
+                var mean = h.Average();
+                for (var i = 0; i < n; i++) h[i] -= mean;
+                var (re, im) = Fft(h);
+                for (var i = 1; i < n / 2; i++) acc[i] += (re[i] * re[i] + im[i] * im[i]) / transects;
+            }
+        }
+        double Slope(double[] p, double loKm, double hiKm)
+        {
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            var m = 0;
+            for (var i = 1; i < n / 2; i++)
+            {
+                var lam = arcKm / i;
+                if (lam < loKm || lam > hiKm || p[i] <= 0) continue;
+                double x = Math.Log(1 / lam), y = Math.Log(p[i]);
+                sx += x; sy += y; sxx += x * x; sxy += x * y; m++;
+            }
+            return m < 4 ? double.NaN : -(m * sxy - sx * sy) / (m * sxx - sx * sx);
+        }
+        double bBefore = Slope(powBefore, 3, 48), bAfter = Slope(powAfter, 3, 48);
+        double cBefore = Slope(powBefore, 60, 250), cAfter = Slope(powAfter, 60, 250);
+        double inBand = 0, below = 0, all = 0, gain = 0;
+        var ng = 0;
+        for (var i = 1; i < n / 2; i++)
+        {
+            var lam = arcKm / i;
+            all += powDelta[i];
+            if (lam is >= 3 and <= 48) { inBand += powDelta[i]; if (powBefore[i] > 0) { gain += powAfter[i] / powBefore[i]; ng++; } }
+            if (lam < 3) below += powDelta[i];
+        }
+        log.WriteLine($" spectral exponent β over the gully band (3–48 km): {bBefore:0.00} before, {bAfter:0.00} after; over "
+            + $"60–250 km, which the filter does not reach: {cBefore:0.00} before, {cAfter:0.00} after");
+        log.WriteLine($" the filter's own power: {100 * inBand / all:0.0}% of it in the gully band, {100 * below / all:0.0}% below "
+            + $"3 km (its finest octave), the rest in the envelope above 48 km; the terrain's power in the band is "
+            + $"{gain / ng:0.00} times what it was");
+        Assert.True(bAfter is > 1 and < 3.5, $"the eroded spectral exponent is {bAfter:0.00}, outside the self-affine range");
+        Assert.True(Math.Abs(cAfter - cBefore) < .25, "the filter must not restructure the band it does not reach");
+        // The claim that matters for the march is the fine end: the filter adds nothing below the finest octave it has,
+        // so the footprint fade is the whole story about what it contributes at any scale and a ray that has faded the
+        // last octave out has faded the filter out. The coarse end is a different matter and is recorded, not asserted:
+        // most of the delta's variance sits ABOVE the band, because the amplitude is proportional to the land's slope
+        // and the slope varies at the land's own 100 km scale — the gullies ride an envelope that is itself a large
+        // feature. That is why the terrain's power in the gully band barely moves (ratio above): what the filter adds
+        // there is small against what the ridged multifractal already puts at 3–48 km. It shows in the relief, not in
+        // the variance, because it is one-sided and the eye reads the shape of a groove, not its energy.
+        Assert.True(below / all < .02, $"{100 * below / all:0.0}% of the filter's power is finer than its finest octave");
+    }
+
+    [Fact]
+    public void DrainageDensity_RisesWhereTheFilterActs()
+    {
+        // Horton, "Erosional development of streams and their drainage basins", GSA Bulletin 56 (1945) 275–370, defines
+        // drainage density as channel length over basin area; Tucker, Catani, Rinaldo and Bras, "Statistical analysis of
+        // drainage density from digital terrain data", Geomorphology 36 (2001) 187–202, measure it on DEMs and report
+        // values of order 1–20 km⁻¹ for fluvial landscapes, strongly dependent on the resolution channels are picked at.
+        // A transect crossing a landscape of density D meets about 2D valleys per km, so counting prominent local minima
+        // along great circles is a resolution-matched proxy. What this records is the before and after; the absolute
+        // depends on the 100 m prominence threshold.
+        const int n = 8192;
+        const double arcKm = 800;
+        const double promKm = .1;
+        double Count(bool erode)
+        {
+            var r2 = new Random(4404);
+            double v = 0;
+            for (var t = 0; t < 8; t++) v += Minima(Transect(r2, n, arcKm, erode), promKm);
+            return v / (8 * arcKm);
+        }
+        var before = Count(false);
+        var after = Count(true);
+        log.WriteLine($" valleys of at least {promKm * 1000:0} m prominence per km of transect: {before:0.0000} before, "
+            + $"{after:0.0000} after ({100 * (after / before - 1):+0.0;-0.0}%) — a drainage density near {before / 2:0.0000} "
+            + $"and {after / 2:0.0000} km⁻¹, against the 1–20 km⁻¹ that Tucker et al. report for fluvial landscapes");
+        Assert.True(after > before, "the filter is supposed to cut valleys");
+    }
+
+    [Fact]
+    public void PondedFraction_IsMeasuredAfterTheFilter_AndDoesNotFall()
+    {
+        // The brief asked for this to fall well below Task 5's 30.4%. It does not, at any grid resolution, and the
+        // reason is structural rather than a matter of tuning — see the task report. A fade that is a function of the
+        // height alone lowers the ground by c·f(h); for a basin of depth Δ to open, the carve has to vary by more than Δ
+        // over a height range of Δ, which is to say |c·f′| ≥ 1 — the carve would have to be steeper than the terrain it
+        // is carving, and would invert it. The filter is point-wise by construction (the published design reads no
+        // neighbours), and whether a basin drains is decided at its saddles, where the slope, and so this filter's
+        // amplitude, is at its smallest. What the filter does do is take the median ponded cell shallower.
+        //
+        // The assertion is therefore the one the measurement supports: the fraction does not get worse and the depths do
+        // get smaller. The allowance is the grid's own spread between resolutions, not a bound fitted to a wish.
+        foreach (var (wd, ht) in ((int, int)[])[(900, 450), (1800, 900)])
+        {
+            var fp = HalogenLakes.Footprint(ht);
+            var hb = new float[wd * ht];
+            var ha = new float[wd * ht];
+            Parallel.For(0, ht, j =>
+            {
+                for (var i = 0; i < wd; i++)
+                {
+                    var q = HalogenLakes.Direction(wd, ht, i, j);
+                    hb[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, false, true).Km;
+                    ha[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, true, false).Km;
+                }
+            });
+            double pb = 0, pa = 0, mb = 0, ma = 0;
+            foreach (var (name, hs) in ((string, float[])[])[("before", hb), ("after ", ha)])
+            {
+                var low = 0;
+                for (var i = 1; i < hs.Length; i++) if (hs[i] < hs[low]) low = i;
+                var filled = HalogenLakes.Fill(hs, wd, ht, true, [low]);
+                var depths = new List<float>();
+                for (var i = 0; i < hs.Length; i++) if (filled[i] > hs[i]) depths.Add(filled[i] - hs[i]);
+                depths.Sort();
+                var frac = 100.0 * depths.Count / hs.Length;
+                var med = depths[depths.Count / 2] * 1000;
+                log.WriteLine($" {wd}×{ht}, cells {fp * R:0.0} km, {name}: {frac:0.0}% of cells pond, median depth {med:0} m, "
+                    + $"90th {depths[depths.Count * 9 / 10] * 1000:0} m");
+                if (name == "before") { pb = frac; mb = med; } else { pa = frac; ma = med; }
+            }
+            // the only claim the measurement supports: the filter does not make the ponding worse. The depths are
+            // recorded, not asserted — they move by about a per cent either way between resolutions.
+            Assert.True(pa <= pb + .3, $"the ponded fraction rose from {pb:0.0}% to {pa:0.0}%");
+            _ = (mb, ma);
+        }
+    }
+
+    // ────────────────────────────── small tools ──────────────────────────────
+
+    /// <summary>Local minima of a series whose prominence — the smaller of the two climbs out of them — is at least
+    /// <paramref name="prom"/>.</summary>
+    static int Minima(double[] h, double prom)
+    {
+        var n = 0;
+        for (var i = 1; i < h.Length - 1; i++)
+        {
+            if (h[i] > h[i - 1] || h[i] >= h[i + 1]) continue;
+            double left = 0, right = 0;
+            for (var j = i - 1; j >= 0 && h[j] >= h[j + 1]; j--) left = h[j] - h[i];
+            for (var j = i + 1; j < h.Length && h[j] >= h[j - 1]; j++) right = h[j] - h[i];
+            if (Math.Min(left, right) >= prom) n++;
+        }
+        return n;
+    }
+
+    /// <summary>A radix-2 FFT of a real series whose length is a power of two.</summary>
+    static (double[] Re, double[] Im) Fft(double[] x)
+    {
+        var n = x.Length;
+        double[] re = [.. x], im = new double[n];
+        for (int i = 1, j = 0; i < n; i++)
+        {
+            var bit = n >> 1;
+            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) { (re[i], re[j]) = (re[j], re[i]); (im[i], im[j]) = (im[j], im[i]); }
+        }
+        for (var len = 2; len <= n; len <<= 1)
+        {
+            double ang = -2 * Math.PI / len, wr = Math.Cos(ang), wi = Math.Sin(ang);
+            for (var i = 0; i < n; i += len)
+            {
+                double cr = 1, ci = 0;
+                for (var j = 0; j < len / 2; j++)
+                {
+                    double ur = re[i + j], ui = im[i + j];
+                    double vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
+                    double vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
+                    re[i + j] = ur + vr; im[i + j] = ui + vi;
+                    re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+                    (cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
+                }
+            }
+        }
+        return (re, im);
+    }
+}

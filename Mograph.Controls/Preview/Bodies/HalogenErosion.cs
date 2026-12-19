@@ -1,0 +1,356 @@
+namespace Mograph.Controls.Preview.Bodies;
+
+/// <summary>
+/// The erosion filter: branching gullies and V-valleys cut into the height field, point by point.
+///
+/// <para>Reimplemented from the published description of Rune Skovbo Johansen's <i>Advanced Terrain Erosion Filter</i>
+/// (March 2026), whose lineage is IQ's derivative-damped fBm → guil's "Gavoronoise" → Clay John's "Eroded Terrain
+/// Noise" (2018) → Fewes (2023) → Johansen. The reference implementation is MPL-2.0 and none of it is in this
+/// repository (Ruling AI): what is reproduced here is the structure the article states — point-wise samples that read
+/// no neighbours; the height gradient orienting an extruded sine (cosine the height offset, sine the slope change);
+/// grid cells with a random pivot, blended smoothly across neighbours; an octave ladder of lacunarity 2 and gain 0.5
+/// in which each octave aligns to the slope the earlier ones left; a signed lift/carve magnitude; and a suppressing
+/// mask.</para>
+///
+/// <para><b>Four adaptations, all forced by this renderer and none of them in the sources.</b>
+/// <list type="number">
+/// <item><b>Sphere, not plane.</b> The filter is 2D in the article (a height over a plane). Here the height is a
+/// function of a unit direction and no 2D chart of a sphere is seam-free, so the cells are cells of the terrain's own
+/// turned 3D lattice — the same lattice, hash and quintic fade as <see cref="HalogenTerrain"/>'s gradient noise. Eight
+/// cells an octave (the 2×2×2 around the sample), not the reference's sixteen, because the blend is the lattice's own
+/// trilinear quintic rather than a wider radial kernel. The turn is a rotation times 2.03, hence conformal, so an
+/// angle — and with it the stripe direction — carries from the sphere into the lattice unchanged.</item>
+/// <item><b>The octaves are the base ladder's.</b> Octaves <see cref="From"/> … <c>From + Octaves − 1</c> of
+/// <see cref="HalogenTerrain"/>'s own ladder, which makes the lacunarity 2.03 rather than 2 (close to the published
+/// value, and the lineage's own advice is a detuned lacunarity) and means the anchor the CPU already computes for the
+/// base height serves the filter too, so the filter is exact near the camera for nothing.</item>
+/// <item><b>Basin depth replaces the altitude fade</b> (Ruling BH): see <see cref="Fade"/>.</item>
+/// <item><b>The ladder starts at 48 km, not at the planet's own basin scale</b>, and that is a precision bound, not a
+/// taste. The stripe phase is <c>Phase·dot(r, across)</c> with <c>r</c> up to a cell away from the pivot, so an error
+/// δθ in the stripe direction moves the height by about <c>(added slope)·(cell size)·δθ</c> — the lever arm is the
+/// cell. The gradient is accumulated in float in the shader and in double in the twin, which agree to about 1e-7 of
+/// direction, so a 48 km coarsest cell costs about 0.4 mm of shader-against-twin height and a 100 km one about
+/// 1 mm — against a 1 mm parity bound and a 1 cm hit bound that must not move. Coarser gullies would drain the
+/// planet's province-scale bowls better and cannot be had without a double-float gradient. Measured numbers are in the
+/// task report.</item>
+/// </list></para>
+/// </summary>
+public static class HalogenErosion
+{
+    /// <summary>The base ladder's octave the gully ladder starts at: 2.03⁶ = 70.5 cells to the planet radius, a
+    /// wavelength of 48 km. See adaptation 4 — this is set by the shader-against-twin precision, not by taste.</summary>
+    public const int From = 6;
+    /// <summary>Octaves of gullies, the reference's default (its range is 1–8; the octave count is its main cost
+    /// control). Five: 48 km down to 3.0 km, and all of them inside <see cref="HalogenTerrain.Land"/>, so the
+    /// double-float path has their anchored coordinates already.</summary>
+    public const int Octaves = 5;
+    /// <summary>Amplitude ratio between one octave and the next (the reference's gain).</summary>
+    public const float Gain = .5f;
+    /// <summary>
+    /// The lift/carve magnitude, the reference port's value. Negative carves: the delta is <c>Lift·a·(1 − cos φ)</c>, so
+    /// the ground between the grooves keeps its height and the grooves cut down from it by up to 2·0.65·a. The mean
+    /// lowering is <c>Lift·a</c> — "0.65 of the magnitude", carved — and it is proportional to the slope through
+    /// <c>a</c>, which is what makes steep ground erode more than gentle.
+    /// <para>The obvious alternative reading, a negative scale on the whole of a zero-mean <c>cos</c> delta, is
+    /// <b>vacuous here and measurably so</b>: with each cell's phase measured from its own random pivot, negating the
+    /// field is a relabelling. Measured over 4000 places it moved the delta's mean by 0.1 m on a ±700 m spread and
+    /// changed no statistic. A "carve" that cannot be told from a "lift" is not the published one, so the magnitude is
+    /// read as the offset it has to be. See the task report.</para>
+    /// </summary>
+    public const float Lift = -.65f;
+    /// <summary>Stripe cycles per lattice cell across the slope, as radians of phase: one groove per cell.</summary>
+    public const float Phase = 6.2831855f;
+    /// <summary>A gully's depth at the coarsest octave, as a fraction of the ground's own drop over one wavelength of
+    /// it. Dimensionless, so the filter's slope contribution is a fixed multiple of the slope it is handed and the
+    /// march's <see cref="HalogenTerrain.SlopeBound"/> is bounded multiplicatively — the device Ruling AZ uses for the
+    /// strata. Set by measuring the planet's steepest slope (HalogenErosionTests).</summary>
+    public const float Depth = .05f;
+    /// <summary>The slope at which the gully amplitude reaches its full value; under it the amplitude is proportional
+    /// to the slope, so flat ground keeps no gullies — and skips the filter altogether, which on this planet is most
+    /// of it (the median slope over 50 m is 0.017).</summary>
+    public const float SlopeFull = .35f;
+    /// <summary>The basin-depth fade's scale (km): a sample this far below its local base level keeps no gullies.</summary>
+    public const float BasinKm = 1.5f;
+    /// <summary>The base-level guard's scale (km): within this of the field's own floor the gullies taper out. 4 km is
+    /// the smallest value for which <c>u − 2·|Lift|·Σa·smoothstep(u/FloorKm)</c> is non-negative for every u, that sum
+    /// being the deepest carve the ladder can cut (2.12 km at a saturated slope) — so the height field's bound of
+    /// −(RiftKm + 1) holds by construction and not by measurement. See <see cref="Fade"/>.</summary>
+    public const float FloorKm = 4f;
+    /// <summary>The distance taper's slope, in the same form as every other octave's footprint fade
+    /// (<c>clamp(2 − Taper·fp·R/a, 0, 1)</c>): an octave is full while its own amplitude is at least this many
+    /// footprints and gone at half that. It is an <em>amplitude</em> law and not the base's cell-size law, because the
+    /// gully octaves are coarse — their cells are kilometres across, and a cell-size fade would never reach them
+    /// anywhere in a ground-level frame, which is to say it would not taper at all.</summary>
+    public const float Taper = 3f;
+    /// <summary>The basin-depth plane is the lake grid coarsened by this in each axis (3600×1800 → 900×450): depth
+    /// below local base level is a basin-scale quantity, and this keeps the plane at 1.6 MB a world beside the lake
+    /// map's 26 MB.</summary>
+    public const int DepthStep = 4;
+    /// <summary>The gully cells' layer index on the lattice (the terrain's other layers are 0 … 13).</summary>
+    public const int LGully = 14;
+
+    /// <summary>
+    /// The coarsest footprint the gradient is ever taken at (planet radii, 38.8 km): <c>0.8 / 2.03^From</c>, the
+    /// footprint at which octave <see cref="From"/> has faded to nothing, so the gradient is the slope of the ground at
+    /// scales at or above the gully ladder's own coarsest cell and no finer.
+    /// <para><b>This is not a taste, it is a measured bound.</b> A gully's amplitude is proportional to the slope, so an
+    /// amplitude read from the slope at every scale inherits that slope's discontinuities — and the slope of a ridged
+    /// multifractal is discontinuous at every crestline, where abs() flips the sign of that octave's contribution. At a
+    /// place where the measured slope jumped from 0.149 to 0.389 across 50 m of ground, the carve jumped by 914 m with
+    /// it: the march's slope bound of 3 was broken at <b>18.6</b>, and at 32.7 once the detail octaves were in the fade
+    /// as well. The jump is worst at the finest octave, whose crestlines are 2.8 km apart; band-limited to this
+    /// footprint the crestlines are 98 km apart and <see cref="RidgeSoft"/> can round them.</para>
+    /// </summary>
+    public static readonly double GradFp = .8 / Math.Pow(HalogenTerrain.Lacunarity, From);
+
+    /// <summary>How far the ridged crests are rounded, in units of the ridge noise, for the gradient alone: the sign in
+    /// the chain rule becomes <c>x/√(x² + δ²)</c>, which makes the gradient the exact gradient of the field with
+    /// <c>√(x² + δ²) − δ</c> in place of abs(). The height field keeps its sharp crestlines. 0.1 of the noise is about
+    /// 9.8 km of ground at octave <see cref="From"/> − 1, over which the gully amplitude turns instead of jumping.</summary>
+    public const float RidgeSoft = .1f;
+
+    /// <summary>The ladder's coarsest wavelength, in km: one lattice cell of octave <see cref="From"/>.</summary>
+    public static double WavelengthKm(HalogenWorld w) => (float)w.RadiusKm / Math.Pow(HalogenTerrain.Lacunarity, From);
+
+    /// <summary>
+    /// How much of the gullies survives at a sample: 1 on free-draining ground well above the field's floor, 0 in the
+    /// floor of a basin <see cref="BasinKm"/> deep or deeper, and 0 again within reach of the floor itself.
+    ///
+    /// <para><paramref name="depthKm"/> is the basin depth, and it is what <b>replaces the published filter's
+    /// altitude-based fade target</b> (−1 in valleys to +1 on peaks). That fade is a proxy for height above local base
+    /// level and its documented failure is that it breaks where a valley sits higher than a peak — which on a planet
+    /// with 25 km massifs and 9 km rifts is the common case and not an edge case.
+    /// <see cref="HalogenLakes.Map.Depth"/> is the quantity itself, and Task 5 computed it in the same priority flood as
+    /// the lake levels (Rulings AW, AO) so that it would be here to use.</para>
+    ///
+    /// <para><paramref name="aboveFloorKm"/> is how far the land lies above the lowest height the field is allowed to
+    /// reach, <c>−(RiftKm + 1)</c>. It is <b>not</b> an altitude fade smuggled back in: it does not ask how high the
+    /// ground is, it asks how much rock is left under it, and it is what keeps the height field's documented bound a
+    /// bound by construction rather than by luck. Without it the carve took the lowest of 100,000 sampled heights from
+    /// −9.129 km to <b>−10.223 km</b>, past the shell the march brackets the terrain with
+    /// (HalogenTerrainTests.Heights_StayInTheirBounds). <see cref="FloorKm"/> is set so the bound holds for any carve
+    /// the ladder can produce, and it is also what a canyon floor should look like: the drainage line is the base level,
+    /// and nothing cuts below it.</para>
+    /// </summary>
+    public static double Fade(double depthKm, double aboveFloorKm)
+    {
+        var t = Math.Clamp(depthKm / BasinKm, 0, 1);
+        var u = Math.Clamp(aboveFloorKm / FloorKm, 0, 1);
+        return (1 - t * t * (3 - 2 * t)) * (u * u * (3 - 2 * u));
+    }
+
+    /// <summary>
+    /// The basin depth at a sample, as the fade reads it: the plane's value and nothing else.
+    ///
+    /// <para><b>The sub-cell part is not supplied, and Task 6 must decide it rather than inherit it (Ruling BH).</b> The
+    /// plane's cells are 23.7 km, so it cannot see a hollow smaller than that (Ruling AY). The cheap proxy this task
+    /// tried — how far the sample lies under the land surface, that is the height field with its detail octaves left
+    /// off — <b>is not a depth at all</b>: <c>land − full</c> is the detail term negated, a zero-mean noise with
+    /// structure down to 1.2 m, and not the height above a local minimum it looks like. Using it multiplied a
+    /// kilometre-scale carve by a metre-scale mask and put a 1.8 km cliff inside 50 m of ground: the measured slope over
+    /// a 50 m baseline went from 1.392 to <b>32.658</b> against the march's bound of 3, which is the test that caught
+    /// it (HalogenStrataTests.Slopes_StayUnderTheMarchsBound). Whatever multiplies this filter's delta has to be smooth
+    /// at the gully's own scale, which no fine-octave quantity is.</para>
+    ///
+    /// <para>What stands in for it meanwhile is the amplitude law: the gullies are proportional to the slope, and the
+    /// floor of a hollow is flat, so a sub-grid hollow gets little carve on its own account. And because the filter only
+    /// lowers ground (see <see cref="Lift"/>) it cannot raise a rim and close a new basin — it can only deepen one that
+    /// is there, which is second order. An honest sub-cell depth costs one more land-height evaluation: probe the land
+    /// height one coarse wavelength <em>down</em> the gradient and take <c>max(0, h(probe) − h(q))</c>, which is
+    /// positive exactly where the downhill direction reverses and is smooth at that wavelength. It is left undone
+    /// because it roughly doubles the filter's cost and this task's cost budget is a hard constraint; the measurement is
+    /// in the task report.</para>
+    /// </summary>
+    public static double DepthKm(double planeKm, double landKm, double fullKm) => planeKm;
+
+    /// <summary>The basin-depth plane the gullies fade by, with the grid it was built on.</summary>
+    public readonly record struct DepthPlane(float[] Km, int Width, int Height)
+    {
+        /// <summary>No plane: every sample reads a depth of 0 and keeps its gullies, which is what the field looks like
+        /// before the first flood has run.</summary>
+        public static readonly DepthPlane None = new([], 0, 0);
+        /// <summary>The plane's depth (km) at a unit direction.</summary>
+        public double At(D3 q) => PlaneKm(Km, Width, Height, q);
+    }
+
+    /// <summary>
+    /// The basin-depth plane for a world: the un-eroded height field flooded once, <see cref="HalogenLakes.Map.Depth"/>
+    /// taken from that flood.
+    /// <para>The grid is the lake map's coarsened by <see cref="DepthStep"/> (900×450, cells 23.7 km), which is 1.6 MB a
+    /// world against the lake map's 26 MB and is the scale a closed basin has anyway. It is a separate flood from the lake
+    /// map's, and has to be: this one floods the field <em>without</em> the filter, because the filter's fade is what it
+    /// produces, while the lake map floods the field <em>with</em> it. Ruling AW forbids flooding one field twice to get
+    /// its depth and its levels separately, and neither flood does that — each takes both from its own single pass.</para>
+    /// </summary>
+    public static DepthPlane Build(HalogenWorld w, int width, int height)
+    {
+        var fp = HalogenLakes.Footprint(height);
+        var hs = new float[width * height];
+        Parallel.For(0, height, j =>
+        {
+            for (var i = 0; i < width; i++)
+                hs[j * width + i] = (float)HalogenTerrain.BaseHeightKm(w, HalogenLakes.Direction(width, height, i, j), fp);
+        });
+        var low = 0;
+        for (var i = 1; i < hs.Length; i++) if (hs[i] < hs[low]) low = i;
+        var filled = HalogenLakes.Fill(hs, width, height, true, [low]);
+        var depth = new float[hs.Length];
+        for (var i = 0; i < hs.Length; i++) depth[i] = filled[i] - hs[i];
+        return new DepthPlane(depth, width, height);
+    }
+
+    /// <summary>The cached plane for a world. Named apart from <see cref="Of"/> so that the filter's one use of it reads
+    /// as what it is: a lookup, never a build triggered from inside a height evaluation.</summary>
+    static DepthPlane PlaneOf(HalogenWorld w) => Of(w);
+
+    static readonly Lock Gate = new();
+    static readonly Dictionary<HalogenWorld, DepthPlane> Cached = [];
+    static readonly Queue<HalogenWorld> Order = new();
+
+    /// <summary>The plane for a world, built once and kept for four worlds, the way <see cref="HalogenLakes.Of"/> keeps
+    /// its maps: a world is its own key, so the 405,000 twin evaluations are paid on the first frame and never again.</summary>
+    public static DepthPlane Of(HalogenWorld w, int width = 3600 / DepthStep, int height = 1800 / DepthStep)
+    {
+        lock (Gate)
+        {
+            if (Cached.TryGetValue(w, out var hit) && hit.Width == width && hit.Height == height) return hit;
+            var p = Build(w, width, height);
+            Cached[w] = p;
+            Order.Enqueue(w);
+            while (Order.Count > 4) Cached.Remove(Order.Dequeue());
+            return p;
+        }
+    }
+
+    /// <summary>The depth plane sampled at a unit direction, bilinearly, longitude wrapping and latitude clamped — the
+    /// same addressing as <c>halLevelAt</c>'s, without its sentinel (every cell of the plane holds a depth, zero where
+    /// the ground drains freely).</summary>
+    public static double PlaneKm(float[] plane, int width, int height, D3 q)
+    {
+        if (width <= 0 || height <= 0 || plane.Length < width * height) return 0;
+        var lat = Math.Asin(Math.Clamp(q.Z, -1, 1));
+        var lon = Math.Atan2(q.Y, q.X);
+        if (lon < 0) lon += 2 * Math.PI;
+        double x = lon * (width / (2 * Math.PI)) - .5, y = (lat + Math.PI * .5) * (height / Math.PI) - .5;
+        double xf = Math.Floor(x), yf = Math.Floor(y), fx = x - xf, fy = y - yf;
+        int i0 = (((int)xf % width) + width) % width, i1 = (i0 + 1) % width;
+        int j0 = Math.Clamp((int)yf, 0, height - 1), j1 = Math.Clamp((int)yf + 1, 0, height - 1);
+        double a = plane[j0 * width + i0], b = plane[j0 * width + i1], c = plane[j1 * width + i0], d = plane[j1 * width + i1];
+        return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+    }
+
+    /// <summary>
+    /// One octave's stripe kernel at an octave coordinate: the integer cell <paramref name="cell"/> and the offset
+    /// <paramref name="o"/> from it (any size), with the stripes running along <paramref name="across"/> — a unit
+    /// vector in this octave's own lattice, across the slope, so that the grooves run down it.
+    /// <para>The 2×2×2 cells around the sample, each with its own pivot from the lattice hash and its own phase
+    /// measured from that pivot, blended by the lattice's quintic fade. Because each cell's phase is its own, the
+    /// stripes break and rejoin from cell to cell instead of running on for ever; with the octaves realigning to one
+    /// another's slopes, that is what makes the gullies branch.</para>
+    /// <para>Returns the cosine sum (the height offset) and the sine sum (the slope change), the published extruded
+    /// sine's two halves.</para>
+    /// </summary>
+    public static (double Cos, double Sin) Cells(D3 cell, D3 o, D3 across, uint s)
+    {
+        double flx = Math.Floor(o.X), fly = Math.Floor(o.Y), flz = Math.Floor(o.Z);
+        double fx = o.X - flx, fy = o.Y - fly, fz = o.Z - flz;
+        uint bx, by, bz;
+        unchecked
+        {
+            bx = (uint)((int)cell.X + (int)flx) + s * 7919u;
+            by = (uint)((int)cell.Y + (int)fly) + s * 104729u;
+            bz = (uint)((int)cell.Z + (int)flz) + s * 1299709u;
+        }
+        double ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10),
+            uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+        double c = 0, sn = 0;
+        for (var i = 0; i < 8; i++)
+        {
+            int dx = i & 1, dy = (i >> 1) & 1, dz = (i >> 2) & 1;
+            HalogenTerrain.Pivot(bx + (uint)dx, by + (uint)dy, bz + (uint)dz, out var px, out var py, out var pz);
+            double rx = fx - dx - px, ry = fy - dy - py, rz = fz - dz - pz;
+            var phi = Phase * (rx * across.X + ry * across.Y + rz * across.Z);
+            var wgt = (dx == 0 ? 1 - ux : ux) * (dy == 0 ? 1 - uy : uy) * (dz == 0 ? 1 - uz : uz);
+            c += wgt * Math.Cos(phi); sn += wgt * Math.Sin(phi);
+        }
+        return (c, sn);
+    }
+
+    /// <summary>
+    /// The filter's height change (km) at the unit direction <paramref name="q"/>, given the land height's own
+    /// tangential gradient <paramref name="gradKm"/> (km per planet radius of arc), the sample's footprint
+    /// <paramref name="fp"/> (planet radii), and how much of the gullies the basin-depth fade leaves
+    /// (<paramref name="fade"/>).
+    /// <para>Each octave's amplitude is <see cref="Depth"/> of the ground's own drop over that octave's wavelength,
+    /// tapered out as the amplitude falls towards the footprint; its grooves run along the slope the octaves before it
+    /// left; and its sine term turns that slope sideways for the next one, which is what branches them.</para>
+    /// </summary>
+    public static double DeltaKm(HalogenWorld w, D3 q, double fp, double landKm, bool taper, out D3 gradKm)
+    {
+        gradKm = default;
+        var fade = Fade(PlaneOf(w).At(q), landKm + (float)w.RiftKm + 1);
+        if (fade <= 0) return 0;
+        var g0 = HalogenTerrain.LandGradient(w, q, fp, out _);
+        gradKm = g0 - q * D3.Dot(q, g0);
+        var slope = gradKm.Length / (float)w.RadiusKm;
+        if (!(slope > 0)) return 0;
+        var s = unchecked((uint)(SeedOf(w) * 16 + LGully));
+        var g = gradKm;
+        double delta = 0;
+        for (var j = 0; j < Octaves; j++)
+        {
+            var wk = Weight(w, j, fp, slope, taper);
+            if (wk <= 0) break;
+            var k = From + j;
+            var a = Amplitude(w, j, slope);
+            // the stripes run across the slope, so the grooves run down it
+            var ghat = (g - q * D3.Dot(q, g)).Normalized;
+            var acrossQ = D3.Cross(q, ghat).Normalized;
+            var (c, sn) = Cells(default, HalogenTerrain.TurnedPow(k, q), HalogenTerrain.TurnedPow(k, acrossQ).Normalized, s);
+            // the carve. (1 − cos) is one-sided: the ground between the grooves stays where it was and the grooves go
+            // down from it, which is what makes a V-valley instead of a corrugation. See Lift for why the sign of a
+            // scale on a zero-mean cos cannot be the published "carve" and this can.
+            delta += Lift * a * wk * (1 - c);
+            // the slope this octave leaves, in q-space: d(Lift·a·wk·cos φ)/d(arc) along the across-slope direction,
+            // the lattice being 2.03ᵏ cells to the radius. This is what the next octave aligns to, and turning the slope
+            // sideways octave by octave is what makes the gullies branch rather than run on as parallel corrugations.
+            g += acrossQ * (Lift * a * wk * -Phase * sn * Math.Pow(HalogenTerrain.Lacunarity, k));
+        }
+        return delta * fade;
+    }
+
+    /// <summary>Gully octave j's amplitude (km): <see cref="Depth"/> of the ground's own drop over that octave's
+    /// wavelength, the slope saturating at <see cref="SlopeFull"/>.</summary>
+    public static double Amplitude(HalogenWorld w, int j, double slope)
+        => Depth * Math.Min(slope, SlopeFull) * WavelengthKm(w) * Math.Pow(Gain, j);
+
+    /// <summary>
+    /// Gully octave j's weight at a footprint and a slope: two laws multiplied.
+    /// <para>The band limit <c>clamp(2 − 2.03ᵏ·fp·2.5, 0, 1)</c> is the law every other octave of the height field fades
+    /// by — the octave's cells against the footprint. It is what keeps the field one function of the footprint, and it is
+    /// why the lake map, built at 5.9 km cells, still sees the gullies coarser than its cells.</para>
+    /// <para>The taper <c>clamp(2 − Taper·fp·R/a, 0, 1)</c> is the cost control: an octave whose own relief has fallen
+    /// under a few footprints is no longer visible as relief, so it is dropped. It is an amplitude law and not a second
+    /// cell-size law because the gully octaves are coarse — their cells are kilometres across, and a cell-size fade would
+    /// not reach them anywhere inside a ground-level frame. With the amplitude proportional to the slope, this is also
+    /// what keeps the filter off level ground entirely, which on this planet is most of it.</para>
+    /// </summary>
+    public static double Weight(HalogenWorld w, int j, double fp, double slope, bool taper)
+    {
+        var a = Amplitude(w, j, slope);
+        if (!(a > 0)) return 0;
+        var band = Math.Clamp(2 - Math.Pow(HalogenTerrain.Lacunarity, From + j) * fp * 2.5, 0, 1);
+        return band * (taper ? Math.Clamp(2 - Taper * fp * (float)w.RadiusKm / a, 0, 1) : 1);
+    }
+
+    /// <summary>How many gully octaves a sample at this footprint and slope actually evaluates — the taper curve, and the
+    /// filter's cost at that sample (eight cells, one cosine and one sine each, an octave).</summary>
+    public static int OctavesAt(HalogenWorld w, double fp, double slope)
+    {
+        var n = 0;
+        while (n < Octaves && Weight(w, n, fp, slope, true) > 0) n++;
+        return n;
+    }
+
+    static int SeedOf(HalogenWorld w) => (int)Math.Floor((double)(float)w.Seed + .5);
+}
