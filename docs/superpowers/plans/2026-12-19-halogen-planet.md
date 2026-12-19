@@ -254,14 +254,15 @@ Produces:
 - `public static class HalogenAir`, with the Julia names in C# casing:
   - `TemperatureK(w, zKm)`, `Cl2Density(w, zKm)` (cm⁻³), `Cl2ScaleHeightKm(w, zKm)`;
   - `AirScaleHeightKm(w, T)`, `FrostLineKm(w)`, `Cl2Sigma(nm, T)`, `Cl2Psat(T)`.
-- `public static class HalogenTables`: `(float[] K, float[] W) Flat(double teff)` and `Rayleigh(double teff)`.
-  The arrays are 3·Kn, channel-major, linear in Teff between rows. `public static int Kn`.
+- `public static class HalogenTables`: `(float[] K, float[] W, float[] R) RgbFlat(double teff)`, `XyzFlat(double teff)` and
+  `XyzRayleigh(double teff)` (ledger Ruling G: RGB for the telescoped camera-side transmittance, XYZ for starlight
+  toward the camera). The arrays are 3·Kn, channel-major, linear in Teff between rows. `public static int Kn` (8).
 - The struct `World` (Metal) and `GpuWorld` (C#), byte for byte:
 
   | Member | Contents |
   |---|---|
   | `float4 phys[4]` | (radius km, gravity, O₂ bar, datum K), (lapse K/km, tropopause km, humidity, frost km), (peak km, rift km, storm cover, storm top km), (seed, Kn, air H km, n₀ in 10²⁰ cm⁻² per planet radius) |
-  | `float4 kt[24]` | flat k, flat w, rayleigh k, rayleigh w; 3·Kn each, padded to 24 float4 |
+  | `float4 kt[54]` | for rgb-flat, xyz-flat, xyz-rayleigh in turn: k, w, r (r = the term's mean (550/λ)⁴); 3·Kn each (Kn = 8: 6 float4 each) |
   | `float4 anchor` | xyz: anchor in object space; w: \|anchor\|² − 1 |
   | `float4 camRel` | xyz: camera − anchor, object space; w: camera altitude km; zero when the planet is not anchored |
   | `int4 lake` | (offset into `lakes`, width, height, 0) |
@@ -291,13 +292,13 @@ Produces:
 - [ ] **Step 1: Write the failing tests.**
   - `HalogenAir_MatchesJulia`: each function at three heights (0, 12, 25 km) against numbers copied from Task 1's
     Julia output, to 1e-6 relative. Write the Julia expressions that produced them in a comment.
-  - `HalogenTables_ReadTheRow`: `Flat(3100)` equals the 3100 K row of `halogen-tables.txt` read independently by
-    the test. `Flat(3150)` is the mean of the 3100 and 3200 rows.
+  - `HalogenTables_ReadTheRow`: `RgbFlat`, `XyzFlat` and `XyzRayleigh` at 3100 equal the 3100 K row of
+    `halogen-tables.txt` read independently by the test. At 3150 each is the mean of the 3100 and 3200 rows.
   - `HalogenPlanet_PacksItsWorld`: a scene with a star and a `world = 1` planet gives
     - `Worlds.Length == 2` (the world, then a zero end entry);
     - `Looks[planet].Info.W == 0`;
     - `phys[0] = (3390, 3.71, .8, 200)`;
-    - `kt` equal to `HalogenTables.Flat(star Teff)`;
+    - `kt` equal to the three tables at the star's Teff, in the order above;
     - an earth-like planet's `Info.W == -1`.
   - `OldScene_HasNoWorlds_AndBakesRoundTrip`: `SceneData` from a scene without planets has `Worlds == [default]`
     and `Lakes == [0]`. A `SceneBake` write and read of a halogen scene gives equal buffers 23 and 24.
@@ -527,7 +528,10 @@ The constants are the builder's, within the anti-goals.
   - `halCl2Density(W, altKm)`: in 10²⁰ cm⁻² per radius;
   - `halCl2Column(W, altKm, mu)`: to space, Chapman with the local Cl₂ scale height; +∞ when the ground is in the
     way;
-  - `halCl2T(W, N, rayleigh)`: float3, Σ w·e^(−kN);
+  - `halCl2T(W, N, tauR, table)`: float3, Σ w·e^(−kN − r·tauR), table 0 rgb-flat, 1 xyz-flat, 2 xyz-rayleigh
+    (ledger Ruling K: O₂ Rayleigh extinction rides on the k-terms);
+  - `halCl2Light(W, src, N, tauR, rayleigh)`: float3, the linear-sRGB source colour carried to XYZ, × the XYZ table's
+    transmittance of (N, tauR), and back to linear sRGB (MographLook's `xyz_to_srgb` matrix and its inverse); signed;
   - probe `halogen_air_probe`.
 - Modify: `Bodies.metal`:
   - `airScatter` takes `thread float& Ncl`, the Cl₂ column from the camera so far;
@@ -539,21 +543,27 @@ The constants are the builder's, within the anti-goals.
 
 Consumes: Task 1's k-terms and Task 2's `kt`.
 
-The rule (algorithm), with T_f the flat table and T_R the Rayleigh table:
-- `Tc` keeps the camera-side Cl₂ transmittance T_f(Ncl) folded in by telescoping: each piece multiplies `Tc` by
-  T_f(Ncl_after)/T_f(Ncl_before).
-- At a sample with camera-side column Ncl and star-side column Ns:
-  - Rayleigh in-scatter is weighted by `Tc · T_R(Ncl + Ns) / T_f(Ncl)`;
-  - Mie in-scatter by `Tc · T_f(Ncl + Ns) / T_f(Ncl)`.
-- Ground light uses the flat ratio with Ns at the ground point.
+The rule (algorithm; ledger Rulings G and K), with T_f the rgb-flat table:
+- Ray state through halogen air: the cumulative Cl₂ column Ncl and O₂ Rayleigh optical depth at 550 nm τR from the
+  camera. Haze is grey here (dust), so exp(−τ_M) stays an ordinary factor of `Tc` and of the star side.
+- `Tc` keeps T_f(Ncl, τR) folded in by telescoping: each piece multiplies `Tc` by
+  T_f(Ncl_after, τR_after)/T_f(Ncl_before, τR_before). The per-RGB O₂ Rayleigh extinction is not applied separately.
+- At a sample with camera-side (Ncl, τR) and star-side (Ns, τRs), with src the source colour as the renderer has it
+  (β_R ⊙ star for Rayleigh, β_M ⊙ star for Mie):
+  - Rayleigh in-scatter is `Tc ⊙ halCl2Light(src, Ncl + Ns, τR + τRs, rayleigh) / T_f(Ncl, τR)`;
+  - Mie in-scatter is `Tc ⊙ halCl2Light(src, Ncl + Ns, τR + τRs, flat) / T_f(Ncl, τR)`.
+- Ground light uses the flat XYZ form with Ns at the ground point.
 - Guard the division: where T_f(Ncl) < 1e-30 in a channel, the contribution in that channel is 0.
+- The air piece's in-scatter keeps its sign through its sum and is clamped at ≥ 0 per channel when it is added to
+  the pixel. Julia's `inscatter_cl2!` (Task 1) is the twin of this rule.
 
 - [ ] **Step 1: Write the failing tests.**
   - `Density_MatchesTheTwin`: the probe density at 0, 12 and 25 km equals `HalogenAir.Cl2Density` × the unit
     factor, to 1e-4.
   - `VerticalColumn_MatchesJulia`: the column from datum to space equals Julia's numerical column (a number copied
     in), within 3%.
-  - `Transmittance_IsTheKTermSum`: `halCl2T` at N = 0, 1, 10⁴ equals C#'s sum.
+  - `Transmittance_IsTheKTermSum`: `halCl2T` for each table at N = 0, 1, 10⁴ equals C#'s sum; `halCl2Light` of a
+    test colour equals C#'s matrix form to 1e-5.
   - `StarBelowHorizon_ColumnIsInfinite_TransmittanceZero`.
   - `LowlandsAreOrange_SummitsYellowGreen`: render the sky at datum and at 26 km, looking at the zenith with the star
     20° up.

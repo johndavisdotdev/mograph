@@ -134,4 +134,57 @@ end
     @test row.rayleigh .* 6.371e6 ≈ b.rayleigh rtol = 1e-5
     @test row.mie_ext ≈ row.mie_scat ./ .9 rtol = 1e-5
 end
+@testset "halogen world" begin
+    @test L.cl2_sigma(329.5, 298) ≈ 2.55e-19 rtol = .01               # the band peak (JPL/IUPAC)
+    @test L.cl2_sigma(450, 298) ≈ 3.9e-21 rtol = .05
+    @test L.cl2_sigma(500, 195) < L.cl2_sigma(500, 298)               # colder: narrower bands
+    @test L.cl2_psat(172.17) ≈ 1387 rtol = .03                         # triple point
+    @test L.cl2_psat(239.1) ≈ 101325 rtol = .03                        # normal boiling point
+    @test L.cl2_psat(172.0) < L.cl2_psat(172.17) < L.cl2_psat(172.4)  # continuous across the triple point
+    w = L.HalogenWorld()
+    @test L.temperature(w, 0) == 200 && L.temperature(w, 10) == 170 && L.temperature(w, 30) == 140
+    @test L.frost_line_km(w) ≈ (200 - 172.17) / 3 rtol = 1e-9
+    @test 5.0 < L.cl2_scale_height_km(w, 0) < 6.0                      # liquid branch near datum
+    @test 2.5 < L.cl2_scale_height_km(w, 12) < 3.3                     # frost zone, solid branch
+    @test L.cl2_density(w, 0) ≈ .5 * 12.16e3 / (1.380649e-23 * 200) * 1e-6 rtol = .02
+    # above the tropopause the mixing ratio is frozen: n falls with the air
+    @test L.cl2_density(w, 25) / L.cl2_density(w, 20) ≈ exp(-5 / L.air_scale_height_km(w, 140)) rtol = 1e-6
+    # σ falls with λ over the whole grid, so each k-term's g-interval is one contiguous wavelength range
+    σ = [L.cl2_sigma(nm, 195.0) for nm in L.GRID]
+    @test all(σ[1:end-1] .> σ[2:end]) && sortperm(σ) == reverse(eachindex(σ))
+    # the k-terms reproduce the exact band transmittance of any column and any O₂ Rayleigh depth, in all three weightings
+    kt = L.cl2_kterms(3100.0)
+    for N in [0; 10 .^ (-4:.25:7)], τR in (0, .1, .3, 1, 3), wt in (:rgb_flat, :xyz_flat, :xyz_rayleigh)
+        t = getproperty(kt, wt); ex = L.band_transmittance(3100.0, N, τR; weighting = wt)
+        @test all(abs.([sum(t.w[c, :] .* exp.(-t.k[c, :] .* N .- t.r[c, :] .* τR)) for c in 1:3] .- ex) .< .01)
+    end
+    for wt in (:rgb_flat, :xyz_flat, :xyz_rayleigh)                    # N = 0 transmits everything
+        @test all(sum(getproperty(kt, wt).w, dims = 2) .≈ 1)
+        @test all(getproperty(kt, wt).r .> 0)
+    end
+    # blue goes first, red last
+    T5 = L.band_transmittance(3100.0, 1e4)
+    @test T5[3] < T5[2] < T5[1]
+    p = tempname(); L.write_halogen_tables(p; temps = 3000:100:3200)
+    r = L.read_halogen_tables(p)
+    @test length(r) == 3 && r[2].teff == 3100
+    for wt in (:rgb_flat, :xyz_flat, :xyz_rayleigh)
+        @test getproperty(r[2], wt).k ≈ getproperty(kt, wt).k rtol = 1e-6
+        @test getproperty(r[2], wt).w ≈ getproperty(kt, wt).w rtol = 1e-6
+        @test getproperty(r[2], wt).r ≈ getproperty(kt, wt).r rtol = 1e-6
+    end
+end
+
+@testset "halogen sky: k-terms against the spectrum" begin
+    # the renderer's scheme (camera side in RGB, starlight in XYZ, the ratio rule) against each wavelength on its own
+    # σ(λ); at datum, the zenith and the horizon, the star 20 degrees up. Compared in XYZ, before any clamp.
+    w = L.HalogenWorld(); Teff = 3100.0
+    sun = [cosd(20), 0, sind(20)]
+    chroma(c) = c[1:2] ./ sum(c)
+    for v in ([0.0, 0, 1], normalize([-1, 0, .02]))
+        band = L.sky_cl2_xyz(w, Teff, 1e-6, v, sun; guard = 0); spec = L.sky_cl2_spectral_xyz(w, Teff, 1e-6, v, sun)
+        @test .9 <= band[2] / spec[2] <= 1.1
+        @test all(abs.(chroma(band) .- chroma(spec)) .< .01)
+    end
+end
 end

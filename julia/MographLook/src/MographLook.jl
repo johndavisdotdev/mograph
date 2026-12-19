@@ -20,6 +20,7 @@ module MographLook
 using LinearAlgebra, Printf
 
 export planck, star, Air, bands, write_tables, read_tables
+export HalogenWorld, cl2_sigma, cl2_psat, cl2_density, cl2_kterms, band_transmittance, write_halogen_tables, read_halogen_tables, sky_cl2, sky_cl2_xyz
 
 const C2 = 1.438777e-2                       # hc/k (m K)
 const CHANNEL_NM = (610.0, 550.0, 465.0)      # the wavelengths each channel stands for (the engine's Doppler bands)
@@ -322,5 +323,7 @@ function read_tables(path)
          rayleigh = v[17:19], mie_scat = v[20:22], mie_ext = v[23:25], ozone = v[26:28])
     end
 end
+
+include("Halogen.jl")
 
 end

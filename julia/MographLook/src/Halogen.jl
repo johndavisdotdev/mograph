@@ -1,0 +1,390 @@
+# The chlorine world: Cl₂'s absorption, its vapour pressure, the atmosphere's Cl₂ profile, and the correlated-k terms
+# that let the renderer treat a Cl₂ column per colour channel (included from MographLook.jl, which has the colour pipeline).
+#
+# Units: σ in cm²; a k-term's k in 1e-20 cm² and a column N in 1e20 cm⁻², so τ = k·N and the renderer's tables are
+# well-scaled floats; densities in cm⁻³; heights in km.
+
+const KB = 1.380649e-23                         # J/K
+const RGAS = 8.314462618                        # J/(mol K)
+const M_O2 = 31.998 * 1.66053906660e-27         # kg
+const CL2_TRIPLE_T, CL2_TRIPLE_P = 172.17, 1387.0   # K, Pa
+const CL2_A, CL2_B, CL2_C = 14.2483, 2087.76, 22.32 # ln P[kPa] = A − B/(T − C), the liquid branch
+const CL2_DH_FUS = 6406.0                       # J/mol
+
+"""
+    cl2_sigma(nm, T) -> cm²
+
+Cl₂ absorption cross-section, Maric et al. (1993), as JPL and IUPAC recommend: two Gaussians in ln λ (the 330 nm band
+and the weak 406 nm one) whose width follows the vibrational population, α = tanh(402.7/T): colder gas has narrower
+bands. T is clamped to the fit's range, 195–300 K; past 550 nm the formula's tail stands.
+"""
+function cl2_sigma(nm, T)
+    α = tanh(402.7 / clamp(T, 195, 300))
+    1e-20 * sqrt(α) * (27.3 * exp(-99.0 * α * log(329.5 / nm)^2) + .932 * exp(-91.5 * α * log(406.5 / nm)^2))
+end
+
+"d ln P/dT of the liquid branch, 1/K."
+dlnp_liquid(T) = CL2_B / (T - CL2_C)^2
+"Sublimation enthalpy (J/mol): the fit's vaporisation enthalpy at the triple point (Clausius–Clapeyron) plus the fusion enthalpy."
+cl2_dh_sub() = RGAS * CL2_TRIPLE_T^2 * dlnp_liquid(CL2_TRIPLE_T) + CL2_DH_FUS
+"d ln P/dT, 1/K: liquid above the triple point, solid (ΔH_sub / R T²) below."
+dlnpsat(T) = T >= CL2_TRIPLE_T ? dlnp_liquid(T) : cl2_dh_sub() / (RGAS * T^2)
+
+"""
+    cl2_psat(T) -> Pa
+
+Cl₂ vapour pressure. Liquid (T ≥ 172.17 K): the NIST/Chemeo fit ln P[kPa] = 14.2483 − 2087.76/(T − 22.32). Solid
+below: Clausius–Clapeyron from the triple point (172.17 K, 1.387 kPa) with ΔH_sub = ΔH_vap(T_tp) + ΔH_fus, the
+vaporisation enthalpy taken from the fit's own slope there.
+"""
+function cl2_psat(T)
+    T >= CL2_TRIPLE_T && return 1e3 * exp(CL2_A - CL2_B / (T - CL2_C))
+    CL2_TRIPLE_P * exp(-cl2_dh_sub() / RGAS * (1 / T - 1 / CL2_TRIPLE_T))
+end
+
+"""
+    HalogenWorld
+
+A rocky O₂ world with chlorine vapour: datum temperature `datum_K` falling at `lapse_K_km` to a tropopause at
+`trop_km`, isothermal above. Cl₂ is `humidity` times saturated up to the tropopause (a cold trap), then its mixing
+ratio is frozen and it falls with the air.
+"""
+Base.@kwdef struct HalogenWorld
+    radius_km::Float64 = 3390.0; g::Float64 = 3.71; o2_bar::Float64 = .8
+    datum_K::Float64 = 200.0; lapse_K_km::Float64 = 3.0; trop_km::Float64 = 20.0; humidity::Float64 = .5
+end
+
+"Temperature (K) at height z_km: the lapse to the tropopause, then constant."
+temperature(w::HalogenWorld, z_km) = w.datum_K - w.lapse_K_km * clamp(z_km, 0, w.trop_km)
+"Pressure scale height kT/(m g) of the O₂ air at temperature T (km)."
+air_scale_height_km(w::HalogenWorld, T) = KB * T / (M_O2 * w.g) / 1e3
+"Altitude (km) where the air falls to the Cl₂ triple-point temperature: frost above, liquid basins below."
+frost_line_km(w::HalogenWorld) = (w.datum_K - CL2_TRIPLE_T) / w.lapse_K_km
+
+"Cl₂ number density (cm⁻³) at height z_km."
+function cl2_density(w::HalogenWorld, z_km)
+    n(T) = w.humidity * cl2_psat(T) / (KB * T) * 1e-6
+    z_km <= w.trop_km && return n(temperature(w, z_km))
+    n(temperature(w, w.trop_km)) * exp(-(z_km - w.trop_km) / air_scale_height_km(w, temperature(w, w.trop_km)))
+end
+
+"Cl₂ density scale height −n/(dn/dz) (km): the vapour pressure's fall with T less the 1/T of the gas law, over the lapse."
+function cl2_scale_height_km(w::HalogenWorld, z_km)
+    z_km > w.trop_km && return air_scale_height_km(w, temperature(w, w.trop_km))
+    T = temperature(w, z_km)
+    1 / ((dlnpsat(T) - 1 / T) * w.lapse_K_km)
+end
+
+"The vertical Cl₂ column (cm⁻²) from height z_km to space."
+function cl2_column(w::HalogenWorld, z_km = 0.0)
+    # piecewise Simpson, 0.1 km panels to 200 km (the density is down by 1e-6 or more there)
+    n = round(Int, (200 - z_km) / .1); n += isodd(n); h = (200 - z_km) / n * 1e5     # cm
+    s = 0.0
+    for i in 0:n
+        s += (i == 0 || i == n ? 1 : isodd(i) ? 4 : 2) * cl2_density(w, z_km + (200 - z_km) * i / n)
+    end
+    s * h / 3
+end
+
+# ── the colour channels' view of a Cl₂ column ──
+const SRGB = [3.2406 -1.5372 -.4986; -.9689 1.8758 .0415; .0557 -.2040 1.0570]    # `xyz_to_srgb`
+const SRGB_INV = inv(SRGB)
+
+"""
+Each channel's weight on the 5 nm grid, normalised to 1, in one of three weightings:
+- `:rgb_flat`: the star's flux times the channel's sensitivity, the CIE observer in linear sRGB as `band` uses it with
+  the negative lobes dropped (a transmittance folded into the ray state must stay a mean over positive weights);
+- `:xyz_flat`: the star's flux times x̄, ȳ, z̄, which are all non-negative, so the band means are exact for the star's own light;
+- `:xyz_rayleigh`: the same with the (550/λ)⁴ of the scattering, for light that scattered before the Cl₂.
+"""
+function channel_weights(teff, weighting)
+    flux = flux_spectrum(teff)
+    wt = zeros(3, length(GRID))
+    for (i, nm) in enumerate(GRID)
+        sens = weighting === :rgb_flat ? max.(xyz_to_srgb(cmf(nm)), 0.0) : collect(cmf(nm))
+        wt[:, i] .= sens .* flux(nm) .* (weighting === :xyz_rayleigh ? (550 / nm)^4 : 1.0)
+    end
+    wt ./ sum(wt, dims = 2)
+end
+
+"""
+    band_transmittance(teff, N, τR = 0.0; weighting = :rgb_flat, T = 195.0) -> [c₁, c₂, c₃]
+
+The exact spectral integral: each channel's weighted mean of e^(−σ(λ,T) N − τR (550/λ)⁴) over the grid (weightings as
+`channel_weights`), for a Cl₂ column N in 1e20 cm⁻² and an O₂ Rayleigh optical depth τR at 550 nm.
+"""
+function band_transmittance(teff, N, τR = 0.0; weighting = :rgb_flat, T = 195.0)
+    wt = channel_weights(teff, weighting)
+    τ = [cl2_sigma(nm, T) * 1e20 * N + τR * (550 / nm)^4 for nm in GRID]
+    [sum(wt[c, :] .* exp.(-τ)) for c in 1:3]
+end
+
+"Gauss–Legendre nodes and weights on [-1, 1] (Golub–Welsch)."
+function gauss_legendre(n)
+    β = [i / sqrt(4i^2 - 1) for i in 1:n-1]
+    e = eigen(SymTridiagonal(zeros(n), β))
+    e.values, 2 .* e.vectors[1, :] .^ 2
+end
+
+"The k-distribution: k(g) at each g in `gs`, the grid's σ sorted ascending (log-linear between the bin centres in g)."
+function k_at(g, lnσ, gs)
+    map(gs) do x
+        i = clamp(searchsortedlast(g, x), 1, length(g) - 1)
+        exp(lnσ[i] + clamp((x - g[i]) / (g[i+1] - g[i]), 0, 1) * (lnσ[i+1] - lnσ[i]))
+    end
+end
+
+"Gauss–Legendre nodes and weights on g ∈ [0, 1], n[i] points on [b[i], b[i+1]]."
+function g_nodes(b, n)
+    nodes = Float64[]; wts = Float64[]
+    for i in eachindex(n)
+        x, wx = gauss_legendre(n[i]); a, c = b[i], b[i+1]
+        append!(nodes, (x .+ 1) ./ 2 .* (c - a) .+ a); append!(wts, wx ./ 2 .* (c - a))
+    end
+    nodes, wts
+end
+
+"The mean of ρ over g ∈ [lo, hi], where bin i of the sorted grid covers g ∈ [cum[i-1], cum[i]] (cum[0] = 0)."
+function interval_mean(cum, ρ, lo, hi)
+    s = 0.0; a = 0.0
+    for i in eachindex(cum)
+        s += max(0.0, min(cum[i], hi) - max(a, lo)) * ρ[i]; a = cum[i]
+    end
+    s / (hi - lo)
+end
+
+"""
+    cl2_kterms(teff; T = 195.0, K = 8)
+
+Correlated-k terms: for each channel and each of the three weightings of `channel_weights`, K triples (k, w, r) with
+
+    T_c(N, τR) ≈ Σⱼ w[c,j] exp(−k[c,j] N − r[c,j] τR),
+
+k in 1e-20 cm², N the Cl₂ column in 1e20 cm⁻², τR the O₂ Rayleigh optical depth at 550 nm. The grid's σ(λ) is sorted
+ascending (σ falls with λ over the whole grid, so that is the grid backwards) and the channel weights accumulate to
+g ∈ [0, 1], so T_c(N) = ∫₀¹ e^(−k(g) N) dg, and K Gauss–Legendre points integrate it (k_j = k(g_j), w_j = the point's
+weight in g). Each term's g-interval (the intervals cut at the running sums of w) is one contiguous wavelength range;
+r_j is the mean of (550/λ)⁴ over it, with the channel's weights, which carries the Rayleigh extinction along with the
+Cl₂ in the same basis. The k(g) of a channel climbs gently over most of g and then jumps at the top (the blue the red
+channel still sees), so the points sit on two or three g-panels, [0, b₁], [b₁, b₂], [b₂, 1]; the panel edges and counts
+are picked from a short list, by the smallest worst error against the exact transmittance for N from 1e-4 to 1e7 and
+τR ∈ {0, .1, .3, 1, 3}. K = 6 is not enough for 0.01 at 3100 K; 8 is. Returns
+`(rgb_flat = (k = 3×K, w, r), xyz_flat = (k, w, r), xyz_rayleigh = (k, w, r))`.
+"""
+function cl2_kterms(teff; T = 195.0, K = 8)
+    key = (Float64(teff), Float64(T), K)
+    lock(KTERMS_LOCK) do
+        get!(KTERMS, key) do
+            kterms(teff, T, K)
+        end
+    end
+end
+const KTERMS = Dict{Tuple{Float64,Float64,Int},Any}()
+const KTERMS_LOCK = ReentrantLock()
+
+function kterms(teff, T, K)
+    σ = [cl2_sigma(nm, T) * 1e20 for nm in GRID]
+    order = sortperm(σ); lnσ = log.(σ[order]); ρ = [(550 / nm)^4 for nm in GRID][order]
+    cols = [0; 10 .^ (-4:.125:7)]; taus = (0.0, .1, .3, 1.0, 3.0)
+    out = map((:rgb_flat, :xyz_flat, :xyz_rayleigh)) do weighting
+        wt = channel_weights(teff, weighting)[:, order]
+        cum = cumsum(wt, dims = 2); g = cum .- wt ./ 2                       # bin ends and centres in g, per channel
+        exact = [[sum(wt[c, :] .* exp.(-σ[order] .* N .- ρ .* τ)) for c in 1:3] for N in cols, τ in taus]
+        best = (Inf, nothing)
+        for b1 in (.3, .5, .6, .7, .8, .85, .9, .95), b2 in (.96, .97, .98, .99, .995, .998, 1.0), n1 in 1:K-1, n2 in 1:K-n1
+            n3 = K - n1 - n2
+            (b2 <= b1 || (b2 == 1.0) != (n3 == 0)) && continue
+            nodes, gw = b2 == 1.0 ? g_nodes((0, b1, 1), (n1, n2)) : g_nodes((0, b1, b2, 1), (n1, n2, n3))
+            edges = [0.0; cumsum(gw)]; edges[end] = 1.0
+            k = reduce(vcat, (k_at(g[c, :], lnσ, nodes)' for c in 1:3))
+            r = reduce(vcat, ([interval_mean(cum[c, :], ρ, edges[j], edges[j+1]) for j in 1:K]' for c in 1:3))
+            e = 0.0
+            for (i, N) in enumerate(cols), (j, τ) in enumerate(taus)
+                ex = exact[i, j]
+                for c in 1:3
+                    e = max(e, abs(sum(gw .* exp.(-k[c, :] .* N .- r[c, :] .* τ)) - ex[c]))
+                end
+            end
+            e < best[1] && (best = (e, (k = k, w = repeat(gw', 3), r = r)))
+        end
+        best[2]
+    end
+    (rgb_flat = out[1], xyz_flat = out[2], xyz_rayleigh = out[3])
+end
+
+"The transmittance of a Cl₂ column N (1e20 cm⁻²) with O₂ Rayleigh depth τR (at 550 nm) in the three channels from a set of k-terms."
+kterm_transmittance(t, N, τR = 0.0) = [sum(t.w[c, :] .* exp.(-t.k[c, :] .* N .- t.r[c, :] .* τR)) for c in 1:3]
+
+# ── tables for the renderer ──
+const HALOGEN_COLUMNS = "teff, then for each of rgb_flat, xyz_flat, xyz_rayleigh: k(3K) w(3K) r(3K), each channel-major (channel 1's K values, then 2's, then 3's); k in 1e-20 cm², column N in 1e20 cm⁻², O₂ Rayleigh depth τR at 550 nm, T_c = Σⱼ w exp(−k N − r τR)"
+
+"""
+    write_halogen_tables(path; temps = 2000:100:12000, K = 8)
+
+One row per star temperature: the k-terms of the three channels in the three weightings (see `cl2_kterms`).
+The header carries K.
+"""
+function write_halogen_tables(path; temps = 2000:100:12000, K = 8)
+    rows = Vector{String}(undef, length(temps))
+    Threads.@threads for i in eachindex(temps)
+        T = Float64(temps[i]); kt = cl2_kterms(T; K)
+        v = vcat(T, (vec(permutedims(getproperty(getproperty(kt, wt), f))) for wt in (:rgb_flat, :xyz_flat, :xyz_rayleigh) for f in (:k, :w, :r))...)
+        rows[i] = join((@sprintf("%.9g", x) for x in v), ' ')
+    end
+    open(path, "w") do io
+        println(io, "# mograph-halogen-tables/1 K=$K")
+        println(io, "# columns: ", HALOGEN_COLUMNS)
+        foreach(r -> println(io, r), rows)
+    end
+    path
+end
+
+function read_halogen_tables(path)
+    lines = readlines(path)
+    K = parse(Int, match(r"K=(\d+)", first(lines)).captures[1])
+    m(v, i) = permutedims(reshape(v[1+(i-1)*3K+1:1+i*3K], K, 3))     # the i-th block of 3K, channel-major, as 3×K
+    map(filter(l -> !isempty(l) && l[1] != '#', lines)) do l
+        v = parse.(Float64, split(l))
+        (teff = v[1], rgb_flat = (k = m(v, 1), w = m(v, 2), r = m(v, 3)), xyz_flat = (k = m(v, 4), w = m(v, 5), r = m(v, 6)),
+         xyz_rayleigh = (k = m(v, 7), w = m(v, 8), r = m(v, 9)))
+    end
+end
+
+# ── the halogen sky ──
+"""
+The world's air as an `Air` for the Rayleigh scattering of the O₂ (no haze, no ozone): density relative to Earth's
+n(datum)/2.547e25 m⁻³ times 0.89 (O₂ scatters a little less than the air's mix), scale height at the datum temperature.
+"""
+function halogen_air(w::HalogenWorld; top_km = 100.0)
+    n = w.o2_bar * 1e5 / (KB * w.datum_K)
+    Air(radius_km = w.radius_km, top_km = top_km, rayleigh_h_km = air_scale_height_km(w, w.datum_K),
+        density = n / 2.547e25 * .89, haze = 0.0, ozone = 0.0)
+end
+
+"""
+The Cl₂ column (1e20 cm⁻²) from x along unit direction l to the edge of the air (radii; `Inf` where the planet blocks).
+Panels grow 6% each from 100 m, so the sum resolves the 3 km scale height near x and spans a grazing path of hundreds of km.
+"""
+function star_column(w::HalogenWorld, a::Bands, x, l)
+    r2 = dot(x, x); b = dot(x, l); disc = b^2 - (r2 - a.top^2)
+    disc <= 0 && return 0.0
+    (b < 0 && r2 - b^2 < 1) && return Inf
+    smax = -b + sqrt(disc); km = w.radius_km; unit = km * 1e5 / 1e20
+    s = 0.0; ds = .1 / km; N = 0.0
+    while s < smax
+        step = min(ds, smax - s); sm = s + step / 2
+        r = sqrt(r2 + 2b * sm + sm^2)
+        N += cl2_density(w, (r - 1) * km) * step * unit
+        s += step; ds *= 1.06
+    end
+    N
+end
+
+"""
+    inscatter_cl2!(L, T, a, w, kR, o, d, t0, t1, l, E, ang, tf, tx, tr; guard = 1e-30)
+
+`inscatter!` with the world's Cl₂ added and the O₂ Rayleigh extinction moved onto the k-terms: `a` supplies the
+scattering coefficients, the Mie and ozone extinction and the heights (its per-RGB Rayleigh extinction is not used);
+`kR` is the Rayleigh extinction at 550 nm per planet radius. `tf(N, τR)`, `tx(N, τR)` and `tr(N, τR)` give the three
+channels' transmittance of a path with Cl₂ column N (1e20 cm⁻²) and Rayleigh depth τR (at 550 nm): `tf` the positive-weight
+RGB flat set, `tx` and `tr` the XYZ flat and Rayleigh-weighted sets. The ray state is the cumulative (Ncl, τR) from the
+camera, and `T` (RGB) keeps tf(Ncl, τR) folded in by telescoping: each piece multiplies it by tf(after)/tf(before), besides
+the Mie and ozone decay. Haze is grey, so exp(−τ_M) stays an ordinary factor. Starlight scattered toward the camera is
+attenuated in XYZ: at a sample with camera-side (Ncl, τR) at the piece's middle and star-side (Ns, τRs), the Rayleigh
+source goes to XYZ, is multiplied by tr(Ncl + Ns, τR + τRs) and comes back to linear sRGB; Mie likewise with tx. The
+multiple-scatter glow is scattered sunlight too and gets the Rayleigh form. Each source is first scaled by T/tf(before),
+the camera side with its own Cl₂ and Rayleigh cancelled (the rule's T·tf/tf), and then goes through the XYZ step. L keeps
+its sign (out-of-gamut light has a negative channel); the caller clamps at the end. Where tf < `guard` (the renderer's
+1e-30) in a channel that channel's contribution is 0; `guard = 0` instead keeps the camera side without Cl₂ and Rayleigh
+beside T and divides nothing (for checking the scheme without the renderer's guard). The ground's light is not in this twin.
+"""
+function inscatter_cl2!(L, T, a::Bands, w::HalogenWorld, kR, o, d, t0, t1, l, E, ang, tf, tx, tr; guard = 1e-30)
+    N = 16; km = w.radius_km; unit = km * 1e5 / 1e20
+    tc = clamp(-dot(o, d), t0, t1); μ = dot(d, l); pr = phase_r(μ); pm = phase_m(μ, a.g); prev = t0
+    Nb = 0.0; τb = 0.0; Tfb = tf(0.0, 0.0); Tn = ones(3)             # Tn: the camera side without Cl₂ and Rayleigh, for `guard = 0`
+    a0 = Bands(rayleigh = zeros(3), mie_scat = a.mie_scat, mie_ext = a.mie_ext, ozone = a.ozone, top = a.top, hr = a.hr,
+               hm = a.hm, g = a.g, ozone_c = a.ozone_c, ozone_w = a.ozone_w, ms = a.ms)
+    through(src, t) = SRGB * (t .* (SRGB_INV * src))              # an RGB source seen through XYZ transmittances t
+    for k in 1:2N
+        f = k <= N ? 1 - k / N : (k - N) / N
+        t = k <= N ? tc - (tc - t0) * f^2 : tc + (t1 - tc) * f^2
+        dt = t - prev; dt <= 0 && (prev = t; continue)
+        x = o .+ d .* ((prev + t) / 2); prev = t
+        r = norm(x); h = r - 1
+        rr = exp(-h / a.hr); rm = exp(-h / a.hm); ro = max(0, 1 - abs(h - a.ozone_c) / a.ozone_w)
+        ext = a.mie_ext .* rm .+ a.ozone .* ro
+        step = exp.(-ext .* dt)
+        μS = dot(x, l) / r
+        sun = transmit(a0, r, μS) .* disk_above(r, μS, ang)       # Mie and ozone toward the star
+        ΔN = cl2_density(w, h * km) * dt * unit; Δτ = kR * rr * dt
+        Nm = Nb + ΔN / 2; Na = Nb + ΔN; τm = τb + Δτ / 2; τa = τb + Δτ
+        Tfm = tf(Nm, τm); Tfa = tf(Na, τa)
+        Ns = star_column(w, a, x, l); τs = kR * optical_depth(r, μS, a.hr)
+        Tr = tr(Nm + Ns, τm + τs); Tx = tx(Nm + Ns, τm + τs)
+        col = a.rayleigh .* (a.hr * rr) .+ a.mie_scat .* (a.hm * rm)
+        lit = clamp((μS + .15) / 1.15, 0, 1)
+        ms = (a.rayleigh .* rr .+ a.mie_scat .* rm) .* (1 .- exp.(-col)) .* (lit * a.ms / 4π)
+        wgt = [ext[c] > 1e-9 ? (1 - step[c]) / ext[c] : dt for c in 1:3]
+        ray = (a.rayleigh .* (rr * pr) .* sun .+ ms) .* E .* wgt
+        mie = (a.mie_scat .* (rm * pm) .* sun) .* E .* wgt
+        cam = zeros(3)
+        for c in 1:3
+            if guard > 0
+                cam[c] = (Tfb[c] < guard || Tfm[c] < guard) ? 0.0 : T[c] / Tfb[c]     # nothing of this channel gets through
+                cam[c] == 0 && (T[c] = 0.0)
+            else
+                cam[c] = Tn[c]                                               # the same without the division
+            end
+        end
+        L .+= through(cam .* ray, Tr) .+ through(cam .* mie, Tx)
+        for c in 1:3
+            T[c] *= step[c] * Tfa[c] / Tfb[c]; Tn[c] *= step[c]
+        end
+        Nb = Na; τb = τa; Tfb = Tfa
+    end
+end
+
+"Rayleigh extinction of the world's O₂ air at 550 nm, per planet radius."
+rayleigh_550(air::Air) = rayleigh(air, 550) * air.radius_km * 1000
+
+"""
+    sky_cl2_xyz(w, Teff, alt, view, sun; guard = 1e-30)
+
+The halogen world's sky as the renderer will draw it, in CIE XYZ before any clamp: Rayleigh air in the shader's three
+bands, Cl₂ and the O₂ Rayleigh extinction through the k-terms (RGB flat for the camera side, XYZ for the starlight) and
+the ratio rule. `alt` in planet radii above the datum, `view` and `sun` directions (x, y horizontal, z up). The renderer's
+guard zeroes an RGB channel whose camera-side transmittance is below 1e-30; read back as XYZ that leaves the other channels'
+conversions without their partner (a spurious Z), so the XYZ comparison passes `guard = 0`.
+"""
+function sky_cl2_xyz(w::HalogenWorld, Teff, alt, view, sun; guard = 1e-30)
+    air = halogen_air(w); a = bands(air, Teff); o = [0, 0, 1 + alt]; d = normalize(view)
+    kt = cl2_kterms(Teff)
+    tf(N, τ) = kterm_transmittance(kt.rgb_flat, N, τ); tx(N, τ) = kterm_transmittance(kt.xyz_flat, N, τ)
+    tr(N, τ) = kterm_transmittance(kt.xyz_rayleigh, N, τ)
+    L = zeros(3); T = ones(3); ch = chord(a, o, d)
+    ch === nothing || inscatter_cl2!(L, T, a, w, rayleigh_550(air), o, d, ch..., normalize(sun), star(Teff).mean, air.star_angle,
+                                     tf, tx, tr; guard)
+    SRGB_INV * L
+end
+"The same sky as linear sRGB, clamped at 0 (out-of-gamut channels) as the last step."
+sky_cl2(w::HalogenWorld, Teff, alt, view, sun) = max.(SRGB * sky_cl2_xyz(w, Teff, alt, view, sun), 0.0)
+
+"The same sky with each wavelength on its own σ(λ, 195 K) and Rayleigh coefficient, in XYZ through the CIE observer."
+function sky_cl2_spectral_xyz(w::HalogenWorld, Teff, alt, view, sun; T = 195.0)
+    air = halogen_air(w); o = [0, 0, 1 + alt]; d = normalize(view); l = normalize(sun)
+    flux = flux_spectrum(Teff); k = luminance(star(Teff).mean) / luminance(spectrum_to_rgb(flux))
+    base = bands(air, Teff); scale = air.radius_km * 1000; kR = rayleigh_550(air)
+    rad = Dict{Float64,Float64}()
+    for nm in GRID
+        a = Bands(rayleigh = fill(rayleigh(air, nm) * scale, 3), mie_scat = fill(mie_scatter(air, nm) * scale, 3),
+                  mie_ext = fill(mie_extinction(air, nm) * scale, 3), ozone = fill(ozone_absorption(air, nm) * scale, 3),
+                  top = base.top, hr = base.hr, hm = base.hm, g = base.g, ozone_c = base.ozone_c, ozone_w = base.ozone_w, ms = base.ms)
+        σ = cl2_sigma(nm, T) * 1e20
+        t(N, τ) = fill(exp(-σ * N - τ * (550 / nm)^4), 3)
+        Ls = zeros(3); Ts = ones(3); ch = chord(a, o, d)
+        ch === nothing || inscatter_cl2!(Ls, Ts, a, w, kR, o, d, ch..., l, fill(flux(nm) * k, 3), air.star_angle, t, t, t)
+        rad[nm] = Ls[1]
+    end
+    collect(spectrum_to_xyz(nm -> rad[nm]))
+end
+sky_cl2_spectral(w::HalogenWorld, Teff, alt, view, sun) = max.(SRGB * sky_cl2_spectral_xyz(w, Teff, alt, view, sun), 0.0)
