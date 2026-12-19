@@ -176,6 +176,200 @@ public class HalogenRenderTests(ITestOutputHelper log)
         return Camera(World(centre, qs * (1 + (hs + altitudeKm) / R)), f, qs, 50);
     }
 
+    /// <summary>
+    /// A ray that goes into a pool and comes out the far side before it meets any ground still draws the chlorine. The
+    /// chlorine it looks through ends where it leaves the pool, not where the ray finally hits: run the column on past
+    /// the exit and the bed the shading reads lands on dry ground beyond the lake, whose height is above the level, so
+    /// the depth comes out zero and the pool's own surface is drawn as that far ground's bare rock, undimmed — and the
+    /// path handed to the absorption is that much too long with it.
+    /// <para>Only a grazing ray does this, and the geometry says how grazing. A ray tipped θ under the horizontal from
+    /// H over the level reaches the water once θ² &gt; 2H/R, bottoms out about θ²R/2 under it and comes back up a chord
+    /// 2θR long. So θ has to clear √(2H/R) for the ray to go in at all, and stay under √(2(H+d)/R) for it to miss a bed
+    /// d down — and the chord has to be shorter than the water, or the ray meets the far shore while it is still under
+    /// the level and the pool is drawn correctly from its bed. That puts the camera a few metres up: at a hundred it
+    /// would need a hundred km of water, and over that much of it a ray holding within metres of the surface catches on
+    /// terrain inside the lake long before it comes out.</para>
+    /// <para>So: the longest reach of water on one row of the map that ends at ground standing a km over it; the camera
+    /// metres above the level at the near end, looking along it; a sweep of θ with the twin's own march to find where
+    /// those rays are, the camera aimed down the middle of that band and the field opened to hold it. If the band comes
+    /// out empty the test says so and fails rather than passing on a frame with nothing in it. Then every eighth pixel
+    /// is classified against the same march, and a pixel whose ray leaves the pool before it hits ground must not read
+    /// as rock — bright and near-neutral. Chlorine of any thickness reads red (green and blue go first) or black.</para>
+    /// </summary>
+    [Fact]
+    public async Task ARayThatLeavesAPoolBeforeItHitsGroundStillDrawsTheChlorine()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var centre = Vector3.Zero;
+        var (scene, p, _) = Scene(centre, Peak, default);
+        var w = HalogenPack.WorldOf(p); double R = w.RadiusKm;
+        var m = HalogenLakes.Of(w);
+
+        // A short reach of water east along a row that ends at ground standing only a little over the pool. Short,
+        // because the crossing and the ground beyond it have to fall inside ONE step of the integrator: `twOut` is
+        // already `min(w1, sb)`, so a chord that outruns the step is clipped to the step's end and the ray's own hit
+        // lands in a later step, where there is no pool to draw and so nothing to cap. Only a little over, because the
+        // ray leaves the water climbing at about the shallow angle it went in at, and a shore a km high would take it
+        // 200 km to reach. The map's own heights are Spill − Depth, so finding this costs no terrain at all.
+        float Coarse(int c) => m.Spill[c] - m.Depth[c];
+        int c0 = -1, wall = -1; double runKm = 0, cellKm = 0, shoreKm = 0, best = 0;
+        for (var j = 1; j < m.Height - 1; j++)
+        {
+            double wide = 2 * Math.PI * R * Math.Cos(-Math.PI / 2 + (j + .5) * Math.PI / m.Height) / m.Width;
+            if (wide < 1) continue;                                    // the polar rows: cells too small to look along
+            for (var i = 0; i < m.Width; i++)
+            {
+                int c = j * m.Width + i;
+                if (float.IsNaN(m.Level[c]) || m.Depth[c] < .3f) continue;
+                int d = 1;
+                while (d < 18 && !float.IsNaN(m.Level[j * m.Width + (i + d) % m.Width])) d++;
+                int n = j * m.Width + (i + d) % m.Width;
+                if (d < 5 || d > 9) continue;                       // 30-55 km: the whole event has to fit in one step
+                double over = Coarse(n) - m.Level[c];
+                double up2 = Coarse(j * m.Width + (i + d + 2) % m.Width) - m.Level[c];
+                if (over < .02 || up2 < .6) continue;              // and the bank past it has to be steep, not a ramp
+                if (up2 > best) { best = up2; runKm = d * wide; cellKm = wide; c0 = c; wall = n; shoreKm = up2; }
+            }
+        }
+        Assert.True(c0 >= 0, "no pool on this world has a short reach of water running east into ground just over it");
+        var qc = HalogenLakes.Direction(m.Width, m.Height, c0 % m.Width, c0 / m.Width);
+        var qw = HalogenLakes.Direction(m.Width, m.Height, wall % m.Width, wall / m.Width);
+        double level = m.Level[c0], depth = m.Depth[c0];
+        // Ten metres up. The chord is then the sweep's to choose — it is 2R√(θ²−θmin²), which runs from nothing to past
+        // the whole lake over the dips swept — and what the sweep is looking for is the dip whose chord puts the ray
+        // back through the surface right at the far bank. Out there the bank climbs far faster than the ray does
+        // (tenths of a degree), so the ground is met within a km or two of the crossing and the whole event stays
+        // inside one step of the integrator. That is what this test needs: `twOut` is already `min(w1, sb)`, so a
+        // crossing whose ground lies in the NEXT step is clipped to the step's end and there is nothing to cap.
+        double camUpKm = .01, dipMin = Math.Sqrt(2 * camUpKm / R);
+        var camQ = qc * (1 + (level + camUpKm) / R);
+        log.WriteLine($"the pool at cell {c0}: surface {level:0.000} km, {depth:0.000} km deep, {cellKm:0.00} km a cell; " +
+            $"{runKm:0.0} km of water east of it into a bank {shoreKm:0.000} km over the level. The camera is " +
+            $"{camUpKm * 1000:0.0} m up (dips from {dipMin * 180 / Math.PI:0.000}°).");
+
+        // the twin's own march, in km along the ray, at the footprint the shader's march would use
+        double? Hit(D3 dir, double pix)
+        {
+            var o = camQ * R;
+            for (double t = 0; t < 600;)
+            {
+                var pt = o + dir * t;
+                double rad = pt.Length, alt = rad - R;
+                var h = HalogenTerrain.HeightKm(w, pt * (1 / rad), Math.Max(pix * t / R, 1e-9));
+                if (alt <= h) return t;
+                t += Math.Max(.002, (alt - h) * .5);
+            }
+            return null;
+        }
+        // where the ray goes under the pool's own surface and comes back out: the sphere at its level
+        (double In, double Out)? Pool(D3 dir)
+        {
+            var o = camQ * R; double rl = R + level;
+            double b = D3.Dot(o, dir), cc = D3.Dot(o, o) - rl * rl, disc = b * b - cc;
+            if (disc <= 0) return null;
+            double sq = Math.Sqrt(disc), t0 = -b - sq, t1 = -b + sq;
+            return t1 <= 0 ? null : (Math.Max(t0, 0), t1);
+        }
+        // 0 nothing at issue, 1 the bed, reached without leaving the pool, 2 out of the pool and on to ground that stands
+        // above the level — the case at issue, and the height matters: it is what makes the depth come out zero when the
+        // column runs past the exit, and so what draws the pool's surface as that ground's bare rock.
+        int Classify(D3 dir, double pix)
+        {
+            if (Pool(dir) is not { } q || Hit(dir, pix) is not { } t || t <= q.In) return 0;
+            if (t <= q.Out) return 1;
+            var pt = camQ * R + dir * t;
+            return HalogenTerrain.HeightKm(w, pt * (1 / pt.Length), Math.Max(pix * t / R, 1e-9)) > level + .05 ? 2 : 0;
+        }
+
+        var up = qc;
+        var fwd0 = (qw - qc * D3.Dot(qw, qc)).Normalized;              // along the water, level with the surface
+        var right = D3.Cross(fwd0, up).Normalized;
+        D3 Dir(double dip, double yaw) => (fwd0 * Math.Cos(dip) - up * Math.Sin(dip) + right * Math.Tan(yaw)).Normalized;
+        var dips = Enumerable.Range(0, 600).Select(k => k * 1.4 * Math.PI / 180 / 600).ToArray();
+        var sweep = new int[dips.Length];
+        Parallel.For(0, dips.Length, k => sweep[k] = Classify(Dir(dips[k], 0), 1e-6));
+        int lo = Array.IndexOf(sweep, 2), hi = Array.LastIndexOf(sweep, 2);
+        log.WriteLine($"the dip sweep, 0° to 1.400°: " + string.Join("", sweep.Select(v => (char)('0' + v))));
+        Assert.True(lo >= 0 && hi > lo, "no ray in the sweep leaves the pool before it hits ground: there is nothing here to test");
+        double mid = (dips[lo] + dips[hi]) / 2, width = dips[hi] - dips[lo];
+        double fovRad = Math.Max(width * 2.5, 2e-3);
+        log.WriteLine($"rays that leave the pool first: {dips[lo] * 180 / Math.PI:0.000}° to {dips[hi] * 180 / Math.PI:0.000}° " +
+            $"({width * 180 / Math.PI:0.000}° wide); aimed {mid * 180 / Math.PI:0.000}° down, field {fovRad * 180 / Math.PI:0.000}°");
+
+        var f = Dir(mid, 0);
+        scene.Camera = Camera(World(centre, camQ), f, up, fovRad * 180 / Math.PI);
+        // the star 40° up and square to the view, so the ground is lit and the colours mean something while the star
+        // itself, its glare and its lens flare stay out of frame
+        var toStar = right * Math.Cos(65 * Math.PI / 180) + up * Math.Sin(65 * Math.PI / 180);
+        var camW = World(centre, camQ);
+        scene.Layers.Items.OfType<MeshLayer>().First(x => x.Name == "Star").SetTranslate(
+            new Vector3((float)(camW.X + toStar.X * StarDistance), (float)(camW.Y + toStar.Y * StarDistance),
+                (float)(camW.Z + toStar.Z * StarDistance)));
+        // a white star, not the scene's red dwarf: under that one the rock comes out as red as the chlorine and the two
+        // cannot be told apart by colour at all
+        scene.Layers.Items.OfType<StarLayer>().First().Params().First(x => x.Id == "temperature").Set(6500);
+        using var r = new FrameRenderer();
+        var (bgra, summary) = await Render(r, scene);
+        log.WriteLine(summary);
+
+        // the shader's own pixel: dir ∝ F + right·(u·tanY·aspect) + up·(v·tanY), u and v over the frame
+        double tanY = Math.Tan(fovRad / 2), aspect = (double)Wd / Ht, pix = 2 * tanY / Ht;
+        var ru = D3.Cross(f, up).Normalized; var uu = D3.Cross(ru, f).Normalized;
+        const int Step = 8;
+        int gw = Wd / Step, gh = Ht / Step;
+        var cls = new int[gw * gh];
+        Parallel.For(0, cls.Length, k =>
+        {
+            int x = k % gw * Step + Step / 2, y = k / gw * Step + Step / 2;
+            double u = (x + .5) / Wd * 2 - 1, v = 1 - (y + .5) / Ht * 2;
+            cls[k] = Classify((f + ru * (u * tanY * aspect) + uu * (v * tanY)).Normalized, pix);
+        });
+
+        // rock reads bright and near-neutral; chlorine of any thickness reads red or black, never both
+        bool Rocky(int x, int y)
+        {
+            int b = bgra[4 * (y * Wd + x)], g = bgra[4 * (y * Wd + x) + 1], rr = bgra[4 * (y * Wd + x) + 2];
+            return rr >= 25 && g >= .70 * rr && b >= .35 * rr;
+        }
+        int bed = 0, outOfIt = 0, bad = 0, rocky = 0;
+        var first = new List<string>();
+        for (var k = 0; k < cls.Length; k++)
+        {
+            int gx = k % gw, gy = k / gw, x = gx * Step + Step / 2, y = gy * Step + Step / 2;
+            if (Rocky(x, y)) rocky++;
+            if (cls[k] == 1) bed++;
+            if (cls[k] != 2) continue;
+            // only where the whole 3×3 of the sample grid agrees, so a silhouette the twin and the march place a pixel
+            // apart is never the thing that fails
+            bool solid = true;
+            for (var dy = -1; dy <= 1 && solid; dy++)
+                for (var dx = -1; dx <= 1 && solid; dx++)
+                {
+                    int nx = gx + dx, ny = gy + dy;
+                    solid = nx < 0 || nx >= gw || ny < 0 || ny >= gh || cls[ny * gw + nx] == 2;
+                }
+            if (!solid) continue;
+            outOfIt++;
+            if (!Rocky(x, y)) continue;
+            bad++;
+            if (first.Count < 6)
+                first.Add($"({x},{y}) rgb({bgra[4 * (y * Wd + x) + 2]},{bgra[4 * (y * Wd + x) + 1]},{bgra[4 * (y * Wd + x)]})");
+        }
+        long[] sum = new long[3]; long n2 = 0;
+        for (var k = 0; k < cls.Length; k++)
+        {
+            if (cls[k] != 2) continue;
+            int x = k % gw * Step + Step / 2, y = k / gw * Step + Step / 2;
+            n2++; for (var cc = 0; cc < 3; cc++) sum[cc] += bgra[4 * (y * Wd + x) + 2 - cc];
+        }
+        log.WriteLine($"of {cls.Length} sampled pixels: {bed} reach the bed without leaving the pool, {outOfIt} leave it " +
+            $"before they hit ground (3×3 solid), {rocky} read as rock; {bad} of the {outOfIt} read as rock. Mean RGB over " +
+            $"all {n2} that leave it: ({(n2 > 0 ? sum[0] / n2 : 0)}, {(n2 > 0 ? sum[1] / n2 : 0)}, {(n2 > 0 ? sum[2] / n2 : 0)})");
+        Assert.True(outOfIt >= 100, $"only {outOfIt} sampled pixels leave the pool before they hit ground: too few to test");
+        Assert.True(bad == 0, $"{bad} of {outOfIt} pixels whose ray crosses the pool and leaves it before it hits ground are " +
+            $"drawn as dry rock, not as the chlorine they look through: {string.Join(", ", first)}");
+    }
+
     /// <summary>How far a pixel may have slid between the two frames: the camera's own world float, 6e-5 units at 1000
     /// units out, is 52 m across the ground 15 km off, and 52 m / 15 km is 3.5 mrad against the 1.4 mrad a pixel covers
     /// over a 50 degree field at 640 wide — so two and a half pixels, rounded up. Derived, not fitted.</summary>

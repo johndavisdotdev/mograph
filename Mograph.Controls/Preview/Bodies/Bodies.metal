@@ -466,8 +466,12 @@ static bool halSegHit(constant Look& L, LookBody lb, constant World& W, device c
     // The ground wins only where it stands above the pool along the ray: a hit before the crossing is dry land in front
     // of the water. Otherwise the surface is the chlorine's, whether the ray ends on the bed or leaves the pool without
     // touching it, and the ground the shading reads is a further `wet` of the ray away, at the bed.
+    // The chlorine ends at the pool's exit even when the ray goes on past it. Run the column to the hit instead and the
+    // bed the shading reads lands on the dry ground beyond the lake, whose height is above the level, so the depth
+    // comes out zero and the pool's own surface is drawn as that ground's bare rock — and the path handed to the
+    // absorption is that much too long with it.
     if (pool && (!hit || tau > tw)) {
-        wet = max((hit ? tau : twOut) - tw, 0.f) * Rk;
+        wet = max(min(hit ? tau : twOut, twOut) - tw, 0.f) * Rk;
         th = clamp((tw - s.s0) / s.dl, ta, tb);
         return true;
     }
