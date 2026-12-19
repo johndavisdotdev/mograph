@@ -7,7 +7,7 @@
 const KB = 1.380649e-23                         # J/K
 const RGAS = 8.314462618                        # J/(mol K)
 const M_O2 = 31.998 * 1.66053906660e-27         # kg
-const CL2_TRIPLE_T, CL2_TRIPLE_P = 172.17, 1387.0   # K, Pa
+const CL2_TRIPLE_T = 172.17                     # K (the literature's triple point pressure is 1.387 kPa; the fit gives 1.3716)
 const CL2_A, CL2_B, CL2_C = 14.2483, 2087.76, 22.32 # ln P[kPa] = A − B/(T − C), the liquid branch
 const CL2_DH_FUS = 6406.0                       # J/mol
 
@@ -34,12 +34,14 @@ dlnpsat(T) = T >= CL2_TRIPLE_T ? dlnp_liquid(T) : cl2_dh_sub() / (RGAS * T^2)
     cl2_psat(T) -> Pa
 
 Cl₂ vapour pressure. Liquid (T ≥ 172.17 K): the NIST/Chemeo fit ln P[kPa] = 14.2483 − 2087.76/(T − 22.32). Solid
-below: Clausius–Clapeyron from the triple point (172.17 K, 1.387 kPa) with ΔH_sub = ΔH_vap(T_tp) + ΔH_fus, the
-vaporisation enthalpy taken from the fit's own slope there.
+below: Clausius–Clapeyron from the triple point (172.17 K) with ΔH_sub = ΔH_vap(T_tp) + ΔH_fus, the
+vaporisation enthalpy taken from the fit's own slope there. The solid branch starts from the liquid fit's own value
+at 172.17 K (1.3716 kPa, 1% under the literature's 1.387), so the curve is continuous.
 """
 function cl2_psat(T)
-    T >= CL2_TRIPLE_T && return 1e3 * exp(CL2_A - CL2_B / (T - CL2_C))
-    CL2_TRIPLE_P * exp(-cl2_dh_sub() / RGAS * (1 / T - 1 / CL2_TRIPLE_T))
+    liquid(T) = 1e3 * exp(CL2_A - CL2_B / (T - CL2_C))
+    T >= CL2_TRIPLE_T && return liquid(T)
+    liquid(CL2_TRIPLE_T) * exp(-cl2_dh_sub() / RGAS * (1 / T - 1 / CL2_TRIPLE_T))
 end
 
 """
@@ -54,12 +56,12 @@ Base.@kwdef struct HalogenWorld
     datum_K::Float64 = 200.0; lapse_K_km::Float64 = 3.0; trop_km::Float64 = 20.0; humidity::Float64 = .5
 end
 
-"Temperature (K) at height z_km: the lapse to the tropopause, then constant."
-temperature(w::HalogenWorld, z_km) = w.datum_K - w.lapse_K_km * clamp(z_km, 0, w.trop_km)
+"Temperature (K) at height z_km: the lapse (continued below the datum) to the tropopause, then constant."
+temperature(w::HalogenWorld, z_km) = w.datum_K - w.lapse_K_km * min(z_km, w.trop_km)
 "Pressure scale height kT/(m g) of the O₂ air at temperature T (km)."
 air_scale_height_km(w::HalogenWorld, T) = KB * T / (M_O2 * w.g) / 1e3
-"Altitude (km) where the air falls to the Cl₂ triple-point temperature: frost above, liquid basins below."
-frost_line_km(w::HalogenWorld) = (w.datum_K - CL2_TRIPLE_T) / w.lapse_K_km
+"Altitude (km) where the air falls to the Cl₂ triple-point temperature: frost above, liquid basins below (`Inf` if the tropopause stays warmer)."
+frost_line_km(w::HalogenWorld) = temperature(w, w.trop_km) > CL2_TRIPLE_T ? Inf : (w.datum_K - CL2_TRIPLE_T) / w.lapse_K_km
 
 "Cl₂ number density (cm⁻³) at height z_km."
 function cl2_density(w::HalogenWorld, z_km)
@@ -252,13 +254,13 @@ end
 
 # ── the halogen sky ──
 """
-The world's air as an `Air` for the Rayleigh scattering of the O₂ (no haze, no ozone): density relative to Earth's
+The world's air as an `Air` for the Rayleigh scattering of the O₂ (no ozone; the haze is grey dust, Ångström 0, and off here): density relative to Earth's
 n(datum)/2.547e25 m⁻³ times 0.89 (O₂ scatters a little less than the air's mix), scale height at the datum temperature.
 """
 function halogen_air(w::HalogenWorld; top_km = 100.0)
     n = w.o2_bar * 1e5 / (KB * w.datum_K)
     Air(radius_km = w.radius_km, top_km = top_km, rayleigh_h_km = air_scale_height_km(w, w.datum_K),
-        density = n / 2.547e25 * .89, haze = 0.0, ozone = 0.0)
+        density = n / 2.547e25 * .89, haze = 0.0, angstrom = 0.0, ozone = 0.0)
 end
 
 """
@@ -281,25 +283,50 @@ function star_column(w::HalogenWorld, a::Bands, x, l)
 end
 
 """
+Cl₂'s Rayleigh cross-section over O₂'s, at every wavelength: 8.5. Rayleigh scattering goes as the square of the
+polarisability: α(Cl₂) = 4.61 Å³ against α(O₂) = 1.58 Å³ (CRC Handbook), a ratio of 2.92, squared 8.5; the King
+(depolarisation) factors of the two are both about 1.09–1.10 and cancel.
+"""
+const CL2_RAYLEIGH = 8.5
+
+"O₂ number density at the datum (cm⁻³)."
+o2_density_datum(w::HalogenWorld) = w.o2_bar * 1e5 / (KB * w.datum_K) * 1e-6
+
+"""
+    rayleigh_coefficient(w, z_km) -> (o2, cl2)
+
+The Rayleigh scattering coefficients (per km, at 550 nm) at height z_km: n_O₂ σ_O₂ with the O₂ air's own scale height
+(`halogen_air`), and 8.5 σ_O₂ n_Cl₂ for the Cl₂ vapour, which has its own profile. Their sum scatters the starlight.
+"""
+function rayleigh_coefficient(w::HalogenWorld, z_km)
+    air = halogen_air(w)
+    o2 = rayleigh(air, 550) * 1e3 * exp(-z_km / air.rayleigh_h_km)
+    (o2 = o2, cl2 = rayleigh(air, 550) * 1e3 * CL2_RAYLEIGH * cl2_density(w, z_km) / o2_density_datum(w))
+end
+
+"""
     inscatter_cl2!(L, T, a, w, kR, o, d, t0, t1, l, E, ang, tf, tx, tr; guard = 1e-30)
 
-`inscatter!` with the world's Cl₂ added and the O₂ Rayleigh extinction moved onto the k-terms: `a` supplies the
+`inscatter!` with the world's Cl₂ added and the Rayleigh extinction moved onto the k-terms: `a` supplies the O₂
 scattering coefficients, the Mie and ozone extinction and the heights (its per-RGB Rayleigh extinction is not used);
-`kR` is the Rayleigh extinction at 550 nm per planet radius. `tf(N, τR)`, `tx(N, τR)` and `tr(N, τR)` give the three
-channels' transmittance of a path with Cl₂ column N (1e20 cm⁻²) and Rayleigh depth τR (at 550 nm): `tf` the positive-weight
-RGB flat set, `tx` and `tr` the XYZ flat and Rayleigh-weighted sets. The ray state is the cumulative (Ncl, τR) from the
-camera, and `T` (RGB) keeps tf(Ncl, τR) folded in by telescoping: each piece multiplies it by tf(after)/tf(before), besides
-the Mie and ozone decay. Haze is grey, so exp(−τ_M) stays an ordinary factor. Starlight scattered toward the camera is
-attenuated in XYZ: at a sample with camera-side (Ncl, τR) at the piece's middle and star-side (Ns, τRs), the Rayleigh
-source goes to XYZ, is multiplied by tr(Ncl + Ns, τR + τRs) and comes back to linear sRGB; Mie likewise with tx. The
-multiple-scatter glow is scattered sunlight too and gets the Rayleigh form. Each source is first scaled by T/tf(before),
-the camera side with its own Cl₂ and Rayleigh cancelled (the rule's T·tf/tf), and then goes through the XYZ step. L keeps
-its sign (out-of-gamut light has a negative channel); the caller clamps at the end. Where tf < `guard` (the renderer's
-1e-30) in a channel that channel's contribution is 0; `guard = 0` instead keeps the camera side without Cl₂ and Rayleigh
-beside T and divides nothing (for checking the scheme without the renderer's guard). The ground's light is not in this twin.
+`kR` is the O₂ Rayleigh extinction at 550 nm per planet radius, and the Cl₂ vapour adds its own, 8.5 times per molecule,
+both to the scattering and to τR. `tf(N, τR)`, `tx(N, τR)` and `tr(N, τR)` give the three channels' transmittance of a
+path with Cl₂ column N (1e20 cm⁻²) and Rayleigh depth τR (at 550 nm): `tf` the positive-weight RGB flat set, `tx` and
+`tr` the XYZ flat and Rayleigh-weighted sets. The ray state is the cumulative (Ncl, τR) from the camera, and `T` (RGB)
+keeps tf(Ncl, τR) folded in by telescoping: each piece multiplies it by tf(after)/tf(before), besides the Mie and ozone
+decay. Haze is grey, so exp(−τ_M) stays an ordinary factor. At a sample with camera-side (Ncl, τR) at the piece's middle
+and star-side (Ns, τRs), the Rayleigh source goes to XYZ, is multiplied by tr(Ncl + Ns, τR + τRs) and comes back to linear
+sRGB, and Mie likewise with tx; the result is then scaled by T/tf(before), the camera side with its own Cl₂ and
+Rayleigh cancelled: Tc ⊙ [M⁻¹ diag(T_xyz) M src] / T_f. The multiple-scatter glow is scattered sunlight too and gets
+the Rayleigh form; while the star is up to 8.6° below the horizon (the glow's own `lit` range) its star-side column and
+τRs are those of the horizontal path (μS = 0), so a red glow survives the star's setting. L keeps its sign (out-of-gamut
+light has a negative channel); the caller clamps at the end. Where tf < `guard` (the renderer's 1e-30) in a channel,
+that channel's camera side is 0; `guard = 0` instead keeps the camera side without Cl₂ and Rayleigh beside T and
+divides nothing (for checking the scheme without the renderer's guard). The ground's light is not in this twin.
 """
 function inscatter_cl2!(L, T, a::Bands, w::HalogenWorld, kR, o, d, t0, t1, l, E, ang, tf, tx, tr; guard = 1e-30)
     N = 16; km = w.radius_km; unit = km * 1e5 / 1e20
+    n_o2 = o2_density_datum(w); κ = kR * CL2_RAYLEIGH * 1e20 / (n_o2 * km * 1e5)    # Cl₂ Rayleigh depth per unit column
     tc = clamp(-dot(o, d), t0, t1); μ = dot(d, l); pr = phase_r(μ); pm = phase_m(μ, a.g); prev = t0
     Nb = 0.0; τb = 0.0; Tfb = tf(0.0, 0.0); Tn = ones(3)             # Tn: the camera side without Cl₂ and Rayleigh, for `guard = 0`
     a0 = Bands(rayleigh = zeros(3), mie_scat = a.mie_scat, mie_ext = a.mie_ext, ozone = a.ozone, top = a.top, hr = a.hr,
@@ -312,33 +339,40 @@ function inscatter_cl2!(L, T, a::Bands, w::HalogenWorld, kR, o, d, t0, t1, l, E,
         x = o .+ d .* ((prev + t) / 2); prev = t
         r = norm(x); h = r - 1
         rr = exp(-h / a.hr); rm = exp(-h / a.hm); ro = max(0, 1 - abs(h - a.ozone_c) / a.ozone_w)
+        fc = CL2_RAYLEIGH * cl2_density(w, h * km) / n_o2; reff = rr + fc         # the Rayleigh profile, relative to O₂ at the datum
+        hc = cl2_scale_height_km(w, h * km) / km
         ext = a.mie_ext .* rm .+ a.ozone .* ro
         step = exp.(-ext .* dt)
         μS = dot(x, l) / r
         sun = transmit(a0, r, μS) .* disk_above(r, μS, ang)       # Mie and ozone toward the star
-        ΔN = cl2_density(w, h * km) * dt * unit; Δτ = kR * rr * dt
+        ΔN = cl2_density(w, h * km) * dt * unit; Δτ = kR * rr * dt + κ * ΔN
         Nm = Nb + ΔN / 2; Na = Nb + ΔN; τm = τb + Δτ / 2; τa = τb + Δτ
         Tfm = tf(Nm, τm); Tfa = tf(Na, τa)
-        Ns = star_column(w, a, x, l); τs = kR * optical_depth(r, μS, a.hr)
-        Tr = tr(Nm + Ns, τm + τs); Tx = tx(Nm + Ns, τm + τs)
-        col = a.rayleigh .* (a.hr * rr) .+ a.mie_scat .* (a.hm * rm)
-        lit = clamp((μS + .15) / 1.15, 0, 1)
-        ms = (a.rayleigh .* rr .+ a.mie_scat .* rm) .* (1 .- exp.(-col)) .* (lit * a.ms / 4π)
-        wgt = [ext[c] > 1e-9 ? (1 - step[c]) / ext[c] : dt for c in 1:3]
-        ray = (a.rayleigh .* (rr * pr) .* sun .+ ms) .* E .* wgt
-        mie = (a.mie_scat .* (rm * pm) .* sun) .* E .* wgt
-        cam = zeros(3)
-        for c in 1:3
-            if guard > 0
-                cam[c] = (Tfb[c] < guard || Tfm[c] < guard) ? 0.0 : T[c] / Tfb[c]     # nothing of this channel gets through
-                cam[c] == 0 && (T[c] = 0.0)
-            else
-                cam[c] = Tn[c]                                               # the same without the division
-            end
+        Ns = star_column(w, a, x, l); τs = kR * optical_depth(r, μS, a.hr) + κ * Ns
+        if μS < 0                                                    # the glow's star-side path, horizontal
+            lh = normalize(l .- (μS / r) .* x)
+            Nh = star_column(w, a, x, lh); τh = kR * optical_depth(r, 0.0, a.hr) + κ * Nh
+        else
+            Nh, τh = Ns, τs
         end
-        L .+= through(cam .* ray, Tr) .+ through(cam .* mie, Tx)
-        for c in 1:3
-            T[c] *= step[c] * Tfa[c] / Tfb[c]; Tn[c] *= step[c]
+        col = a.rayleigh .* (a.hr * rr + hc * fc) .+ a.mie_scat .* (a.hm * rm)
+        lit = clamp((μS + .15) / 1.15, 0, 1)
+        ms = (a.rayleigh .* reff .+ a.mie_scat .* rm) .* (1 .- exp.(-col)) .* (lit * a.ms / 4π)
+        wgt = [ext[c] > 1e-9 ? (1 - step[c]) / ext[c] : dt for c in 1:3]
+        ray = (a.rayleigh .* (reff * pr) .* sun) .* E .* wgt
+        glow = ms .* E .* wgt
+        mie = (a.mie_scat .* (rm * pm) .* sun) .* E .* wgt
+        c = through(ray, tr(Nm + Ns, τm + τs)) .+ through(glow, tr(Nm + Nh, τm + τh)) .+ through(mie, tx(Nm + Ns, τm + τs))
+        for i in 1:3
+            if guard > 0
+                dead = Tfb[i] < guard || Tfm[i] < guard                      # nothing of this channel gets through
+                L[i] += dead ? 0.0 : T[i] / Tfb[i] * c[i]
+                T[i] = dead ? 0.0 : T[i] * step[i] * Tfa[i] / Tfb[i]
+            else
+                L[i] += Tn[i] * c[i]                                         # the same without the division
+                T[i] = Tfb[i] > 0 ? T[i] * step[i] * Tfa[i] / Tfb[i] : 0.0
+            end
+            Tn[i] *= step[i]
         end
         Nb = Na; τb = τa; Tfb = Tfa
     end
@@ -348,15 +382,10 @@ end
 rayleigh_550(air::Air) = rayleigh(air, 550) * air.radius_km * 1000
 
 """
-    sky_cl2_xyz(w, Teff, alt, view, sun; guard = 1e-30)
-
-The halogen world's sky as the renderer will draw it, in CIE XYZ before any clamp: Rayleigh air in the shader's three
-bands, Cl₂ and the O₂ Rayleigh extinction through the k-terms (RGB flat for the camera side, XYZ for the starlight) and
-the ratio rule. `alt` in planet radii above the datum, `view` and `sun` directions (x, y horizontal, z up). The renderer's
-guard zeroes an RGB channel whose camera-side transmittance is below 1e-30; read back as XYZ that leaves the other channels'
-conversions without their partner (a spurious Z), so the XYZ comparison passes `guard = 0`.
+The pass behind `sky_cl2_xyz`: `(L, T)`, the signed linear-sRGB radiance and the camera-side state at the end of the path
+(T is 0 where a channel is opaque).
 """
-function sky_cl2_xyz(w::HalogenWorld, Teff, alt, view, sun; guard = 1e-30)
+function cl2_pass(w::HalogenWorld, Teff, alt, view, sun; guard = 1e-30)
     air = halogen_air(w); a = bands(air, Teff); o = [0, 0, 1 + alt]; d = normalize(view)
     kt = cl2_kterms(Teff)
     tf(N, τ) = kterm_transmittance(kt.rgb_flat, N, τ); tx(N, τ) = kterm_transmittance(kt.xyz_flat, N, τ)
@@ -364,8 +393,19 @@ function sky_cl2_xyz(w::HalogenWorld, Teff, alt, view, sun; guard = 1e-30)
     L = zeros(3); T = ones(3); ch = chord(a, o, d)
     ch === nothing || inscatter_cl2!(L, T, a, w, rayleigh_550(air), o, d, ch..., normalize(sun), star(Teff).mean, air.star_angle,
                                      tf, tx, tr; guard)
-    SRGB_INV * L
+    L, T
 end
+
+"""
+    sky_cl2_xyz(w, Teff, alt, view, sun; guard = 1e-30)
+
+The halogen world's sky as the renderer will draw it, in CIE XYZ before any clamp: Rayleigh air (O₂ and Cl₂) in the
+shader's three bands, Cl₂ and the Rayleigh extinction through the k-terms (RGB flat for the camera side, XYZ for the
+starlight) and the ratio rule. `alt` in planet radii above the datum, `view` and `sun` directions (x, y horizontal, z up).
+The renderer's guard zeroes an RGB channel whose camera-side transmittance is below 1e-30; read back as XYZ that leaves
+the other channels' conversions without their partner (a spurious Z), so the XYZ comparison passes `guard = 0`.
+"""
+sky_cl2_xyz(w::HalogenWorld, Teff, alt, view, sun; guard = 1e-30) = SRGB_INV * cl2_pass(w, Teff, alt, view, sun; guard)[1]
 "The same sky as linear sRGB, clamped at 0 (out-of-gamut channels) as the last step."
 sky_cl2(w::HalogenWorld, Teff, alt, view, sun) = max.(SRGB * sky_cl2_xyz(w, Teff, alt, view, sun), 0.0)
 

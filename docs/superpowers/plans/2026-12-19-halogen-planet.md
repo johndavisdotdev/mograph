@@ -252,7 +252,8 @@ Consumes: Task 1's `halogen-tables.txt` (resource `Mograph.Controls.halogen-tabl
 Produces:
 - `public sealed record HalogenWorld(double RadiusKm, double Gravity, double O2Bar, double DatumK, double LapseKPerKm, double TropopauseKm, double Humidity, double PeakKm, double RiftKm, double StormCover, double StormTopKm, double Seed)`.
 - `public static class HalogenAir`, with the Julia names in C# casing:
-  - `TemperatureK(w, zKm)`, `Cl2Density(w, zKm)` (cm⁻³), `Cl2ScaleHeightKm(w, zKm)`;
+  - `TemperatureK(w, zKm)` (the lapse continues below the datum, ledger Ruling N), `Cl2Density(w, zKm)` (cm⁻³),
+    `Cl2ScaleHeightKm(w, zKm)`, `RayleighCoefficient(w, zKm)` (per km at 550 nm, O₂ plus Cl₂, Ruling R);
   - `AirScaleHeightKm(w, T)`, `FrostLineKm(w)`, `Cl2Sigma(nm, T)`, `Cl2Psat(T)`.
 - `public static class HalogenTables`: `(float[] K, float[] W, float[] R) RgbFlat(double teff)`, `XyzFlat(double teff)` and
   `XyzRayleigh(double teff)` (ledger Ruling G: RGB for the telescoped camera-side transmittance, XYZ for starlight
@@ -261,7 +262,7 @@ Produces:
 
   | Member | Contents |
   |---|---|
-  | `float4 phys[4]` | (radius km, gravity, O₂ bar, datum K), (lapse K/km, tropopause km, humidity, frost km), (peak km, rift km, storm cover, storm top km), (seed, Kn, air H km, n₀ in 10²⁰ cm⁻² per planet radius) |
+  | `float4 phys[5]` | (radius km, gravity, O₂ bar, datum K), (lapse K/km, tropopause km, humidity, frost km; +Inf when the air never reaches 172.17 K), (peak km, rift km, storm cover, storm top km), (seed, Kn, air H km, n₀ in 10²⁰ cm⁻² per planet radius), (σ_R,Cl₂ at 550 nm in 10⁻²⁰ cm², O₂ Rayleigh β at datum per planet radius, 0, 0) (ledger Rulings P, R) |
   | `float4 kt[54]` | for rgb-flat, xyz-flat, xyz-rayleigh in turn: k, w, r (r = the term's mean (550/λ)⁴); 3·Kn each (Kn = 8: 6 float4 each) |
   | `float4 anchor` | xyz: anchor in object space; w: \|anchor\|² − 1 |
   | `float4 camRel` | xyz: camera − anchor, object space; w: camera altitude km; zero when the planet is not anchored |
@@ -544,7 +545,8 @@ The constants are the builder's, within the anti-goals.
 Consumes: Task 1's k-terms and Task 2's `kt`.
 
 The rule (algorithm; ledger Rulings G and K), with T_f the rgb-flat table:
-- Ray state through halogen air: the cumulative Cl₂ column Ncl and O₂ Rayleigh optical depth at 550 nm τR from the
+- Ray state through halogen air: the cumulative Cl₂ column Ncl and Rayleigh optical depth at 550 nm τR (O₂ and Cl₂
+  molecules both, ledger Ruling R) from the
   camera. Haze is grey here (dust), so exp(−τ_M) stays an ordinary factor of `Tc` and of the star side.
 - `Tc` keeps T_f(Ncl, τR) folded in by telescoping: each piece multiplies `Tc` by
   T_f(Ncl_after, τR_after)/T_f(Ncl_before, τR_before). The per-RGB O₂ Rayleigh extinction is not applied separately.
@@ -553,7 +555,9 @@ The rule (algorithm; ledger Rulings G and K), with T_f the rgb-flat table:
   - Rayleigh in-scatter is `Tc ⊙ halCl2Light(src, Ncl + Ns, τR + τRs, rayleigh) / T_f(Ncl, τR)`;
   - Mie in-scatter is `Tc ⊙ halCl2Light(src, Ncl + Ns, τR + τRs, flat) / T_f(Ncl, τR)`.
 - Ground light uses the flat XYZ form with Ns at the ground point.
-- Guard the division: where T_f(Ncl) < 1e-30 in a channel, the contribution in that channel is 0.
+- Guard the division: where T_f(Ncl) < 1e-30 in a channel, the contribution in that channel is 0, and the
+  telescoping update sets that channel of `Tc` to 0 (no 0/0). The scaling by Tc/T_f comes after the XYZ step.
+- The multiple-scatter glow uses the horizontal star-side column while μS ≥ −0.15 (ledger Ruling O).
 - The air piece's in-scatter keeps its sign through its sum and is clamped at ≥ 0 per channel when it is added to
   the pixel. Julia's `inscatter_cl2!` (Task 1) is the twin of this rule.
 

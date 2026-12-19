@@ -140,10 +140,18 @@ end
     @test L.cl2_sigma(500, 195) < L.cl2_sigma(500, 298)               # colder: narrower bands
     @test L.cl2_psat(172.17) ≈ 1387 rtol = .03                         # triple point
     @test L.cl2_psat(239.1) ≈ 101325 rtol = .03                        # normal boiling point
-    @test L.cl2_psat(172.0) < L.cl2_psat(172.17) < L.cl2_psat(172.4)  # continuous across the triple point
+    @test L.cl2_psat(172.0) < L.cl2_psat(172.17) < L.cl2_psat(172.4)  # monotone across the triple point
+    @test L.cl2_psat(172.17 - 1e-6) ≈ L.cl2_psat(172.17 + 1e-6) rtol = 1e-6   # and continuous: the solid branch starts from the liquid's own value
     w = L.HalogenWorld()
     @test L.temperature(w, 0) == 200 && L.temperature(w, 10) == 170 && L.temperature(w, 30) == 140
+    @test L.temperature(w, -9) ≈ 227                                   # the lapse continues below the datum
     @test L.frost_line_km(w) ≈ (200 - 172.17) / 3 rtol = 1e-9
+    @test L.frost_line_km(L.HalogenWorld(lapse_K_km = 1)) == Inf       # a tropopause still above 172.17 K: no frost anywhere
+    @test L.halogen_air(w).angstrom == 0                               # the haze is grey
+    # Cl₂ scatters 8.5 times an O₂ molecule's Rayleigh cross-section
+    rc = L.rayleigh_coefficient(w, 0)
+    @test rc.cl2 / rc.o2 ≈ 8.5 * L.cl2_density(w, 0) / (w.o2_bar * 1e5 / (1.380649e-23 * w.datum_K) * 1e-6) rtol = 1e-9
+    @test rc.o2 ≈ L.rayleigh(L.halogen_air(w), 550) * 1e3 rtol = 1e-9   # per km
     @test 5.0 < L.cl2_scale_height_km(w, 0) < 6.0                      # liquid branch near datum
     @test 2.5 < L.cl2_scale_height_km(w, 12) < 3.3                     # frost zone, solid branch
     @test L.cl2_density(w, 0) ≈ .5 * 12.16e3 / (1.380649e-23 * 200) * 1e-6 rtol = .02
@@ -185,6 +193,23 @@ end
         band = L.sky_cl2_xyz(w, Teff, 1e-6, v, sun; guard = 0); spec = L.sky_cl2_spectral_xyz(w, Teff, 1e-6, v, sun)
         @test .9 <= band[2] / spec[2] <= 1.1
         @test all(abs.(chroma(band) .- chroma(spec)) .< .01)
+    end
+    @testset "the guard only drops what the clamp would" begin
+        # the renderer's guarded twin and the unguarded one agree in the channels that survive the clamp
+        for v in ([0.0, 0, 1], normalize([-1, 0, .02]))
+            guarded = L.sky_cl2(w, Teff, 1e-6, v, sun)
+            free = max.(L.SRGB * L.sky_cl2_xyz(w, Teff, 1e-6, v, sun; guard = 0), 0.0)
+            @test guarded[1:2] ≈ free[1:2] rtol = .01
+        end
+    end
+    @testset "the camera-side T stays finite and in [0, 1] on a long path" begin
+        L_, T = L.cl2_pass(w, Teff, 1e-6, normalize([-1, 0, .02]), sun)
+        @test all(isfinite, T) && all(0 .<= T .<= 1)
+    end
+    @testset "twilight: the glow outlives the star" begin
+        dusk = [cosd(5), 0, -sind(5)]
+        zen = L.sky_cl2(w, Teff, 1e-6, [0.0, 0, 1], dusk)
+        @test zen[1] > 0 && zen[3] == 0
     end
 end
 end
