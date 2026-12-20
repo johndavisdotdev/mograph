@@ -37,6 +37,11 @@ METER = os.path.join(HERE, "meter")
 
 PROBES = (14, 1, -12)
 EXPO_MIN, EXPO_MAX = 17.27 - 30, 17.27 + 7
+# Ruling EC: the hole camera carries up to 12 stops of ND, because its disk clips even at −12. It gets a deeper probe
+# and a lower floor; every other camera keeps PROBES and EXPO_MIN.
+PROBES_BY_CAMERA = {"hole": (14, 1, -12, -24)}
+EXPO_MIN_BY_CAMERA = {"hole": 17.27 - 42}
+ALL_PROBES = tuple(sorted({e for ps in (PROBES, *PROBES_BY_CAMERA.values()) for e in ps}, reverse=True))
 TAU_OPEN, TAU_CLOSE = 1.0, 0.33        # s: opens at about 1 s; closes about 3x faster to protect highlights
 KEY, HL_FRAC, HL_LEVEL, CAP = 0.18, 0.005, 4, 6.5
 CLIP = 0.92                             # display value at which a probe's pixel counts as clipped
@@ -103,22 +108,26 @@ def quantile(sorted_vals, q):
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
 
 
-def clamp(e): return min(max(e, EXPO_MIN), EXPO_MAX)
+def probes_for(camera): return PROBES_BY_CAMERA.get(camera, PROBES)
+def expo_min(camera): return EXPO_MIN_BY_CAMERA.get(camera, EXPO_MIN)
 
 
-def stats(lums):
+def clamp(e, camera=None): return min(max(e, expo_min(camera)), EXPO_MAX)
+
+
+def stats(lums, camera=None):
     """The meter's readings for one frame: log-average, p99.5, e_key, e_hl and the target."""
     s = sorted(lums)
     p_hl = quantile(s, 1 - HL_FRAC)
     logavg = math.exp(sum(math.log(v + EPS) for v in s) / len(s))
     e_key = math.log2(KEY / (0.9 * logavg))
     e_hl = math.log2(HL_LEVEL / (0.9 * max(p_hl, 1e-30)))
-    return {"logavg": logavg, "p99.5": p_hl, "e_key": e_key, "e_hl": e_hl, "target": clamp(min(e_hl, CAP))}
+    return {"logavg": logavg, "p99.5": p_hl, "e_key": e_key, "e_hl": e_hl, "target": clamp(min(e_hl, CAP), camera)}
 
 
-def target(lums):
+def target(lums, camera=None):
     """The exposure a frame asks for: highlight protection, capped at CAP, clamped to the camera's range."""
-    return stats(lums)["target"]
+    return stats(lums, camera)["target"]
 
 
 def _interp(ts, vs, t):
@@ -193,7 +202,7 @@ def _dump(obj, path):
 def write_probes():
     proj = json.load(open(PROJECT))
     os.makedirs(METER, exist_ok=True)
-    for e in PROBES:
+    for e in ALL_PROBES:
         path = os.path.join(METER, f"probe{e}.json")
         _dump(probe_project(proj, e), path)
         print(path)
@@ -226,7 +235,7 @@ def meter(root):
     proj = json.load(open(PROJECT))
     split, end = proj["timeline"]["split"], proj["timeline"]["end"]
     sizes = set()
-    for e in PROBES:
+    for e in ALL_PROBES:
         man = json.load(open(os.path.join(root, f"probe{e}", "takes.json")))
         if man["fps"] != FPS_PROBE: raise SystemExit(f"probe{e} is at {man['fps']} fps, not {FPS_PROBE}")
         sizes.add((man["width"], man["height"]))
@@ -235,24 +244,26 @@ def meter(root):
     last = math.ceil(end * FPS_PROBE - 1e-9) - 1            # the last probe frame inside the film
     curves = {c["id"]: c for c in proj["animation"]["curves"]}
     ae = {"probes": list(PROBES), "size": [w, h], "fps_probe": FPS_PROBE, "fps_keys": FPS_KEYS, "split": split,
-          "end": end, "constants": {"EXPO_MIN": EXPO_MIN, "EXPO_MAX": EXPO_MAX, "TAU_OPEN": TAU_OPEN,
+          "end": end, "probes_by_camera": {k: list(v) for k, v in PROBES_BY_CAMERA.items()},
+          "expo_min_by_camera": EXPO_MIN_BY_CAMERA, "constants": {"EXPO_MIN": EXPO_MIN, "EXPO_MAX": EXPO_MAX, "TAU_OPEN": TAU_OPEN,
           "TAU_CLOSE": TAU_CLOSE, "KEY": KEY, "HL_FRAC": HL_FRAC, "HL_LEVEL": HL_LEVEL, "CAP": CAP, "CLIP": CLIP},
           "cameras": {}}
     for cid in proj["cameras"]:
         first = math.ceil(meter_from(cid, split) * FPS_PROBE - 1e-9)
-        dirs = {e: os.path.join(root, f"probe{e}", cid, "frames") for e in PROBES}
-        missing = [(e, n) for n in range(first, last + 1) for e in PROBES
+        probes = probes_for(cid)
+        dirs = {e: os.path.join(root, f"probe{e}", cid, "frames") for e in probes}
+        missing = [(e, n) for n in range(first, last + 1) for e in probes
                    if not _complete(os.path.join(dirs[e], f"{n:06d}.png"))]
         if missing: raise SystemExit(f"{cid}: probe{missing[0][0]} frame {missing[0][1]} is missing or incomplete")
         count = last - first + 1
-        px = {e: decode(dirs[e], first, count, w, h) for e in PROBES}
+        px = {e: decode(dirs[e], first, count, w, h) for e in probes}
         rows = {k: [] for k in ("t", "logavg", "p99.5", "e_key", "e_hl", "target", "clipped")}
         thr = CLIP * 65535
         for i in range(count):
-            frame = {e: px[e][i] for e in PROBES}
+            frame = {e: px[e][i] for e in probes}
             lums = merge(frame)
-            s = stats(lums)
-            low = frame[PROBES[-1]]
+            s = stats(lums, cid)
+            low = frame[min(probes)]
             clipped = sum(1 for j in range(0, len(low), 3) if low[j] >= thr or low[j + 1] >= thr or low[j + 2] >= thr)
             rows["t"].append((first + i) / FPS_PROBE)
             for k in ("logavg", "p99.5", "e_key", "e_hl", "target"): rows[k].append(s[k])

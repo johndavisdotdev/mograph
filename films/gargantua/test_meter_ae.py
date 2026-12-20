@@ -57,6 +57,33 @@ class MeterTests(unittest.TestCase):
         for i, e in ((0, 14), (1, -12), (2, 1), (3, -12)):
             self.assertAlmostEqual(lum[i] / says(e, i), 1.0, places=12, msg=(i, e))
 
+    def test_hole_has_an_nd_probe_and_floor_the_others_do_not(self):
+        # Ruling EC: the hole camera carries 12 stops of ND: a −24 probe and a floor of 17.27 − 42
+        self.assertEqual(m.probes_for("hole"), (14, 1, -12, -24))
+        for cid in ("orbit", "surface", "trip", "wide", "swarm"):
+            self.assertEqual(m.probes_for(cid), (14, 1, -12), cid)
+            self.assertAlmostEqual(m.expo_min(cid), 17.27 - 30)
+        self.assertAlmostEqual(m.expo_min("hole"), 17.27 - 42)
+        self.assertEqual(m.ALL_PROBES, (14, 1, -12, -24))
+        self.assertEqual(m.target([1e12] * 100, "hole"), 17.27 - 42)   # clamped to the ND floor
+        self.assertEqual(m.target([1e12] * 100, "wide"), m.EXPO_MIN)
+
+    def test_hole_merge_uses_minus_24_when_minus_12_clips(self):
+        scene = [1e5, 1e-2]                        # the disk clips at −12 but not at −24; a dim pixel stays at +1
+        def frame(cid):
+            out = {}
+            for e in m.probes_for(cid):
+                a = array("H")
+                for lin in scene: a.extend([display(lin, e)] * 3)
+                out[e] = a
+            return out
+        hole = m.merge(frame("hole"))
+        self.assertAlmostEqual(hole[0] / scene[0], 1.0, delta=0.02)
+        self.assertAlmostEqual(hole[1] / scene[1], 1.0, delta=0.02)
+        wide = frame("wide")
+        self.assertNotIn(-24, wide)                 # a non-hole merge never sees −24
+        self.assertLess(m.merge(wide)[0], scene[0] / 2)   # …and so reads the clipped disk as a lower bound
+
     def test_target_protects_highlights_and_caps(self):
         dark = [1e-6] * 1000
         self.assertEqual(m.target(dark), m.CAP)                     # nothing bright: held at the cap
