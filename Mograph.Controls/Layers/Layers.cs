@@ -348,8 +348,8 @@ public sealed class WormholeLayer : Layer
     {
         yield return OpacityParam();
         const LayerChange C = LayerChange.Transform | LayerChange.Light;
-        yield return P("radius", "Throat radius", "Throat", () => Radius, v => { Radius = Math.Clamp(v, .1, 20); Touch(C); }, .1, 20, "M", format: "0.000");
-        yield return P("length", "Throat length", "Throat", () => Length, v => { Length = Math.Clamp(v, 0, 50); Touch(C); }, 0, 50, "M", format: "0.000");
+        yield return P("radius", "Throat radius", "Throat", () => Radius, v => { Radius = Math.Max(.1, v); Touch(C); }, .1, 200, "M", format: "0.000");
+        yield return P("length", "Throat length", "Throat", () => Length, v => { Length = Math.Max(0, v); Touch(C); }, 0, 500, "M", format: "0.000");
         yield return P("offset", "Mouth B is later by", "Time", () => Offset, v => { Offset = Math.Clamp(v, -60, 60); Touch(C); }, -60, 60, "s", format: "0.000");
         yield return P("pinch", "Pinches off at", "Collapse", () => Pinch, v => { Pinch = Math.Max(0, v); Touch(C); }, 0, 600, "s", format: "0.000");
         yield return P("ripple", "Wave strength", "Collapse", () => Ripple, v => { Ripple = Math.Clamp(v, 0, 1); Touch(C); }, 0, 1, "", format: "0.000");

@@ -1,4 +1,5 @@
 using System.Numerics;
+using Mograph.Controls.Animation;
 using Mograph.Controls.Layers;
 using Mograph.Controls.Preview;
 
@@ -20,6 +21,37 @@ public class WormholeLayerTests
         string[] ids = ["radius", "length", "offset", "a.tx", "a.ty", "a.tz", "a.vx", "a.vy", "a.vz", "a.rx", "a.ry", "a.rz", "a.spin", "a.mass",
             "b.tx", "b.ty", "b.tz", "b.vx", "b.vy", "b.vz", "b.rx", "b.ry", "b.rz", "b.spin", "b.mass"];
         foreach (var id in ids) Assert.Contains(w.Params(), p => p.Id == id);
+    }
+
+    [Fact]
+    public void Throat_AtFilmScale_IsNotClamped()
+    {
+        var w = new WormholeLayer();
+        P(w, "radius").Set(58.96); P(w, "length").Set(176.9);
+        var s = w.State(353.737);
+        Assert.Equal(58.96, s.B, 9); Assert.Equal(176.9, s.L, 9);
+        Assert.Equal(29.48, s.Rho0, 9);
+        P(w, "radius").Set(0); Assert.Equal(.1, w.Radius, 9);
+        P(w, "length").Set(-3); Assert.Equal(0, w.Length, 9);
+    }
+
+    [Fact]
+    public void KeyedFilmScaleThroat_ReachesTheLayer()
+    {
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        var w = WormholeLayer.Default(Vector3.Zero);
+        scene.Layers.Add(w); anim.SyncLayer(w);
+        var radius = anim[SceneAnimation.CurveId(w, P(w, "radius"))].Curve;
+        var length = anim[SceneAnimation.CurveId(w, P(w, "length"))].Curve;
+        radius.SetKey(0, 58.96, CurveInterpolation.Linear); radius.SetKey(1, 58.96, CurveInterpolation.Linear);
+        length.SetKey(0, 0, CurveInterpolation.Linear); length.SetKey(1, 176.9, CurveInterpolation.Linear);
+
+        anim.Apply(1, scene);
+
+        Assert.Equal(58.96, w.Radius, 9); Assert.Equal(176.9, w.Length, 9);
+        Assert.Equal(29.48, w.State(353.737).Rho0, 9);
+        // 25 units from mouth A: inside a 29.48 ball, outside the 10 a clamped throat would give
+        Assert.Equal(0, Wormholes.BallAt([w.State(353.737)], new D3(25, 0, 0), 0));
     }
 
     [Fact]
