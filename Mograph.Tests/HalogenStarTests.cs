@@ -236,7 +236,7 @@ public class HalogenStarTests(ITestOutputHelper log)
         var bad = new List<string>();
         foreach (var x in r)
         {
-            double y = HalogenMeter.Luminance(x.Rho.X, x.Rho.Y, x.Rho.Z);
+            double y = ExposureMeter.Luminance(x.Rho.X, x.Rho.Y, x.Rho.Z);
             if (x.HKm < fl - .5) { rock++; lo = Math.Min(lo, y); hi = Math.Max(hi, y); if (y < .10 || y > .25) bad.Add($"rock at {x.HKm:0.00} km: {y:0.000}"); }
             else if (x.HKm > fl + 1 && y > .4) { frost++; frostLo = Math.Min(frostLo, y); }
         }
@@ -246,76 +246,166 @@ public class HalogenStarTests(ITestOutputHelper log)
         if (frost > 0) Assert.True(frostLo >= .5, $"frost at {frostLo:0.000}");
     }
 
-    /// <summary>Task 5's pose (HalogenDeterminismTests.T5Pose) in planet radii: the camera 4.187 km up, 12 km from 5b's pool
-    /// toward the nearest dry cell, aimed at the pool; the 6500 K star at azimuth 55°, 12° up, 300 units off, its disc and
-    /// irradiance as planetLight takes them from a mesh of scale 20 and a planet of scale 4, the star look at its default
-    /// brightness.</summary>
-    internal static (D3 Cam, D3 Fwd, D3 Up, D3 Right, Vector3 L, float Ang, Vector3 E) T5()
+    // ── Ruling DQ: the metered, filmic frame ─────────────────────────────────────────────────────────────────────
+
+    /// <summary>Task 8a's star-rise poses: the camera 50 m over the valley floor at <see cref="RidgeQ"/>, fov 30°, looking
+    /// east 1.5° over the ridge's skyline (the twin's, 2.44°); the 6500 K star (mesh scale 1.5, 300 units off, a disc
+    /// 0.286° in radius) wholly behind the ridge ("before"), its centre on the skyline ("at"), and wholly clear
+    /// ("after"), 0.2° from the limb each side. Metered, filmic (HalogenDeterminismTests.Scene).</summary>
+    internal static (HeadlessScene Scene, D3 Pc, string Name)[] StarRise()
     {
-        var m = HalogenLakes.Of(W);
-        bool Wet(int i, int j) => !float.IsNaN(m.Level[((j % m.Height) + m.Height) % m.Height * m.Width + (((i % m.Width) + m.Width) % m.Width)]);
-        int ai = 2184, aj = 1463, bi = ai, bj = aj;
-        for (var rad = 1; rad <= 12 && bi == ai && bj == aj; rad++)
-            for (var dj = -rad; dj <= rad && bi == ai && bj == aj; dj++)
-                for (var di = -rad; di <= rad && bi == ai && bj == aj; di++)
-                    if (!Wet(ai + di, aj + dj)) { bi = ai + di; bj = aj + dj; }
-        var qc = HalogenLakes.Direction(m.Width, m.Height, ai, aj);
-        var qd = HalogenLakes.Direction(m.Width, m.Height, bi, bj);
-        var e1 = (qd - qc * D3.Dot(qd, qc)).Normalized;
-        var q = (qc * Math.Cos(12 / R) + e1 * Math.Sin(12 / R)).Normalized;
-        double level = m.Level[aj * m.Width + ai];
-        var cam = q * (1 + 4.187 / R);
-        var fwd = (qc * (1 + level / R) - cam).Normalized;
-        D3 E = (e1 - q * D3.Dot(e1, q)).Normalized; var N = D3.Cross(q, E).Normalized;
-        var toStar = (E * Math.Cos(Rd(55)) + N * Math.Sin(Rd(55))) * Math.Cos(Rd(12)) + q * Math.Sin(Rd(12));
-        double objR = MeshImporter.Primitive("primitive:sphere").Positions.Max(p => p.Length()), scale = 4 * objR;
-        var star = cam * scale + toStar * 300;                     // world units; the planet at the origin, unrotated
-        double sr = 20 * objR / star.Length;
-        var mean = BodyLook.StarAt(6500).Mean * (float)new StarLayer().Brightness;   // the look's brightness, as Pack scales it
-        var right = D3.Cross(fwd, q).Normalized; var up = D3.Cross(right, fwd);
-        return (cam, fwd, up, right, F(star.Normalized), (float)Math.Asin(sr), mean * (float)(Math.PI * sr * sr));
+        const double scale = 1.5, camKm = .05;
+        double objR = MeshImporter.Primitive("primitive:sphere").Positions.Max(p => p.Length());
+        double h = HalogenTerrain.HeightKm(W, RidgeQ, 1e-7);
+        var pc = RidgeQ * (1 + (h + camKm) / R);
+        var east = D3.Cross(RidgeQ, new D3(0, 0, 1)).Normalized; var north = D3.Cross(RidgeQ, east);
+        double ang = scale * objR / 300, sky = TwinSkyline(pc, east, north, 0, ang);
+        D3 Dir(double el) => east * Math.Cos(el) + RidgeQ * Math.Sin(el);
+        var fwd = Dir(sky + Rd(1.5));
+        var cw = HalogenDeterminismTests.World(pc);
+        return [.. new[] { ("before", sky - ang - Rd(.2)), ("at", sky), ("after", sky + ang + Rd(.2)) }.Select(t =>
+        {
+            var (scene, _) = HalogenDeterminismTests.Scene(0, scale);
+            scene.Camera = HalogenDeterminismTests.Camera(cw, fwd, RidgeQ, 30);
+            HalogenDeterminismTests.PlaceStar(scene, cw, Dir(t.Item2), 6500);
+            return (scene, pc, t.Item1);
+        })];
     }
 
-    /// <summary>The T5 camera's rays on a w × h grid over its 48° frame (16:9), each offset (ox, oy) within its cell,
-    /// through the view probe; the luminance of those that meet the ground.</summary>
-    static List<double> T5Ground(int w, int h, double ox, double oy)
+    /// <summary>Which of a frame's pixels see the sky: each pixel's ray, as the kernel makes it (KerrMath.Basis, uv at the
+    /// pixel's centre, tan of half the vertical fov), marched over the terrain by the view probe from the anchored camera.
+    /// A pixel whose ray meets no ground is sky.</summary>
+    static bool[] SkyMask(HeadlessScene scene, D3 pc, int w, int h)
     {
         var (worlds, looks, lakes) = Scene(ms: 1, teff: 6500);
-        var (cam, fwd, up, right, l, ang, E) = T5();
-        double ty = Math.Tan(Rd(24)), tx = ty * 16 / 9;
-        float pix = (float)(2 * ty / 1080);
-        var inp = new List<Vector4>();
+        HalogenTerrain.AnchorInto(ref worlds[0], W, pc);
+        var (f, rt, up) = KerrMath.Basis(scene.Camera);
+        double ty = Math.Tan(Rd(scene.Camera.Fov / 2)), tx = ty * w / h;
+        var inp = new List<Vector4>(w * h * 4);
         for (var j = 0; j < h; j++)
             for (var i = 0; i < w; i++)
             {
-                double sx = (2 * (i + ox) / w - 1) * tx, sy = (1 - 2 * (j + oy) / h) * ty;
-                var d = (fwd + right * sx + up * sy).Normalized;
-                inp.Add(new(F(cam), 1)); inp.Add(new(F(d), 0)); inp.Add(new(l, ang)); inp.Add(new(E, pix));
+                double sx = ((i + .5) / w * 2 - 1) * tx, sy = (1 - (j + .5) / h * 2) * ty;
+                var d = new D3(f.X + rt.X * sx + up.X * sy, f.Y + rt.Y * sx + up.Y * sy, f.Z + rt.Z * sx + up.Z * sy).Normalized;
+                inp.Add(new(F(pc), 1)); inp.Add(new(F(d), 0)); inp.Add(new(1, 0, 0, .005f)); inp.Add(new(0, 0, 0, -(float)(2 * ty / h)));
             }
         using var p = HalogenTerrainTests.Probe.InKerrsLibrary();
-        return [.. p.View([worlds[0], default], looks, lakes, [.. inp]).Where(x => x.Ground).Select(x => HalogenMeter.Luminance(x.L.X, x.L.Y, x.L.Z))];
+        return [.. p.View([worlds[0], default], looks, lakes, [.. inp]).Select(x => !x.Ground)];
     }
 
     /// <summary>
-    /// Ruling BG: Task 5's pose exposed by the meter (HalogenMeter: key 0.18 on the log-average of the ground's linear
-    /// luminance), not by hand, puts its ground on middle grey. Metered on one 64 × 36 grid of the frame's rays (the
-    /// view probe: the frame's terrain, lighting and camera-side air, linear, Ruling DA), checked on another, offset by
-    /// half a cell: the ground's log-average luminance after the exposure (× 2^exposure × 0.9, as Kerr.metal scales it
-    /// before the tone curve) is 0.18 ± 0.05.
+    /// Ruling DQ (review I2): the star-rise shot can be filmed. Each of the three star-rise poses, rendered as a product
+    /// frame (auto-exposure, filmic curve) at 640 × 360. Pixels the view probe finds sky are counted, less those beside a
+    /// ground pixel, so the skyline's own pixels are left out.
+    /// <list type="bullet">
+    /// <item>Under 1% of them sit at 255 in any channel. Task 8a's ground-only meter clipped nearly all of them: about 10
+    /// stops over, (255, 255, 0).</item>
+    /// <item>The sky keeps a hue gradient. Its light crosses more Cl₂ the lower it comes in, so the linear sky reddens
+    /// toward the skyline: its g/r falls by half between the frame's top and the ridge. On screen, the mean
+    /// rg-chromaticity (r, g over r + g + b, 8-bit) of the lowest quarter of the sky pixels by elevation and of the highest
+    /// quarter must differ by more than 0.02. Task 8a's clipped (255, 255, 0) sky differs by nothing.</item>
+    /// </list>
+    /// This reads the 8-bit display frame: clipping and hue on screen are its subject, not the light's colour (Ruling DA
+    /// keeps colour tests on linear radiance).
     /// </summary>
     [Fact]
-    public void MeteredExposure_GroundMidGrey()
+    public async Task StarRise_SkyNotClipped()
     {
         if (!OperatingSystem.IsMacOS()) return;
-        var meter = T5Ground(64, 36, .5, .5);
-        double expo = HalogenMeter.Exposure(meter);
-        var check = T5Ground(64, 36, .0, .0);
-        double k = Math.Pow(2, expo) * HalogenMeter.Gain;
-        double logAvg = HalogenMeter.LogAverage(check) * k, mean = check.Average() * k;
-        log.WriteLine($"ground rays {meter.Count} / {check.Count}; metered exposure {expo:0.000} stops (Task 5 set .76 by hand); " +
-                      $"after it, the check grid's log-average {logAvg:0.0000}, mean {mean:0.0000}");
-        Assert.True(meter.Count > 500 && check.Count > 500, "the pose hardly sees ground");
-        Assert.InRange(logAvg, .13, .23);
+        const int Wd = 640, Ht = 360;
+        using var r = new FrameRenderer();
+        var fails = new List<string>();
+        foreach (var (scene, pc, name) in StarRise())
+        {
+            scene.Exposure = 12.939;                     // Task 8a's ground-only metering; the meter must override it
+            var f = (await r.RenderAsync(scene, new FrameSettings(Wd, Ht, Final: true, Numerical: false))).Bgra;
+            var sky = SkyMask(scene, pc, Wd, Ht);
+            var (fw, fr, upv) = KerrMath.Basis(scene.Camera);
+            var zenith = pc.Normalized;
+            double ty = Math.Tan(Rd(scene.Camera.Fov / 2)), tx = ty * Wd / Ht;
+            var px = new List<(double El, double Cr, double Cg)>();
+            int clipped = 0;
+            for (var j = 1; j < Ht - 1; j++)
+                for (var i = 1; i < Wd - 1; i++)
+                {
+                    int k = j * Wd + i;
+                    if (!sky[k] || !sky[k - 1] || !sky[k + 1] || !sky[k - Wd] || !sky[k + Wd]) continue;
+                    byte b = f[4 * k], g = f[4 * k + 1], rr = f[4 * k + 2];
+                    if (rr == 255 || g == 255 || b == 255) clipped++;
+                    double sx = ((i + .5) / Wd * 2 - 1) * tx, sy = (1 - (j + .5) / Ht * 2) * ty;
+                    var d = new D3(fw.X + fr.X * sx + upv.X * sy, fw.Y + fr.Y * sx + upv.Y * sy, fw.Z + fr.Z * sx + upv.Z * sy).Normalized;
+                    double s = Math.Max(rr + g + b, 1);
+                    px.Add((D3.Dot(d, zenith), rr / s, g / s));
+                }
+            px.Sort((a, c) => a.El.CompareTo(c.El));
+            var near = px.Take(px.Count / 4).ToList(); var far = px.Skip(px.Count - px.Count / 4).ToList();
+            double dc = Math.Sqrt(Math.Pow(near.Average(x => x.Cr) - far.Average(x => x.Cr), 2) + Math.Pow(near.Average(x => x.Cg) - far.Average(x => x.Cg), 2));
+            double frac = (double)clipped / Math.Max(px.Count, 1);
+            log.WriteLine($"{name}: metered {r.LastMeter?.Stops:0.000} stops (log-average {r.LastMeter?.LogAverage:0.000e0}, 99.5th pct {r.LastMeter?.Highlight:0.000e0}, " +
+                          $"limited {r.LastMeter?.HighlightLimited}); sky pixels {px.Count}, at 255 {clipped} ({frac:P2}); rg-chromaticity low " +
+                          $"({near.Average(x => x.Cr):0.000}, {near.Average(x => x.Cg):0.000}), high ({far.Average(x => x.Cr):0.000}, {far.Average(x => x.Cg):0.000}), apart {dc:0.0000}");
+            if (px.Count < Wd * Ht / 10) fails.Add($"{name}: only {px.Count} sky pixels");
+            if (frac >= .01) fails.Add($"{name}: {frac:P2} of the sky at 255");
+            if (dc <= .02) fails.Add($"{name}: the sky's hue is flat ({dc:0.0000})");
+        }
+        Assert.True(fails.Count == 0, string.Join("; ", fails));
+    }
+
+    /// <summary>
+    /// Ruling DQ, replacing Task 8a's ground-only check (review I1, M3). Task 5's pose is rendered as a product frame:
+    /// HeadlessScene.AutoExposure, with the meter's pass at half size. The test pins that the exposure the renderer chose
+    /// is the one the frame it draws calls for: lake, ground and sky, as the kernel draws them.
+    /// The check does not reuse the meter's reading. It takes the renderer's own linear frame at full size (four times the
+    /// meter's rays, at other places), and works out both rules on it here:
+    /// <list type="bullet">
+    /// <item>the key: log₂(0.18 / (0.9 · L̄)), with L̄ this test's own log-average;</item>
+    /// <item>the highlights: the exposure at which the nearest-rank 99.5th percentile of the pixels' brightest channel
+    /// through the curve (ExposureMeter.Filmic, which FilmicCurve_HandComputed holds to the kernel's) reaches 0.9, by
+    /// bisection.</item>
+    /// </list>
+    /// The renderer's exposure must be the lower of the two within 0.05 stops. Task 5's frame is held by its highlights,
+    /// 0.12 stops under its key. The test also logs the lower half's mean (ground and lake), the old test's quantity.
+    /// </summary>
+    [Fact]
+    public async Task MeteredExposure_FrameOnKey()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        const int Wd = 480, Ht = 270;
+        var (scene, _) = HalogenDeterminismTests.T5Pose();
+        using var r = new FrameRenderer();
+        await r.RenderAsync(scene, new FrameSettings(Wd, Ht, Final: true, Numerical: false));
+        var m = r.LastMeter ?? throw new InvalidOperationException("the frame was not metered");
+        var (lin, w, h) = await r.RenderLinearAsync(scene, new FrameSettings(Wd, Ht, Final: true, Numerical: false));
+        Assert.Equal(Wd * Ht * 4, lin.Length);
+        int n = w * h;
+        double s = 0, lower = 0; int nl = 0;
+        for (var i = 0; i < n; i++)
+        {
+            double y = .2126 * lin[4 * i] + .7152 * lin[4 * i + 1] + .0722 * lin[4 * i + 2];
+            s += Math.Log(1e-9 + y);
+            if (i / w >= h / 2) { lower += y; nl++; }
+        }
+        double key = Math.Log2(.18 / (.9 * Math.Exp(s / n)));
+        double Peak(double stops)
+        {
+            double k = Math.Pow(2, stops) * .9;
+            var d = new double[n];
+            for (var i = 0; i < n; i++)
+            {
+                var (pr, pg, pb) = ExposureMeter.Filmic(lin[4 * i] * k, lin[4 * i + 1] * k, lin[4 * i + 2] * k);
+                d[i] = Math.Max(pr, Math.Max(pg, pb));
+            }
+            Array.Sort(d);
+            return d[(int)Math.Ceiling(.995 * n) - 1];
+        }
+        double lo = key - 20, hi = key;
+        if (Peak(key) <= .9) lo = key;
+        else for (var it = 0; it < 40; it++) { var mid = (lo + hi) / 2; if (Peak(mid) > .9) hi = mid; else lo = mid; }
+        double k0 = Math.Pow(2, m.Stops) * .9;
+        log.WriteLine($"renderer: {m.Stops:0.000} stops, highlight-limited {m.HighlightLimited} (Task 5 set .76 by hand; Task 8a's ground-only meter 2.751). " +
+                      $"Full-size frame: key {key:0.000}, the highlights' cap {(lo < key ? $"{lo:0.000}" : "none")}; after the renderer's exposure its log-average " +
+                      $"{Math.Exp(s / n) * k0:0.0000}, the lower half's mean {lower / nl * k0:0.0000}");
+        Assert.InRange(m.Stops, Math.Min(key, lo) - .05, Math.Min(key, lo) + .05);
     }
 
     // ── DK: the star's direct single scatter at star-rise ─────────────────────────────────────────────────────────

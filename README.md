@@ -5,14 +5,15 @@ black-hole mergers, spinning traversable wormholes, stars and planets by tracing
 curved spacetime. The spacetime comes from Einstein's field equations: either one of their exact solutions, or a
 numerical solution that Mograph's own Julia solver evolves on the GPU.
 
-![A Kerr black hole with a thin accretion disk](docs/imgs/kerr-black-hole.jpg)
-<sub>A Kerr black hole (spin a/M = 0.6) with a Novikov–Thorne disk, rendered headless by the `mograph` CLI at
-3840×2160 and downscaled to 1080p (RHI-2056).</sub>
+![A spinning black hole and its accretion disk, 4K](docs/imgs/still-4k.png)
+<sub>A spinning black hole at 3840×2160. The far side of the disk is lensed over the shadow and under it, and the
+approaching side is brightened by Doppler beaming.</sub>
 
 > [!NOTE]
 > Mograph is a research-grade project under active development. Every claim below is tied to code in this repository,
 > and the [limitations](#known-limitations) section lists what does not work yet. Issue numbers (RHI-…) refer to
-> the project's Linear tracker, and every sample image comes from an attachment on the issue it names.
+> the project's Linear tracker. A sample image that names an issue comes from an attachment on that issue; the rest
+> (in [`docs/imgs`](docs/imgs) and [`docs/media`](docs/media)) are the author's own renders.
 
 ---
 
@@ -20,6 +21,7 @@ numerical solution that Mograph's own Julia solver evolves on the GPU.
 
 - [Goals](#goals)
 - [How the physics is computed](#how-the-physics-is-computed)
+- [Coordinate systems: the spacetime comes first](#coordinate-systems-the-spacetime-comes-first)
 - [Julia: the star of the show](#julia-the-star-of-the-show)
 - [Architecture: an Avalonia app that crosses over to Julia](#architecture-an-avalonia-app-that-crosses-over-to-julia)
 - [What it renders](#what-it-renders)
@@ -31,6 +33,8 @@ numerical solution that Mograph's own Julia solver evolves on the GPU.
   - [Close-up planets](#close-up-planets)
   - [A relativistic camera](#a-relativistic-camera)
   - [Films](#films)
+- [Procedural planets with custom shaders](#procedural-planets-with-custom-shaders)
+- [Beyond the event horizon: the Cauchy horizon](#beyond-the-event-horizon-the-cauchy-horizon)
 - [The equations](#the-equations)
 - [Meshes, textures and Blender](#meshes-textures-and-blender)
 - [The GUI and realtime preview](#the-gui-and-realtime-preview)
@@ -91,6 +95,51 @@ whichever metric the scene uses. The rays are geodesics of that metric, not a le
 >   pinch-off wave is a renderer effect (it moves at c and bends light like a weak-field wave, but it is not solved).
 >   The solved passage is tracked as RHI-2038.
 > - **The camera's lens flare** is an optical effect of the camera and ignores terrain and relativity.
+
+## Coordinate systems: the spacetime comes first
+
+A ray tracer for curved spacetime cannot draw anything until it knows the metric, and a metric is always written in
+some coordinate system. The choice is not cosmetic: a bad chart puts infinities where nothing physical happens, and
+a ray that meets one stops.
+
+**One spinning hole: Kerr–Schild coordinates.** The textbook form of the Kerr metric, in Boyer–Lindquist
+coordinates, blows up at the event horizon: $g_{rr} \propto 1/\Delta$, and $\Delta = r^2 - 2Mr + a^2$ vanishes
+there. That is a defect of the chart, not of spacetime. Mograph uses the Cartesian **Kerr–Schild** form instead,
+which is the Cartesian version of ingoing Eddington–Finkelstein coordinates:
+
+```math
+g_{\mu\nu} \;=\; \eta_{\mu\nu} + f\, l_\mu l_\nu ,
+\qquad f = \frac{2Mr^3}{r^4 + a^2 z^2} ,
+```
+
+where $l$ is an ingoing null vector and $r$ solves $r^4 - (x^2 + y^2 + z^2 - a^2)\,r^2 - a^2 z^2 = 0$. Every
+component stays finite at both horizons, so a ray, or the camera, can be followed straight across them. The
+time-reversed (outgoing) chart covers a white hole and the universe it opens into; [the Cauchy horizon
+section](#beyond-the-event-horizon-the-cauchy-horizon) uses both charts. See the header of
+[`Gravity.cs`](Mograph.Controls/Preview/Gravity.cs).
+
+![A spinning black hole with the coordinate grid shown](docs/imgs/efs.png)
+<sub>A spinning hole with the viewport's coordinate grid switched on. The grid is a flat plane in the coordinates,
+and every line of it is bent by the same geodesics that bend the disk.</sub>
+
+**Two holes: no closed form, so the field equations are solved first.** No exact solution exists for two black holes
+in motion. Superposing two Kerr–Schild fields is a useful preview, but it is not a solution of Einstein's equations.
+For a real binary, Mograph first builds starting data that satisfies the constraint equations (Brandt–Brügmann
+punctures with Bowen–York momenta). It then evolves the metric with BSSN on nested grids before a single ray is
+traced; the renderer reads the solved metric back slice by slice.
+
+In the solved tier the coordinates are themselves part of the solution. The lapse and shift (1+log slicing and a
+Gamma-driver shift, see [the gauge section](#moving-puncture-gauge)) decide how each time slice is laid down and how
+the grid points drift, and they are evolved with the metric. The guides below are drawn in those coordinates:
+
+| | | |
+|:-:|:-:|:-:|
+| ![Two black holes with the coordinate grid and ray guides](docs/imgs/perturbation-00000.png) | ![The pair's combined lensing with the grid](docs/imgs/perturbation-00060.png) | ![The pair, guides off](docs/imgs/perturbation-00066.png) |
+| <sub>Frame 0: two holes, with the coordinate grid and traced guide lines.</sub> | <sub>Frame 60: the combined lensing of the pair, grid on.</sub> | <sub>Frame 66: the same pair with the guides off.</sub> |
+
+Each hole's shadow is distorted by the other, and there is a bright bridge of lensed light between them. Neither
+effect appears in a picture of two single holes placed side by side: both come from the curvature of the joint
+spacetime.
 
 ## Julia: the star of the show
 
@@ -184,8 +233,12 @@ and rays can be followed across it. The disk is a thin Novikov–Thorne disk wit
 redshift. Spin, disk radius, temperature and Doppler strength are live parameters in the inspector, written as
 `@param` annotations in [`kerr-black-hole.metal`](Mograph.Controls/Preview/Spacetimes/kerr-black-hole.metal).
 
-The sample at the [top of this page](#mograph) is this layer: the disk's far side lensed over the shadow, the
-secondary image wrapping under it, and the approaching side brightened by Doppler beaming.
+![A Kerr black hole with a thin accretion disk](docs/imgs/kerr-black-hole.jpg)
+<sub>A Kerr black hole (spin a/M = 0.6) with a Novikov–Thorne disk, rendered headless by the `mograph` CLI at
+3840×2160 and downscaled to 1080p (RHI-2056).</sub>
+
+The disk's far side is lensed over the shadow, the secondary image wraps under it, and the approaching side is
+brightened by Doppler beaming.
 
 ### Binary black-hole collisions
 
@@ -243,9 +296,28 @@ going through ([`Wormholes.jl`](julia/MographSolver/src/Wormholes.jl)).
 <sub>The goal film's draft: the hole's disk bursts out of the mouth toward the camera (engine tier; the collapse after
 this point is hand-keyed in the draft; RHI-2045).</sub>
 
+The passage below is 30 seconds of the crossing (film time 24–54 s), rendered by the headless CLI at 640×480 and
+15 fps from a saved draft-quality solve, 36 time slices of a spacetime with a wormhole, a black hole and its disk.
+No solving happened during the render: every ray read the stored metric. The 450 frames took 33 min 39 s
+(4.5 s a frame).
+
+[![The passage: a black hole crossing a wormhole (click to play)](docs/media/passage-poster.jpg)](docs/media/passage.mp4)
+<sub>Click to play [`passage.mp4`](docs/media/passage.mp4) (5 MB). The hole's shadow and its lensed disk sit inside
+the mouth's rings of lensed sky.</sub>
+
+As the camera closes in, the lensing stacks image inside image: each ring is the sky, or the disk, seen through one
+more turn of light around the throat.
+
+| | |
+|:-:|:-:|
+| ![The disk lensed into nested rings inside the mouth](docs/imgs/black-hole-wormhole-traversal-1.png) | ![Closer in: the disk wraps around the frame](docs/imgs/black-hole-wormhole-traversal-2.png) |
+| <sub>From 5 units out: the hole's disk, its photon rings, and the rings around them.</sub> | <sub>From 3.5 units: the inner images grow, and the outer disk wraps past the edge of the frame.</sub> |
+
+<sub>Both are viewport captures at full quality, 1089×546, which took 497 ms and 766 ms of GPU time.</sub>
+
 > [!NOTE]
-> No frame of the *solved* passage (BSSN + hydro + phantom field) is attached to Linear yet: its close-out is
-> RHI-2039, and the solve still crashes at mouth B at t ≈ 5.53 (RHI-2036).
+> No full-quality solve of the passage (BSSN + hydro + phantom field) exists yet: its close-out is RHI-2039, and the
+> current solve still crashes at mouth B at t ≈ 5.53 (RHI-2036). The video above uses an earlier draft solve.
 
 ### Stars
 
@@ -294,6 +366,100 @@ the wormhole:
 
 ![Contact sheet of the 72.8 s goal-film preview](docs/imgs/film-contact-sheet.jpg)
 <sub>72.8 s, 1,092 frames at 640×480 and 15 fps, supersampled 3×. 1 h 35 min on a shared GPU (RHI-2045).</sub>
+
+## Procedural planets with custom shaders
+
+A planet in Mograph is not a texture on a sphere or a mesh loaded from disk. It is a look attached to a massive body:
+a block of parameters, plus Metal shader code that the ray tracer calls when a ray reaches the body. Everything on
+the surface is computed per pixel, at whatever distance the camera happens to be. The same code draws the whole disc
+from a million kilometres out and a single boulder from a few metres away, with no tiles, levels of detail or
+hand-off between renderers.
+
+The halogen planet ([`Halogen.metal`](Mograph.Controls/Preview/Bodies/Halogen.metal), with a double-precision C#
+twin in [`HalogenTerrain.cs`](Mograph.Controls/Preview/Bodies/HalogenTerrain.cs) that the tests check it against)
+shows how the pieces fit:
+
+| Layer | How it is made |
+|---|---|
+| **Shape** | A ladder of noise octaves on the unit sphere. Each octave is rotated and scaled 2.03× from the last, from 3,390 km features at octave 0 to about 1 m at octave 21. Provinces, mountain belts, rifts, domes and tributaries are separate layers in the ladder. |
+| **Erosion and strata** | An erosion filter cuts gullies and drainage into the slopes, and strata terrace them ([`HalogenErosion.cs`](Mograph.Controls/Preview/Bodies/HalogenErosion.cs)). |
+| **Precision** | Float can't hold the planet's coordinates to a centimetre, so near the camera the noise is evaluated relative to an anchor point, and the coarse octaves run in double-float (df64, about 48 bits). This costs about 7× a float height (13 ns against 1.9 ns on an M5 Max), and matches the twin to about 0.1 mm. |
+| **Ray march** | The ray steps along the height field by (altitude − height) / L, with L a slope bound, and never by less than half a pixel. |
+| **Materials** | Basalt and dust albedos taken from Mars TES measurements, frost, and liquid-chlorine lakes that reflect the sky and the star ([`HalogenLakes.cs`](Mograph.Controls/Preview/Bodies/HalogenLakes.cs)). |
+| **Air** | Rayleigh and Mie scattering, and Cl₂ absorption by correlated-k terms per colour channel. The slant column is integrated along each ray and matches the Julia reference (`MographLook`) to within 0.3%. |
+| **Weather** | Dust and chlorine-ice storms, and heavier-than-air gas that pools in the valleys. |
+
+The 72.8-second goal-film preview flies low over this world. This frame is 38 s in: the red dwarf rises over a
+frozen chlorine lake, with the camera's lens flare.
+
+![A red dwarf over a frozen chlorine lake](docs/imgs/planet-full-t38.png)
+<sub>Film time 38 s of the goal-film preview, 640×480.</sub>
+
+[![The full 72.8 s goal-film preview (click to play)](docs/media/gargantua-poster.jpg)](docs/media/gargantua-full-640x480-15fps.mp4)
+<sub>Click to play the whole preview, [`gargantua-full-640x480-15fps.mp4`](docs/media/gargantua-full-640x480-15fps.mp4)
+(72.8 s, 640×480, 15 fps, 11 MB): the low pass over the planet, the star rise, and the trip to the wormhole.</sub>
+
+From orbit, the same shader draws the limb, the thin band of air on the horizon and the storm systems:
+
+[![A 4K flyover above the planet's limb (click to play)](docs/media/flyover-4k-poster.jpg)](docs/media/flyover-4k.mp4)
+<sub>Click to play [`flyover-4k.mp4`](docs/media/flyover-4k.mp4) (10 s, 3840×2160, 30 fps, 15 MB).</sub>
+
+> [!TIP]
+> GitHub does not play repository video files inline, so the posters above link to the MP4s. Clone the repository,
+> or open a file's page on GitHub and choose **View raw**, to watch them.
+
+## Beyond the event horizon: the Cauchy horizon
+
+A spinning (Kerr) black hole has two horizons, not one. They sit where $\Delta = r^2 - 2Mr + a^2 = 0$:
+
+```math
+r_\pm \;=\; M \pm \sqrt{M^2 - a^2} .
+```
+
+The outer one, $r_+$, is the familiar **event horizon**: once inside, nothing can return to the universe it came
+from. The inner one, $r_-$, is the [**Cauchy horizon**](https://en.wikipedia.org/wiki/Cauchy_horizon), named because
+past it the future is no longer fixed by the initial data: the spacetime can no longer be predicted from what came
+before (see also [Kerr metric](https://en.wikipedia.org/wiki/Kerr_metric)).
+
+Between the two horizons, $r$ behaves like time: everything is carried inward, as surely as clocks move forward, and
+no engine can stop it. Inside $r_-$, $r$ is a space coordinate again. A traveller there can hover, fire engines and
+choose a direction. Deeper still is the ring singularity, and through the disc it spans lies a region with $r < 0$
+where gravity repels.
+
+The surprising part is the way out. A traveller inside $r_-$ who thrusts outward cannot go back the way they came:
+that would mean moving backwards in time. In the exact, idealised Kerr solution they cross $r_-$ outward through its
+*other* branch, which is the inner horizon of a **white hole**. The white hole then expels them, and they leave
+through its outer horizon into **a new universe**, the next one in the infinite chain of the maximally extended Kerr
+spacetime.
+
+Mograph follows this exactly. Its Kerr–Schild metric has two charts, and the ray tracer and the camera switch between
+them ([`Gravity.cs`](Mograph.Controls/Preview/Gravity.cs)):
+
+```mermaid
+flowchart LR
+  A["Our universe"] -->|"cross r₊"| B["Between horizons<br/>r is time-like"]
+  B -->|"cross r₋"| C["Inside the<br/>Cauchy horizon"]
+  C -->|"thrust outward:<br/>other branch of r₋"| D["White hole"]
+  D -->|"expelled through r₊"| E["A new universe"]
+```
+
+- The **ingoing chart** covers our universe, the region between the horizons and the region inside $r_-$.
+- The **outgoing chart** is its time reverse. It covers the white hole and the universe it opens into.
+- When a worldline leaves $r < r_-$ outward, the camera switches to the outgoing chart and the universe counter goes
+  up by one. Every universe past ours has its own sky, turned and tinted its own way, and the viewport reports where
+  the camera is (`inside the Cauchy horizon`, `inside a white hole`).
+
+[![Escaping through the Cauchy horizon (click to play)](docs/media/cauchy-horizon-poster.jpg)](docs/media/cauchy-horizon.mp4)
+<sub>Click to play [`cauchy-horizon.mp4`](docs/media/cauchy-horizon.mp4) (2 min 30 s, 640×480, 24 fps, 7 MB). A loose
+depiction of the trip: a ship plunges past the disk and through the event horizon. Inside the Cauchy horizon it fires its engines, rides out through
+the white hole and into a new universe.</sub>
+
+> [!CAUTION]
+> This is the textbook geometry of an **eternal, isolated** Kerr hole, and Mograph renders it as such. In a real hole
+> that formed from collapsing matter, radiation falling in piles up at the Cauchy horizon ("mass inflation"), which
+> is expected to turn the inner horizon into a singularity. Whether anything could pass through is an open question,
+> and the white hole and the next universe may not exist at all. The video depicts the idealised solution, not a
+> prediction.
 
 ## The equations
 

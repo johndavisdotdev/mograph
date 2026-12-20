@@ -26,6 +26,8 @@ public sealed class FrameRenderer : IDisposable
     MetalKerrRenderer? _metal;   // made on the first frame: the preview renders through its own, so it never makes this one
     nint _surface, _texture;
     int _w, _h;
+    nint _linearSurface, _linearTexture;   // the meter's pass: four floats a pixel
+    int _lw, _lh;
 
     // ── Shared with the preview ──────────────────────────────────────────────
     internal static GravitySettings GravityFor(IRenderScene s, bool numerical) => new()
@@ -93,7 +95,7 @@ public sealed class FrameRenderer : IDisposable
             var v = (at(time + e).Position.ToVector3() - at(Math.Max(0, time - e)).Position.ToVector3()) / (float)((time + e - Math.Max(0, time - e)) * lightSpeed);
             if (v.LengthSquared() > 1e-12f) vel = new System.Numerics.Vector4(v, 1);
         }
-        if (debugRays != 0) vel = System.Numerics.Vector4.Zero;   // the ray check compares with a camera at rest
+        if (debugRays > 0) vel = System.Numerics.Vector4.Zero;    // the ray check compares with a camera at rest (the meter's pass, −1, does not)
         var pl = s.Place;
         // through a wormhole the keyed pose is carried to where the camera really is
         System.Numerics.Vector4 Dir(System.Numerics.Vector4 v) => pl.Carry.IsIdentity ? v : new(System.Numerics.Vector3.TransformNormal(new(v.X, v.Y, v.Z), pl.Carry), v.W);
@@ -103,7 +105,7 @@ public sealed class FrameRenderer : IDisposable
             X = new System.Numerics.Vector4(xyz, 0), U = Dir(vel), EF = Dir(F.ToVector4()), ER = Dir(R.ToVector4()), EU = Dir(Up.ToVector4()), Res = new System.Numerics.Vector2(w, h),
             CamShift = (float)pl.TimeShift,
             TanY = (float)Math.Tan(cam.Fov * D2R / 2), Time = (float)time, Expo = (float)s.Exposure,
-            Steps = steps, Guides = guides ?? s.ShowGuides ? 1 : 0, Grade = s.Grade ? 1 : 0,
+            Steps = steps, Guides = guides ?? s.ShowGuides ? 1 : 0, Grade = (s.Grade ? 1 : 0) | (s.Tone == ToneCurve.Filmic ? 2 : 0),
             FieldLoX = scene.FieldLo.X, FieldLoY = scene.FieldLo.Y, FieldLoZ = scene.FieldLo.Z, FieldH = scene.FieldH, FieldN = scene.FieldN,
             Stars = scene.Stars, Debug = debugRays, NBody = scene.Bodies.Length, NDisk = scene.Disks.Length, Numerical = scene.Nr ? 2 : scene.Numerical ? 1 : 0, NWorm = scene.Worms.Length,
             LightSpeed = (float)Math.Max(0, lightSpeed), HistW = scene.HistW, HistK = scene.HistK, HistLead = scene.HistLead,
@@ -144,24 +146,74 @@ public sealed class FrameRenderer : IDisposable
     /// one without.</summary>
     public MeterReading? LastMeter { get; private set; }
 
+    /// <summary>The meter's pass is rendered at the frame's size over this: every pixel of the frame at half size a side,
+    /// a quarter of the frame's rays (Ruling DQ's full-frame meter, at a quarter of the frame's cost).</summary>
+    public const int MeterDivisor = 2;
+
     /// <summary>The frame's linear radiance before exposure, tone curve or clamp: the meter's pass, at the settings' size.
     /// Four floats a pixel (rgb and 1), rows top down.</summary>
-    public Task<(float[] Rgba, int Width, int Height)> RenderLinearAsync(IRenderScene scene, FrameSettings settings) => throw new NotImplementedException();
+    public async Task<(float[] Rgba, int Width, int Height)> RenderLinearAsync(IRenderScene scene, FrameSettings settings)
+    {
+        if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException("Rendering needs Metal (macOS).");
+        var (metal, data, steps) = await PrepareAsync(scene, settings, settings.Width, settings.Height);
+        return (await LinearAsync(metal, scene, settings, data, steps, settings.Width, settings.Height), settings.Width, settings.Height);
+    }
+
+    [SupportedOSPlatform("macos")]
+    async Task<float[]> LinearAsync(MetalKerrRenderer metal, IRenderScene scene, FrameSettings settings, SceneData data, int steps, int w, int h)
+    {
+        var u = Uniforms(scene, w, h, steps, data, settings.Guides, debugRays: -1);
+        if (_linearTexture == 0 || _lw != w || _lh != h)
+        {
+            ReleaseLinear();
+            _linearSurface = Native.CreateIOSurface(w, h, linear: true);
+            if (_linearSurface == 0) throw new InvalidOperationException($"Could not allocate a {w}×{h} float IOSurface.");
+            _linearTexture = metal.CreateTexture(_linearSurface, w, h, linear: true);
+            if (_linearTexture == 0) throw new InvalidOperationException($"Could not make a {w}×{h} float Metal texture.");
+            (_lw, _lh) = (w, h);
+        }
+        var texture = _linearTexture;
+        await Task.Run(() => metal.Render(texture, w, h, u, data));
+        return ReadFloats(_linearSurface, w, h);
+    }
 
     [SupportedOSPlatform("macos")]
     async Task<(byte[] Bgra, int Width, int Height, string Summary)> RenderOnMetalAsync(IRenderScene scene, FrameSettings settings)
     {
         int w = settings.Width, h = settings.Height;
+        var sw = Stopwatch.StartNew();
+        var (metal, data, steps) = await PrepareAsync(scene, settings, w, h);
+        var compileMs = sw.Elapsed.TotalMilliseconds;
+        var u = Uniforms(scene, w, h, steps, data, settings.Guides);
+        LastMeter = null;
+        var meterNote = "";
+        if (scene.AutoExposure)
+        {
+            // Ruling DQ: the frame's own linear radiance, every pixel at half size, sets its exposure
+            var t = Stopwatch.StartNew();
+            int mw = Math.Max(2, w / MeterDivisor), mh = Math.Max(2, h / MeterDivisor);
+            var m = ExposureMeter.Read(await LinearAsync(metal, scene, settings, data, steps, mw, mh));
+            LastMeter = m;
+            u.Expo = (float)m.Stops;
+            meterNote = $"; metered {m.Stops:0.000} stops{(m.HighlightLimited ? " (highlights)" : "")} on {mw}×{mh} in {t.Elapsed.TotalMilliseconds:0} ms";
+        }
+        var texture = Target(metal, w, h);
+        var gpuMs = await Task.Run(() => metal.Render(texture, w, h, u, data));
+        return (ReadBgra(_surface, w, h), w, h, FinalSummary(data, w, h, steps, compileMs, gpuMs) + meterNote);
+    }
+
+    /// <summary>Compile the scene for a final frame (fetching the solved light when asked), and build the custom layers'
+    /// shader when it changed. Returns the renderer, the scene's data and the ray steps.</summary>
+    [SupportedOSPlatform("macos")]
+    async Task<(MetalKerrRenderer Metal, SceneData Data, int Steps)> PrepareAsync(IRenderScene scene, FrameSettings settings, int w, int h)
+    {
         if (w < 2 || h < 2 || w > 16384 || h > 16384) throw new ArgumentException($"A frame is 2 to 16384 pixels a side, not {w}×{h}.");
         var sw = Stopwatch.StartNew();
         var numerical = settings.Final && settings.Numerical;
         var data = await CompileAsync(scene, highQuality: true, numerical);
         data.Nr = false;
         if (numerical) await FetchSolvedLightAsync(scene, data, sw);
-        var compileMs = sw.Elapsed.TotalMilliseconds;
         var steps = settings.Steps ?? (settings.Final ? FinalSteps : SettledSteps) * (data.WormList.Count > 0 ? 2 : 1);
-        var u = Uniforms(scene, w, h, steps, data, settings.Guides);
-
         var metal = _metal ??= await Task.Run(() => new MetalKerrRenderer());
         if (data.CustomKey != metal.CompiledKey)
         {
@@ -172,9 +224,7 @@ public sealed class FrameRenderer : IDisposable
             AssignShaderErrors(order, error);
             if (error is not null) throw new InvalidOperationException("A custom shader layer did not compile, so the frame was not rendered:\n" + error);
         }
-        var texture = Target(metal, w, h);
-        var gpuMs = await Task.Run(() => metal.Render(texture, w, h, u, data));
-        return (ReadBgra(_surface, w, h), w, h, FinalSummary(data, w, h, steps, compileMs, gpuMs));
+        return (metal, data, steps);
     }
 
     [SupportedOSPlatform("macos")]
@@ -188,6 +238,28 @@ public sealed class FrameRenderer : IDisposable
         if (_texture == 0) throw new InvalidOperationException($"Could not make a {w}×{h} Metal texture.");
         (_w, _h) = (w, h);
         return _texture;
+    }
+
+    [SupportedOSPlatform("macos")]
+    void ReleaseLinear()
+    {
+        if (_linearTexture != 0) ObjC.Release(_linearTexture);
+        if (_linearSurface != 0) Native.CFRelease(_linearSurface);
+        _linearTexture = _linearSurface = 0; _lw = _lh = 0;
+    }
+
+    /// <summary>A float IOSurface's pixels as tightly packed RGBA floats.</summary>
+    internal static float[] ReadFloats(nint surface, int w, int h)
+    {
+        var f = new float[w * h * 4];
+        if (IOSurfaceLock(surface, 1 /* read-only */, 0) != 0) throw new InvalidOperationException("Could not lock the meter's frame.");
+        try
+        {
+            var src = IOSurfaceGetBaseAddress(surface); var stride = (int)IOSurfaceGetBytesPerRow(surface);
+            for (var y = 0; y < h; y++) Marshal.Copy(src + y * stride, f, y * w * 4, w * 4);
+        }
+        finally { IOSurfaceUnlock(surface, 1, 0); }
+        return f;
     }
 
     [SupportedOSPlatform("macos")]
@@ -217,6 +289,7 @@ public sealed class FrameRenderer : IDisposable
     {
         if (!OperatingSystem.IsMacOS()) return;
         ReleaseTarget();
+        ReleaseLinear();
         _metal?.Dispose(); _metal = null;
     }
 

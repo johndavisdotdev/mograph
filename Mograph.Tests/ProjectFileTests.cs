@@ -75,6 +75,18 @@ public class ProjectFileTests
     /// <summary>The golden files are hand-written minimal forms (Task 0 ruling), so the round trip is judged on a
     /// written form: read, write, read that, write again, and the two writes agree apart from when they were saved.
     /// Everything the hand-written file set survives the first write.</summary>
+    /// <summary>Ruling DQ: a project keeps the headless frames' meter and filmic curve, so the CLI's film renders with them.</summary>
+    [Fact]
+    public void AutoExposureAndFilmic_RoundTrip()
+    {
+        var (scene, anim, _) = Open(Golden("hole-disk"));
+        Assert.False(scene.AutoExposure); Assert.Equal(ToneCurve.Aces, scene.Tone);
+        Assert.Null(ProjectFile.Write(scene, anim, null, FilmClock.Fps, FilmClock.Duration)["scene"]!["autoExposure"]);
+        scene.AutoExposure = true; scene.Tone = ToneCurve.Filmic;
+        var (scene2, _, _) = Open(ProjectFile.Write(scene, anim, null, FilmClock.Fps, FilmClock.Duration));
+        Assert.True(scene2.AutoExposure); Assert.Equal(ToneCurve.Filmic, scene2.Tone);
+    }
+
     [Theory]
     [InlineData("hole-disk")]
     [InlineData("wormhole")]

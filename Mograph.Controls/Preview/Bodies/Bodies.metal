@@ -1703,8 +1703,9 @@ kernel void halogen_pool_view_probe(constant int& n [[buffer(0)]], constant Worl
     out[4 * i + 3] = float4(bare, 0.f);
 }
 
-/// Task 8a (Ruling BG): a camera ray's linear radiance over a halogen planet's terrain, for metering (Ruling DA: before
-/// any exposure, tone map or clamp). The terrain is marched (halMarch, unanchored), lit at the hit as the frame lights it
+/// Task 8a: a camera ray's linear radiance over a halogen planet's terrain (Ruling DA: before any exposure, tone map or
+/// clamp), and whether it meets the ground. It is not the exposure meter: that reads the frame itself (ExposureMeter,
+/// fix round 1, Ruling DQ). The tests use this probe to tell a frame's sky pixels from its ground. The terrain is marched (halMarch, unanchored), lit at the hit as the frame lights it
 /// (halSurfaceLight with every term, the frame's normal, curvature and strata) and seen through the camera side's air
 /// (halAirPiece). No pools and no meshes. Per ray four float4s: (o planet radii, look), (d, world), (to the star, its
 /// angular radius), (irradiance rgb, the pixel's angle; negative: march anchored, as the frame does near the camera). Out two: (radiance, 1 on the ground or 0 for the sky's own

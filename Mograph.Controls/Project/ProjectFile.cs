@@ -33,13 +33,20 @@ public static class ProjectFile
             ["pos"] = new JsonArray(scene.Camera.Position.X, scene.Camera.Position.Y, scene.Camera.Position.Z),
             ["yaw"] = scene.Camera.Yaw, ["pitch"] = scene.Camera.Pitch, ["roll"] = scene.Camera.Roll, ["fov"] = scene.Camera.Fov,
         },
-        ["scene"] = new JsonObject
-        {
-            ["exposure"] = scene.Exposure, ["grade"] = scene.Grade, ["grid"] = scene.ShowGuides, ["lightSpeed"] = scene.LightSpeed,
-        },
+        ["scene"] = SceneJson(scene),
         ["layers"] = new JsonArray(scene.Layers.Items.Select(WriteLayer).ToArray<JsonNode?>()),
         ["animation"] = JsonNode.Parse(anim.Write(scene, fps, duration)),
     };
+
+    /// <summary>The scene's settings. The meter and the filmic curve (Ruling DQ) are written only when on, so projects that
+    /// use neither save as they did.</summary>
+    static JsonObject SceneJson(IRenderScene scene)
+    {
+        var o = new JsonObject { ["exposure"] = scene.Exposure, ["grade"] = scene.Grade, ["grid"] = scene.ShowGuides, ["lightSpeed"] = scene.LightSpeed };
+        if (scene.AutoExposure) o["autoExposure"] = true;
+        if (scene.Tone == ToneCurve.Filmic) o["tone"] = "filmic";
+        return o;
+    }
 
     static JsonObject WriteLayer(Layer l)
     {
@@ -86,6 +93,11 @@ public static class ProjectFile
         if (root["scene"] is JsonObject sc)
         {
             scene.Exposure = (double?)sc["exposure"] ?? 0; scene.Grade = (bool?)sc["grade"] ?? false;
+            if (scene is HeadlessScene hs)                    // the headless frames meter; the preview does not
+            {
+                hs.AutoExposure = (bool?)sc["autoExposure"] ?? false;
+                hs.Tone = (string?)sc["tone"] == "filmic" ? ToneCurve.Filmic : ToneCurve.Aces;
+            }
             scene.ShowGuides = (bool?)sc["grid"] ?? true;
             scene.LightSpeed = (double?)sc["lightSpeed"] ?? 10;
             if (sc["spin"] is not null)

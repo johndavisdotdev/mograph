@@ -375,7 +375,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             return r;
         }
 
-        /// <summary>Camera rays' linear radiance over the terrain (halogen_view_probe, Bodies.metal; Task 8a's meter). Per ray
+        /// <summary>Camera rays' linear radiance over the terrain (halogen_view_probe, Bodies.metal; which pixels see sky). Per ray
         /// four float4s: (o planet radii, look), (d, world), (to the star, its angular radius), (irradiance, the pixel's
         /// angle). Out: the radiance, whether the ray met the ground, the camera side's in-scatter and the distance
         /// to the ground (or out of the air; planet radii).</summary>

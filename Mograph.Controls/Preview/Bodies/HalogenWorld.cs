@@ -286,31 +286,3 @@ public static class HalogenPool
         return ExcessCm3(w, topKm, thickKm) * s * hstep / 3 * 1e5 / 1e20;
     }
 }
-
-/// <summary>
-/// The exposure a halogen world's ground meters to (Task 8a, Ruling BG), in place of one set by hand: the reflected-light
-/// meter's rule, the log-average of the ground's linear luminance brought to the key, middle grey's 0.18 (Reinhard et
-/// al. 2002, "Photographic tone reproduction for digital images", SIGGRAPH; the calibration of ISO 2720's reflected
-/// meters). The renderer scales linear radiance by 2^exposure · 0.9 before its tone curve (Kerr.metal), so the exposure
-/// is log₂(0.18 / (0.9 · L̄)), L̄ = exp(mean ln L) over the pixels that see ground.
-/// </summary>
-public static class HalogenMeter
-{
-    public const double Key = .18;
-    /// <summary>The renderer's fixed scale on top of 2^exposure (Kerr.metal: <c>col *= exp2(u.expo) * .9f</c>).</summary>
-    public const double Gain = .9;
-
-    /// <summary>The log-average of luminances (each floored at 1e-9: a black pixel must not send it to −∞).</summary>
-    public static double LogAverage(IEnumerable<double> luminance)
-    {
-        double s = 0; var n = 0;
-        foreach (var l in luminance) { s += Math.Log(Math.Max(l, 1e-9)); n++; }
-        return n == 0 ? double.NaN : Math.Exp(s / n);
-    }
-
-    /// <summary>The exposure (stops, <c>HeadlessScene.Exposure</c>) that puts the ground's log-average luminance on the key.</summary>
-    public static double Exposure(IEnumerable<double> groundLuminance) => Math.Log2(Key / (Gain * LogAverage(groundLuminance)));
-
-    /// <summary>Rec. 709 luminance of linear sRGB.</summary>
-    public static double Luminance(double r, double g, double b) => .2126 * r + .7152 * g + .0722 * b;
-}

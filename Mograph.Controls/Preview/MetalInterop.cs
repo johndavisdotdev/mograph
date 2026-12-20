@@ -65,12 +65,13 @@ internal static unsafe partial class Native
         return deref ? *(nint*)addr : addr;
     }
 
-    /// <summary>A BGRA IOSurface: shareable memory that both our Metal texture and Avalonia's compositor can see.</summary>
-    public static nint CreateIOSurface(int width, int height)
+    /// <summary>A BGRA IOSurface: shareable memory that both our Metal texture and Avalonia's compositor can see. With
+    /// <paramref name="linear"/>, four 32-bit floats a pixel instead ('RGfA'), for the exposure meter's pass.</summary>
+    public static nint CreateIOSurface(int width, int height, bool linear = false)
     {
         nint* keys = stackalloc nint[4];
         nint* vals = stackalloc nint[4];
-        int bgra = 0x42475241, bpe = 4;
+        int bgra = linear ? 0x52476641 : 0x42475241, bpe = linear ? 16 : 4;
         keys[0] = Symbol(IOSurfaceLib, "kIOSurfaceWidth", true); vals[0] = CFNumberCreate(0, 3, &width);
         keys[1] = Symbol(IOSurfaceLib, "kIOSurfaceHeight", true); vals[1] = CFNumberCreate(0, 3, &height);
         keys[2] = Symbol(IOSurfaceLib, "kIOSurfaceBytesPerElement", true); vals[2] = CFNumberCreate(0, 3, &bpe);
@@ -90,7 +91,7 @@ internal static unsafe partial class Native
 [SupportedOSPlatform("macos")]
 internal sealed unsafe class MetalKerrRenderer : IDisposable
 {
-    const nuint PixelFormatBGRA8Unorm = 80, UsageShaderRead = 1, UsageShaderWrite = 2;
+    const nuint PixelFormatBGRA8Unorm = 80, PixelFormatRGBA32Float = 125, UsageShaderRead = 1, UsageShaderWrite = 2;
 
     public nint Device { get; }
     readonly nint _queue;
@@ -123,9 +124,31 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
                 ?? throw new InvalidOperationException($"The {what} shader resource is missing.");
             return new StreamReader(s).ReadToEnd();
         }
-        return Res("Mograph.Controls.Kerr.metal", "Kerr")
+        var kerr = Res("Mograph.Controls.Kerr.metal", "Kerr");
+        // The kernel's tail, rerouted as it is compiled (Task 8a fix round 1, Ruling DQ). Kerr.metal is not edited
+        // (Ruling AT); each line below must be there exactly once, or the build stops here.
+        //  · the meter's pass (Uniforms.debug < 0) writes the linear radiance before exposure and stops;
+        //  · the exposure gain is ExposureMeter.Gain's (review M6: one constant, read by the meter and the kernel);
+        //  · the grade is bit 0 of Uniforms.grade, and bit 1 asks for the filmic curve (Tone.metal) in place of Kerr's.
+        // A frame with debug ≥ 0 and grade 0 or 1 runs the same arithmetic as before.
+        kerr = Splice(kerr, "    col *= exp2(u.expo) * .9f;\n",
+            "    if (u.debug < 0.f) { out.write(float4(col, 1.f), gid); return; }   // the exposure meter's pass (ExposureMeter)\n" +
+            $"    col *= exp2(u.expo) * {ExposureMeter.GainLiteral};\n");
+        kerr = Splice(kerr, "    if (u.grade) {", "    if ((u.grade & 1) != 0) {");
+        kerr = Splice(kerr, "    col = col * (2.51f * col + .03f) / (col * (2.43f * col + .59f) + .14f);   // ACES fit\n",
+            "    col = (u.grade & 2) != 0 ? filmicTone(col) : col * (2.51f * col + .03f) / (col * (2.43f * col + .59f) + .14f);   // ACES fit, or the filmic curve\n");
+        kerr = Splice(kerr, "kernel void kerr(", Res("Mograph.Controls.Tone.metal", "Tone") + "kernel void kerr(");
+        return kerr
             .Replace("// @@BODIES@@", Res("Mograph.Controls.Bodies.metal", "Bodies"))
             .Replace("// @@HALOGEN@@", Res("Mograph.Controls.Halogen.metal", "Halogen"));
+
+        static string Splice(string source, string line, string with)
+        {
+            int at = source.IndexOf(line, StringComparison.Ordinal);
+            if (at < 0 || source.IndexOf(line, at + 1, StringComparison.Ordinal) >= 0)
+                throw new InvalidOperationException($"Kerr.metal no longer has the line the kernel's tone stage is spliced at, once: {line.Trim()}");
+            return string.Concat(source.AsSpan(0, at), with, source.AsSpan(at + line.Length));
+        }
     }
 
     /// <summary>A new MTLCompileOptions (retained; the caller releases it) as the Kerr kernel is compiled: fast math on, the
@@ -169,13 +192,13 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
     }
 
     /// <summary>A texture that writes straight into an IOSurface.</summary>
-    public nint CreateTexture(nint ioSurface, int width, int height)
+    public nint CreateTexture(nint ioSurface, int width, int height, bool linear = false)
     {
         var pool = ObjC.objc_autoreleasePoolPush();
         try
         {
             var desc = ObjC.Send(ObjC.objc_getClass("MTLTextureDescriptor"), ObjC.Sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
-                PixelFormatBGRA8Unorm, (nuint)width, (nuint)height, false);
+                linear ? PixelFormatRGBA32Float : PixelFormatBGRA8Unorm, (nuint)width, (nuint)height, false);
             ObjC.Send(desc, ObjC.Sel("setUsage:"), UsageShaderRead | UsageShaderWrite);
             return ObjC.Send(Device, ObjC.Sel("newTextureWithDescriptor:iosurface:plane:"), desc, ioSurface, (nuint)0);
         }
