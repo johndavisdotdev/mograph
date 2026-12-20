@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Mograph.Controls.Animation;
 using Mograph.Controls.Layers;
+using Mograph.Controls.Preview;
+using Mograph.Controls.Project;
 using Xunit;
 
 namespace Mograph.Tests;
@@ -555,5 +558,41 @@ public class CliTests : IDisposable
         Assert.Equal(2, past.Code);
         Assert.Contains("--at 401 is after the end of the film (400 s)", past.Err);
         Assert.False(File.Exists(Path.Combine(_dir, "past.png")));
+    }
+
+    [Fact]
+    public void Paths_FollowTheSimulation()
+    {
+        var project = Golden.Project("falling");
+        var root = JsonNode.Parse(File.ReadAllText(project))!;
+        var id = (string)root["layers"]!.AsArray().First(l => (string?)l!["kind"] == "mesh" && (string?)l["motion"] == "free")!["id"]!;
+        var outFile = Path.Combine(_dir, "p.json");
+
+        var (code, _, err) = Run("paths", project, "--layers", id, "--fps", "10", "--to", "1", "--out", outFile);
+        var bad = Run("paths", project, "--layers", "nope", "--out", Path.Combine(_dir, "q.json"));
+
+        Assert.True(code == 0, err);
+        var paths = JsonNode.Parse(File.ReadAllText(outFile))!;
+        Assert.Equal("mograph-paths/1", (string?)paths["format"]);
+        Assert.Equal(10, (int)paths["fps"]!);
+        var layer = paths["layers"]![id]!;
+        Assert.Equal(11, layer["t"]!.AsArray().Count);
+        Assert.Equal(0.5, (double)layer["t"]![5]!, 12);
+        Assert.Null(layer["crossed"]);
+
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        ProjectFile.Read(root, scene, anim);
+        using var sim = new SceneSimulation(scene, anim);
+        var f = sim.BodyAt(id, 0.5)!.Value;
+        var (x, v) = (f.Carry?.Point(f.X) ?? f.X, f.Carry?.Vector(f.V) ?? f.V);
+        for (var k = 0; k < 3; k++)
+        {
+            Assert.Equal(x[k], (double)layer["x"]![5]![k]!, 9);
+            Assert.Equal(v[k], (double)layer["v"]![5]![k]!, 9);
+        }
+
+        Assert.Equal(1, bad.Code);
+        Assert.Contains(id, bad.Err);
+        Assert.False(File.Exists(Path.Combine(_dir, "q.json")));
     }
 }

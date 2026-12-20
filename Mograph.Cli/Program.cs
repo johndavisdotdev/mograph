@@ -14,6 +14,9 @@ const string Usage = """
                     and render's scene options: every camera's frames in DIR/ID/frames, resumable (frame n is film time n/fps; frames two
                     cameras share are rendered once), then DIR/ID.mov (ProRes) and DIR/ID.mp4 (H.264) with a timecode track
       solve P.json --quality draft|normal|high --save F [--span S] [--light-speed U]
+      paths P.json --layers ID,ID --out F.json [--fps N] [--to S]
+                    where the simulation takes those layers' bodies, every 1/fps s to --to (default 30 fps, to the project's end), as
+                    mograph-paths/1 JSON: t, the drawn position x and velocity v (units, units/s), and the time each went through a wormhole
 
       project show P.json [--json]
       project set P.json LAYER PARAM VALUE
@@ -37,8 +40,9 @@ try
         "film" => await RenderCommands.Film(rest),
         "takes" => await RenderCommands.Takes(rest),
         "solve" => await RenderCommands.Solve(rest),
+        "paths" => PathsCommand.Paths(rest),
         "project" => ProjectCommands.Run(rest),
-        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, takes, solve and project"),
+        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, takes, solve, paths and project"),
     };
 }
 catch (UsageException e) { Console.Error.WriteLine($"mograph: {e.Message}\n(mograph --help lists the commands)"); return 2; }
