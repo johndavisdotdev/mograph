@@ -90,6 +90,9 @@ public sealed class DynamicWormhole
     public double BOf(double t) => Math.Max(BAt?.Invoke(t) ?? B, 1e-9);
     public double LOf(double t) => Math.Max(LAt?.Invoke(t) ?? L, 0);
     public double OffsetOf(double t) => OffsetGivenAt?.Invoke(t) ?? Offset;
+    /// <summary>The collapse's settling, film seconds: the flux masses crossings left on the mouths fade to 0 from the
+    /// pinch (From) to flat space (To), carried off by the burst (spec E3). Null: they stay.</summary>
+    public (double From, double To)? Settle { get; init; }
     public required DynamicMouth A { get; init; }
     public required DynamicMouth Bm { get; init; }
     public DynamicMouth Mouth(int side) => side == 0 ? A : Bm;
@@ -124,6 +127,7 @@ public sealed class Dynamics : Relativity.IMotion
     readonly int[] _ride; readonly D3[] _rideAt, _heldU; // per body: the mouth (body index) it is held against, where, and its speed past it
     readonly double[] _absentUntil;                     // per body: the coordinate time it comes out of a later mouth (0: it is here)
     readonly (int Mouth, double M)[] _pending;          // the mass the exit mouth gives up when it does
+    readonly double[][] _own;                           // per body: the flux its own crossings left on each mouth (2 × wormhole + side)
     readonly Rigid[] _turn;                             // per body: how going through has turned it
     readonly Rigid[] _carry;                            // per body: every crossing so far, translation included
     readonly List<Crossing> _crossings = [];
@@ -155,6 +159,7 @@ public sealed class Dynamics : Relativity.IMotion
         _ball = Enumerable.Repeat(-1, n).ToArray(); _ride = Enumerable.Repeat(-1, n).ToArray(); _rideAt = new D3[n]; _heldU = new D3[n];
         _absentUntil = new double[n]; _pending = new (int, double)[n]; _turn = Enumerable.Repeat(Rigid.Identity, n).ToArray();
         _carry = Enumerable.Repeat(Rigid.Identity, n).ToArray();
+        _own = [.. Enumerable.Range(0, n).Select(_ => new double[2 * _w.Length])];
         for (var i = 0; i < n; i++)
         {
             if (_b[i].Free) { _x[i] = _b[i].X0; _u[i] = _b[i].V0 * (1 / _c); }
@@ -293,7 +298,31 @@ public sealed class Dynamics : Relativity.IMotion
 
     // ── the field ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-    double Mass(int j, double t) => _swallowed[j] || _absentUntil[j] > 0 ? 0 : _b[j].At(t).Mass + _extra[j];
+    double Mass(int j, double t) => _swallowed[j] || _absentUntil[j] > 0 ? 0 : _b[j].At(t).Mass + _extra[j] * Fade(j, t);
+
+    /// <summary>How much of the flux crossings left on body j (a mouth) is still there at film time t: 1 until its
+    /// wormhole's collapse settles, then down to 0 by flat space (C² in time). 1 for every other body.</summary>
+    double Fade(int j, double t)
+    {
+        if (j < _nb || _w[(j - _nb) >> 1].Settle is not { } q || t <= q.From) return 1;
+        if (t >= q.To) return 0;
+        var x = (t - q.From) / (q.To - q.From);
+        return 1 - x * x * x * (x * (6 * x - 15) + 10);
+    }
+
+    /// <summary>The wormholes as body i feels them: the flux its own crossings left on the mouths is its own field
+    /// threading the throat, so it does not act on it (the self-force left is a Smith–Will-type term, dropped).</summary>
+    List<WormholeState> Seen(int i, List<WormholeState> ws, double T)
+    {
+        if (i >= _nb || ws.Count == 0 || Array.TrueForAll(_own[i], v => v == 0)) return ws;
+        var t = T / _c; var o = new List<WormholeState>(ws.Count);
+        for (var w = 0; w < ws.Count; w++)
+        {
+            double ka = _own[i][2 * w] * Fade(_nb + 2 * w, t), kb = _own[i][2 * w + 1] * Fade(_nb + 2 * w + 1, t);
+            o.Add(ka == 0 && kb == 0 ? ws[w] : ws[w] with { A = ws[w].A with { Mass = ws[w].A.Mass - ka }, Bm = ws[w].Bm with { Mass = ws[w].Bm.Mass - kb } });
+        }
+        return o;
+    }
 
     /// <summary>Integrated this step: free, not ended at a singularity, not held against a mouth.</summary>
     bool Moves(int i) => _b[i].Free && !_stopped[i] && _ride[i] < 0;
@@ -369,7 +398,7 @@ public sealed class Dynamics : Relativity.IMotion
         var xb = x;
         if (_w.Length > 0)
         {
-            var ws = Worms(_x, _u, T); var skip = Skip(self, T);
+            var ws = Seen(self, Worms(_x, _u, T), T); var skip = Skip(self, T);
             var ball = self < _nb && _ball[self] >= 0 && (skip >> _ball[self] & 1) == 0 ? _ball[self] : -1;
             g = Wormholes.Invert(Wormholes.InverseMetric(ws, NoGrav, x, ball, skip));
             if (ball >= 0) xb = Wormholes.BodyPoint(ws, x, ball);
@@ -428,6 +457,7 @@ public sealed class Dynamics : Relativity.IMotion
     /// accM: the mouths' own accelerations at this stage (by body index).</summary>
     D3 Accel(int i, D3 x, D3 u, double T, D3[] xs, D3[] us, List<WormholeState> ws, D3[] accM)
     {
+        ws = Seen(i, ws, T);
         var skip = ws.Count > 0 ? Skip(i, T) : 0;
         var ball = ws.Count > 0 && i < _nb && _ball[i] >= 0 && (skip >> _ball[i] & 1) == 0 ? _ball[i] : -1;
         // In a mouth's ball the body is followed in that mouth's frame: the throat is charted around the mouth, so it
@@ -647,7 +677,7 @@ public sealed class Dynamics : Relativity.IMotion
                 _x[i] = _x[_ride[i]] + _rideAt[i]; _u[i] = _u[_ride[i]];
                 if (_absentUntil[i] > 0 && T + h >= _absentUntil[i])
                 {
-                    _absentUntil[i] = 0; _u[i] += _heldU[i]; _extra[_pending[i].Mouth] -= _pending[i].M; _ride[i] = -1;
+                    _absentUntil[i] = 0; _u[i] += _heldU[i]; _extra[_pending[i].Mouth] -= _pending[i].M; _own[i][_pending[i].Mouth - _nb] -= _pending[i].M; _ride[i] = -1;
                     Events.Add($"{_b[i].Name} came out of {_b[_pending[i].Mouth].Name} at film time {(T + h) / _c:0.###} s.");
                 }
                 continue;
@@ -709,12 +739,12 @@ public sealed class Dynamics : Relativity.IMotion
             var done = (xc - from).Length / Math.Max((_x[i] - from).Length, 1e-300);
             var uc = fromU + (_u[i] - fromU) * done;          // its velocity where it met mid-throat, part of the way through the step
             // the frames at mid-throat are those of the other bodies' field: its own does not act on it
-            var (y, q) = Wormholes.CrossFourVector(ws, [.. _grav.Where(g => g.LayerId != _b[i].Id)], wh, side, xc, [1, uc.X, uc.Y, uc.Z]);
+            var (y, q) = Wormholes.CrossFourVector(Seen(i, ws, T + h), [.. _grav.Where(g => g.LayerId != _b[i].Id)], wh, side, xc, [1, uc.X, uc.Y, uc.Z]);
             var u = Math.Abs(q[0]) > 1e-12 ? new D3(q[1] / q[0], q[2] / q[0], q[3] / q[0]) : _u[mout];
             var M = Mass(i, t); var later = (side == 0 ? 1 : -1) * Offset(wi);
             // its field lines stay threaded through the throat: the mouth it went into gains its mass, the one it
             // leaves by gives it up
-            _extra[min] += M;
+            _extra[min] += M; _own[i][min - _nb] += M;
             _turn[i] = (Rigid.Through(wh, side, xc) with { T = default }).After(_turn[i]);
             _carry[i] = Rigid.Through(wh, side, xc).After(_carry[i]);
             // (the next sample recorded is the first to hold it)
@@ -729,7 +759,7 @@ public sealed class Dynamics : Relativity.IMotion
                 Events.Add(msg + $", whose side is {later:0.###} s later: it comes out at {t + later:0.###} s.");
                 return true;
             }
-            _extra[mout] -= M;
+            _extra[mout] -= M; _own[i][mout - _nb] -= M;
             // the rest of the step, from the other mouth (a midpoint step: the chart changes fast in the throat)
             {
                 var dt = (1 - done) * h; var none = new D3[_b.Length];
@@ -822,6 +852,7 @@ public sealed class Dynamics : Relativity.IMotion
                     var mi = Mass(i, t);
                     if (_b[j].Free && mi > 0) _u[j] = (_u[j] * M + _u[i] * mi) * (1 / (M + mi));
                     _extra[j] += mi; _swallowed[i] = true; _holeOf[i] = j;
+                    if (i < _nb) for (var m = 0; m < _own[i].Length; m++) { _own[j][m] += _own[i][m]; _own[i][m] = 0; }   // its image is the hole's now
                     Events.Add($"{_b[i].Name} crossed {_b[j].Name}'s event horizon at film time {t:0.###} s{(mi > 0 ? $"; {_b[j].Name} is now {M + mi:0.###} M" : "")}.");
                 }
                 if (_swallowed[i] && _holeOf[i] == j)

@@ -83,11 +83,12 @@ public class WormholeDynamicsTests
     [Fact]
     public void GoingThrough_MovesItsMassBetweenTheMouths()
     {
-        var d = new Dynamics([Body("ball", new D3(-5, 0, 0), new D3(2, 0, 0), mass: .05)], C, [Worm(Mouth(default, .1), Mouth(new D3(100, 0, 0), .2))]);
-        Assert.True(d.At(0, 6).X.X > 100);
+        // fast enough to climb out of mouth B's 0.2 (its own 0.05 there does not hold it back)
+        var d = new Dynamics([Body("ball", new D3(-5, 0, 0), new D3(6, 0, 0), mass: .05)], C, [Worm(Mouth(default, .1), Mouth(new D3(100, 0, 0), .2))]);
+        Assert.True(d.At(0, 6).X.X > 110, $"at {d.At(0, 6).X}");
         Assert.Equal(.15, d.At(d.IndexOf("w/a"), 6).Mass, 9);
         Assert.Equal(.15, d.At(d.IndexOf("w/b"), 6).Mass, 9);
-        Assert.Equal(.1, d.At(d.IndexOf("w/a"), 1).Mass, 9);
+        Assert.Equal(.1, d.At(d.IndexOf("w/a"), .3).Mass, 9);
     }
 
     [Fact]
@@ -149,11 +150,62 @@ public class WormholeDynamicsTests
         var light = new Dynamics([Body("ball", new D3(-5, 0, 0), new D3(2, 0, 0))], C, [W()]);
         var hole = new Dynamics([Body("hole", new D3(-5, 0, 0), new D3(2, 0, 0), mass: .05, radius: .05)], C, [W()]);
         var t = 0.0; while (t < 8 && light.At(0, t).X.X < 50) t += .01;                // the massless one is just out of B
-        // straight after it is out (later the mass it left on mouth B pushes it on: see the design's note on that)
+        // straight after it is out
         var (a, b) = (light.At(0, t + .01), hole.At(0, t + .01));
         Assert.Contains(hole.Events, e => e.Contains("went through"));
         Assert.InRange(b.X.X, 100, 102);
         Assert.InRange(b.V.Length / a.V.Length, .8, 1.4);         // before the fix: thousands
+    }
+
+    [Theory]
+    [InlineData(.05, .05)]     // a hole (r₊ = 0.1 > its radius)
+    [InlineData(.05, .2)]      // an ordinary massive body
+    public void ACrossingBody_IgnoresItsOwnImage(double mass, double radius)
+    {
+        // the ±M a crossing leaves on the mouths is the body's own flux threading the throat: no force on the body itself
+        // (Ruling CU). At 0.35c it leaves mouth B at 0.35c, as a massless ball does.
+        DynamicWormhole W() => Worm(Mouth(default), Mouth(new D3(100, 0, 0)), length: 1);
+        var v0 = new D3(.35 * C, 0, 0);
+        var light = new Dynamics([Body("ball", new D3(-5, 0, 0), v0)], C, [W()]);
+        var heavy = new Dynamics([Body("body", new D3(-5, 0, 0), v0, mass: mass, radius: radius)], C, [W()]);
+        var (a, b) = (light.At(0, 8), heavy.At(0, 8));
+        Assert.Contains(heavy.Events, e => e.Contains("went through"));
+        Assert.Equal(-mass, heavy.At(heavy.IndexOf("w/b"), 8).Mass, 9);             // the image is there for the others
+        Assert.True(b.X.X > 120, $"at {b.X}");
+        var want = Speed(v0, new D3(-5, 0, 0), default);
+        Assert.InRange(Speed(a.V, a.X, new D3(100, 0, 0)) / want, .99, 1.01);
+        Assert.InRange(Speed(b.V, b.X, new D3(100, 0, 0)) / want, .99, 1.01);        // before the fix: pushed on by B's −M
+    }
+
+    [Fact]
+    public void TheMouthItLeft_PushesOthers_UntilTheCollapseHasSettled()
+    {
+        // a mass goes in at A and out of B at 0.8c, away from a probe resting 3 units behind B: B's −M pushes the probe
+        // away; the flux masses fade to 0 from the pinch (3 s) to flat (4 s), and then nothing pushes it. The mass's own
+        // pull (and the coordinate effects of its 0.8c field) are taken out with a run without the wormhole, from the
+        // same states half a second earlier.
+        var b = new D3(100, 0, 0); const double m = .01;
+        var w = new DynamicWormhole { Id = "w", Name = "Wormhole", B = 1, L = 1, Settle = (3, 4), A = Mouth(default), Bm = Mouth(b) };
+        var d = new Dynamics([Body("mass", new D3(-6, 0, 0), new D3(8, 0, 0), mass: m), Body("probe", b - new D3(3, 0, 0), default, radius: .05)], C, [w]);
+        Assert.True(d.At(0, 6).X.X > 120, $"the mass is at {d.At(0, 6).X}");
+        Assert.Contains(d.Events, e => e.Contains("went through"));
+        static D3 Acc(Dynamics s, double t) => (s.At(1, t + .05).V - s.At(1, t - .05).V) * (1 / .1);
+        D3 MouthsPush(double t)
+        {
+            var (q, p) = (d.At(0, t - .5), d.At(1, t - .5));
+            var free = new Dynamics([Body("mass", q.X, q.V, mass: m), Body("probe", p.X, p.V, radius: .05)], C);
+            return Acc(d, t) - Acc(free, .5);
+        }
+        var wb = d.IndexOf("w/b");
+        Assert.Equal(-m, d.At(wb, 2.5).Mass, 9);
+        Assert.Equal(-m / 2, d.At(wb, 3.5).Mass, 9);
+        Assert.Equal(0, d.At(wb, 5).Mass, 12);
+        Assert.Equal(m, d.At(d.IndexOf("w/a"), 2.5).Mass, 9);
+        Assert.Equal(0, d.At(d.IndexOf("w/a"), 5).Mass, 12);
+        var x = d.At(1, 2.5).X; var want = C * C * m / D3.Dot(x - b, x - b);
+        Assert.InRange(D3.Dot(MouthsPush(2.5), (x - b).Normalized) / want, .9, 1.1);
+        x = d.At(1, 5.5).X; want = C * C * m / D3.Dot(x - b, x - b);
+        Assert.InRange(MouthsPush(5.5).Length / want, 0, .02);
     }
 
     [Fact]

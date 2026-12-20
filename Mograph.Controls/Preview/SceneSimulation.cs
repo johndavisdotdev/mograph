@@ -147,7 +147,7 @@ public sealed class SceneSimulation : IDisposable
         }
         foreach (var w in worms ?? [])
         {
-            sb.Append('|').Append(w.Id).Append(w.Motion).Append(w.Radius).Append(',').Append(w.Length).Append(',').Append(w.Offset);
+            sb.Append('|').Append(w.Id).Append(w.Motion).Append(w.Radius).Append(',').Append(w.Length).Append(',').Append(w.Offset).Append(',').Append(w.Pinch);
             foreach (var m in new[] { w.A, w.B }) sb.Append(m.Position).Append(m.Velocity).Append(m.Rotate).Append(m.Spin).Append(',').Append(m.Mass);
             Keys(w);
         }
@@ -385,8 +385,13 @@ public sealed class SceneSimulation : IDisposable
             // keyed radius, length and offset are followed over the film, as the picture follows them
             BAt = t => P("radius", w.Radius, t), LAt = t => P("length", w.Length, t), OffsetGivenAt = t => P("offset", w.Offset, t),
             A = Mouth(w.A, "a"), Bm = Mouth(w.B, "b"),
+            // the collapse's burst carries the crossings' flux masses away: from the pinch to flat space (spec E3, G8)
+            Settle = w.Pinch > 0 ? (w.Pinch, w.Pinch + SettleSeconds) : null,
         };
     }).ToList();
+
+    /// <summary>How long after the pinch the mouths are flat space (the spec's collapse: pinch at about 1 s, flat at 2 s).</summary>
+    public const double SettleSeconds = 1.0;
 
     List<DynamicBody> BuildBodies(List<MeshLayer> layers)
     {

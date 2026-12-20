@@ -25,7 +25,9 @@ namespace Mograph.Controls.Preview;
 // γ^{ij} = Ω⁻² [δ − (1 − S²/A²) n n]: Ω the product of every mouth's S, the bracket for the mouth whose ball holds the
 // point. β: the mouths' frame dragging; f, k: the bodies' Kerr–Schild terms and the mouths' own masses; φ_d: the dipole
 // part of the bodies' field that leaks through the throat. A mouth's mass is the gravitational flux through the throat,
-// so it is conserved: it changes only when mass passes through (the entry mouth gains it, the exit mouth loses it).
+// so it is conserved: it changes only when mass passes through (the entry mouth gains it, the exit mouth loses it),
+// until a collapse's burst carries it off (DynamicWormhole.Settle). The body that crossed does not feel the flux its
+// own crossing left: that is its own field threading the throat (Dynamics.Seen).
 
 /// <summary>One mouth at one moment: centre, axes (z = spin axis), spin χ (the throat equator's speed over c, as seen
 /// from this mouth's side), mass, velocity (fraction of c).</summary>
