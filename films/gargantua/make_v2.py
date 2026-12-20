@@ -66,12 +66,13 @@ CHANGED.
   for wide (Task 7's meter replaces them).
 
 PART 2: THE HOLE, WIDE AND SWARM CAMERAS.
-- hole (attached to bh, constant curves): HOLE_CAM_M = 10 M behind the hole, along −v̂ projected onto its disk plane
-  (⟂ the hole's Ez), raised HOLE_CAM_ELEV = 5° towards +Ez; the look along v̂; fov 60°. Offset and look are written in
-  bh's axes, R = Rz·Ry·Rx from its rx, ry, rz (the axes BodyAt reports); the offset is a rest-frame one, which CameraOn
-  contracts. v̂ lies 17.1° out of the disk plane (the hole's rotate), so the hole sits 22.1° below the frame's centre.
-  The camera crosses the throat 0.27 s after the hole, carried by the hole's own map (Ruling CK), and flies into the
-  star 0.28 s after it: through the placeholder's fade the renderer draws its view from inside the star's sphere.
+- hole (attached to bh): HOLE_CAM_M = 10 M behind the hole along −v̂, v̂ its direction of travel at each 30 Hz key,
+  tilted HOLE_CAM_ELEV = 5° towards +Ez about the axis ⟂ v̂ and Ez (Ruling DG2; the brief's disk-plane offset put the
+  camera 12.7 units off the line of flight, and its landing through the throat jumped 5.8 units and 51°); the look along
+  v̂; fov 60°. Offset and look are written in bh's axes, R = Rz·Ry·Rx from its rx, ry, rz (the axes BodyAt reports); the
+  offset is a rest-frame one, which CameraOn contracts. The hole sits 5° below the frame's centre. The camera crosses
+  the throat just after the hole, carried by the hole's own map (Ruling CK), and flies into the star 0.28 s after it:
+  through the placeholder's fade the renderer draws its view from inside the star's sphere.
 - wide (attached to planetbody, WIDE_DIST = 40 units out, fov 65°): to pass + 5 s on the star's side, the offset
   −b̂ raised WIDE_RAISE = 15° out of the B–star line, away from the axis, looking at B (the planet 15° below it, in the
   lower third; A 4° above B). Over pass + 5…35 s the offset turns 180° (smoothstep) about k = o × â, in the plane of the
@@ -647,7 +648,7 @@ def compress(keys, fixed=(), tol=1e-9):
         out.append(keys[j - 1]); a = j - 1; slope = (vj - keys[a][1]) / (tj - keys[a][0])
     out.append(keys[-1]); return out
 
-def cam_curves(cid, ts, pos, look, fov, fixed=(), attach="planetbody"):
+def cam_curves(cid, ts, pos, look, fov, fixed=(), attach="planetbody", tol=1e-9):
     """Linear 30 Hz curves for a camera: pos (offsets in the attach layer's body axes, or world points when attach is
     None), look [(f, u)] in the same axes, fov [deg]."""
     ang = [camera_angles(f, u) for f, u in look]
@@ -655,7 +656,7 @@ def cam_curves(cid, ts, pos, look, fov, fixed=(), attach="planetbody"):
     out = []
     for comp, vals in (("x", [p[0] for p in pos]), ("y", [p[1] for p in pos]), ("z", [p[2] for p in pos]),
                        ("yaw", yaw), ("pitch", pitch), ("roll", roll), ("fov", fov)):
-        out.append(curve(f"cam.{cid}.{comp}", compress(list(zip(ts, vals)), fixed)))
+        out.append(curve(f"cam.{cid}.{comp}", compress(list(zip(ts, vals)), fixed, tol)))
     rest = {"pos": [R6(pos[0][i], 9) for i in range(3)], "yaw": R6(yaw[0], 9), "pitch": R6(pitch[0], 9), "roll": R6(roll[0], 9),
             "fov": R6(fov[0], 9)}
     if attach: rest["attach"] = attach
@@ -790,19 +791,27 @@ def trip_track(w, P, ts, split, surf, exit_t):
         look.append((F, U)); fov.append(FOV)
     return pos, look, fov
 
-def hole_camera(w):
-    """The hole camera (constant, attached to bh): HOLE_CAM_M behind the hole along −v̂ projected onto its disk plane,
-    raised HOLE_CAM_ELEV towards its +Ez, looking along v̂; offset and look written in bh's axes (R = Rz·Ry·Rx from its
-    rx, ry, rz: the axes BodyAt reports)."""
+def hole_camera(w, P, ts):
+    """The hole camera (attached to bh; Ruling DG2): HOLE_CAM_M behind the hole along −v̂, v̂ its direction of travel at
+    each key (paths.json), tilted HOLE_CAM_ELEV towards +Ez about the axis ⟂ v̂ and Ez (if v̂ is within 1e-6 rad of Ez,
+    about the disk-plane axis ⟂ v̂ and Ex instead); the look along v̂, up Ez. Offset and look are written in bh's axes
+    (R = Rz·Ry·Rx from its rx, ry, rz: the axes BodyAt reports). The offset is a rest-frame one, which CameraOn contracts.
+    Keeping the camera near the line of flight keeps its own crossing of the throat near the hole's, so the hole's map
+    and the throat's own identification nearly agree there (Ruling CK's landing jump)."""
     rx, ry, rz = w["hole_rot"]
     R = matmul(matmul(rot("z", R6(rz)), rot("y", R6(ry))), rot("x", R6(rx)))
     Rt = [[R[j][i] for j in range(3)] for i in range(3)]
-    v_b = nrm(matvec(Rt, nrm(w["hole_v"])))
-    ez = (0.0, 0.0, 1.0)
-    back = mul(nrm(sub(v_b, mul(ez, dot(v_b, ez)))), -1.0)
+    ez, ex = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
     e = math.radians(HOLE_CAM_ELEV)
-    off = mul(add(mul(back, math.cos(e)), mul(ez, math.sin(e))), HOLE_CAM_M * M_HOLE)
-    return off, (v_b, ez), math.degrees(math.asin(clamp(dot(v_b, ez), -1, 1)))
+    pos, look, fov = [], [], []
+    for t in ts:
+        v_b = nrm(matvec(Rt, P.vel("bh", t)))
+        side = ez if norm(cross(v_b, ez)) > 1e-6 else ex
+        up = nrm(sub(side, mul(v_b, dot(side, v_b))))
+        pos.append(mul(add(mul(v_b, -math.cos(e)), mul(up, math.sin(e))), HOLE_CAM_M * M_HOLE))
+        look.append((v_b, ez)); fov.append(HOLE_FOV)
+    v0 = look[0][0]
+    return pos, look, fov, math.degrees(math.asin(clamp(dot(v0, ez), -1, 1)))
 
 def wide_camera(w, P, ts, pass_t, star):
     """The wide camera (attached to planetbody, WIDE_DIST from its centre). To pass + WIDE_TURN[0]: on the star's side,
@@ -905,13 +914,13 @@ def stage_cameras(w, P, m, misses):
               collapse=R6(w["T_enter"] + COLLAPSE_START), pinch=R6(w["T_enter"] + COLLAPSE_PINCH),
               flat=R6(w["T_enter"] + COLLAPSE_PINCH + SETTLE), **{"pass": R6(m["pass_t"])}, star=R6(star), end=R6(end))
     trip = trip_track(w, P, ts, split, surf, m["exit"])
-    h_off, h_look, h_vtilt = hole_camera(w)
-    hole = ([h_off, h_off], [h_look, h_look], [HOLE_FOV, HOLE_FOV])
+    *hole, h_vtilt = hole_camera(w, P, ts)
+    h_off = hole[0][0]
     wide = wide_camera(w, P, ts, m["pass_t"], star)
     *swarm, sw = swarm_camera(w, ts, tl)
     curves, cameras = [], {}
     for cid, (pos, look, fov), cts, attach in (("orbit", o, ts, "planetbody"), ("surface", surf, ts, "planetbody"),
-                                               ("trip", trip, ts, "planetbody"), ("hole", hole, [0.0, end], "bh"),
+                                               ("trip", trip, ts, "planetbody"), ("hole", hole, ts, "bh"),
                                                ("wide", wide, ts, "planetbody"), ("swarm", swarm, ts, None)):
         cc, rest = cam_curves(cid, cts, pos, look, fov, fixed=[split], attach=attach)
         curves += cc; cameras[cid] = rest
@@ -951,7 +960,7 @@ def stage_cameras(w, P, m, misses):
     hv = ", ".join(f"{norm(P.vel('bh', t)) / C:.4f}" for t in (m["exit"] - 5, m["exit"] + 1, m["exit"] + 5, m["pass_t"], star - 5))
     print(f"the hole's speed (c) at exit − 5 s, exit + 1 s, exit + 5 s, the pass and star − 5 s: {hv}")
     print(f"[hole] offset {norm(h_off) / M_HOLE:.2f} M in bh's axes ({h_off[0]:.4f}, {h_off[1]:.4f}, {h_off[2]:.4f}); v̂ is {h_vtilt:.2f}° out of "
-          f"the disk plane, so the hole sits {HOLE_CAM_ELEV + h_vtilt:.2f}° below the look; it reaches the star "
+          f"the disk plane; the hole sits {HOLE_CAM_ELEV:.2f}° below the look (DG2); it reaches the star "
           f"{HOLE_CAM_M * M_HOLE / norm(P.vel('bh', star - 5)):.3f} s after the hole")
     wf = [abs(F[2]) for F, _ in wide[1]]; sf = [abs(F[2]) for F, _ in swarm[1]]
     print(f"[wide] {WIDE_DIST:.0f} units out, fov {WIDE_FOV:.0f}°; the swing over pass + {WIDE_TURN[0]:.0f}…{WIDE_TURN[1]:.0f} s; "

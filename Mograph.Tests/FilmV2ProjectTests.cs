@@ -606,14 +606,15 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
             var f = Body("bh", t); var c = Cam("hole", t);
             var rest = Uncontract(P(c.Position) - f.X, f.V);
             var d = rest.Length / M;
-            var el = Math.Asin(Math.Clamp(D3.Dot(rest.Normalized, f.Ez.Normalized), -1, 1)) * 180 / Math.PI;
+            // Ruling DG2: the 5° is measured from −v̂, about the axis ⟂ to v and the spin axis, towards +Ez
+            var el = Deg(rest, f.V * -1) * Math.Sign(D3.Dot(rest, f.Ez - f.V.Normalized * D3.Dot(f.Ez, f.V.Normalized)));
             var fw = Deg(P(KerrMath.Basis(c).F), f.V);
             (dlo, dhi, elo, ehi, fmax) = (Math.Min(dlo, d), Math.Max(dhi, d), Math.Min(elo, el), Math.Max(ehi, el), Math.Max(fmax, fw));
             Assert.InRange(d, 9, 11);
             Assert.InRange(el, 2, 8);
             Assert.True(fw < 15, $"the hole camera looks {fw:0.0}° off the hole's velocity at {t} s");
         }
-        log.WriteLine($"before the crossing: {dlo:0.000}–{dhi:0.000} M behind, {elo:0.00}–{ehi:0.00}° above the disk, forward within {fmax:0.00}° of v");
+        log.WriteLine($"before the crossing: {dlo:0.000}–{dhi:0.000} M behind, {elo:0.00}–{ehi:0.00}° up from −v̂, forward within {fmax:0.00}° of v");
 
         // Ruling CK, the landing jump: where the camera's own path meets mouth A's mid-throat sphere (xc), the throat's
         // identification would take it to Own(xc); riding the hole it is carried by the hole's map instead, Body(xc)
@@ -641,6 +642,32 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
             Assert.True(a < 15, $"the carried hole camera looks {a:0.0}° off the hole's velocity at {t:0.000} s");
             return 0;
         }, 0);
+    }
+
+    [Fact]
+    public async Task HoleCamera_ThroughTheExit_JumpsLessThanAUnitAndFiveDegrees()
+    {
+        // Ruling DG2. The 30 fps frames either side of the camera's own crossing of mouth A's mid-throat: the frame
+        // before, on A's side, is taken through the throat by its own identification at the camera's crossing point;
+        // the frame after is where it is drawn, carried by the hole's map. The two agree in position (the frame's own
+        // motion included) within 1 unit and in forward within 5°.
+        Open();
+        var exit = Exit(); var bc = Body("bh", exit).Through!.Value; var am = Mouth('a');
+        double Gap(double t) => (CamAt("hole", t) - am).Length - Rho0(t);
+        var tc = bc.Time; while (Gap(tc) > 0) tc += 1 / 240.0;
+        var (lo, hi) = (tc - 1 / 240.0, tc);
+        for (var i = 0; i < 60; i++) { var mid = (lo + hi) / 2; if (Gap(mid) > 0) lo = mid; else hi = mid; }
+        var own = Rigid.Through(bc.Throat, bc.Side, CamAt("hole", hi));
+        var t1 = Math.Floor(hi * 30) / 30; var t2 = t1 + 1 / 30.0;
+        var poses = await AsCompiled("hole", [t1, t2], (t, acc) => [.. acc, (D3.From(FrameRenderer.Carried(F.Scene).X), D3.From(FrameRenderer.Carried(F.Scene).F))],
+            new List<(D3 X, D3 F)>());
+        var ((x1, f1), (x2, f2)) = (poses[0], poses[1]);
+        Assert.True((x1 - am).Length < 2 * Rho00, "the frame before is not on A's side");
+        var expect = own.Point(CamAt("hole", t2));                 // the camera's own path, gone on through the throat
+        var (jump, turn) = ((x2 - expect).Length, Deg(own.Vector(f1), f2));
+        log.WriteLine($"the camera crosses at {hi:0.0000} s; frames {t1:0.0000} → {t2:0.0000} s: jump {jump:0.000} units, forward turned {turn:0.000}°");
+        Assert.True(jump < 1, $"the hole camera jumps {jump:0.000} units through the exit");
+        Assert.True(turn < 5, $"the hole camera's forward turns {turn:0.000}° through the exit");
     }
 
     [Fact]
