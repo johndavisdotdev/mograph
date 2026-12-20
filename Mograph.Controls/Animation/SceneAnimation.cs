@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,34 +28,44 @@ public sealed class AnimatedProperty
 /// <summary>Every animatable property of the Kerr scene as one curve each: the camera's seven components and five scene settings.</summary>
 public sealed class SceneAnimation
 {
-    public List<AnimatedProperty> Properties { get; }
-    public IReadOnlyList<AnimationCurve> Curves => _curves ??= Properties.Select(p => p.Curve).ToList();
-    List<AnimationCurve>? _curves;
-    // the properties by curve id (the first of a duplicated id, as a search from the start finds): a frame's camera path
-    // looks up a dozen curves at each of its thousands of steps. Remade after every change to Properties made here, and
-    // whenever the list's length shows a change made elsewhere.
-    Dictionary<string, AnimatedProperty>? _byId;
-    int _byIdCount = -1;
-    // and the same lookups by what asks for them, so that no id string is made per call: a layer's parameter, and a
-    // camera's seven components in order
-    readonly Dictionary<(Layer Layer, string Param), AnimatedProperty?> _byParam = [];
-    readonly Dictionary<string, AnimationCurve[]> _byCamera = [];
+    /// <summary>The curves, read-only: they change only through this class, which keeps its index in step.</summary>
+    public IReadOnlyList<AnimatedProperty> Properties => _props;
+    readonly List<AnimatedProperty> _props;
+    public IReadOnlyList<AnimationCurve> Curves => Current().Curves;
 
-    /// <summary>Properties changed: the curve list and the indexes are made again when next asked for.</summary>
-    void Changed() { _curves = null; _byId = null; }
+    // The lookups by curve id (the first of a duplicated id, as a search from the start finds): a frame's camera path
+    // looks up a dozen curves at each of its thousands of steps. They may run on a worker thread (a numerical compile)
+    // while the UI thread changes the curves, so: every change to _props is made under _gate and throws the index away;
+    // an index is built under _gate from the list as it stands, never changed after, and published by a volatile write;
+    // a lookup reads the published index without a lock. Its caches by what asks (a layer's parameter, a camera's seven
+    // components in order, so that no id string is made per call) are concurrent maps that die with it.
+    readonly object _gate = new();
+    volatile Index? _index;
 
-    /// <summary>The index by id, remade when Properties has changed.</summary>
-    Dictionary<string, AnimatedProperty> ById()
+    sealed class Index(List<AnimatedProperty> props)
     {
-        if (_byId is null || _byIdCount != Properties.Count)
+        public readonly IReadOnlyList<AnimationCurve> Curves = props.Select(p => p.Curve).ToList();
+        public readonly Dictionary<string, AnimatedProperty> ById = ByIdOf(props);
+        public readonly ConcurrentDictionary<(Layer Layer, string Param), AnimatedProperty?> ByParam = new();
+        public readonly ConcurrentDictionary<string, AnimationCurve[]> ByCamera = new(StringComparer.Ordinal);
+
+        static Dictionary<string, AnimatedProperty> ByIdOf(List<AnimatedProperty> props)
         {
-            _byId = new Dictionary<string, AnimatedProperty>(Properties.Count, StringComparer.Ordinal);
-            foreach (var p in Properties) _byId.TryAdd(p.Id, p);
-            _byIdCount = Properties.Count;
-            _byParam.Clear(); _byCamera.Clear();
+            var d = new Dictionary<string, AnimatedProperty>(props.Count, StringComparer.Ordinal);
+            foreach (var p in props) d.TryAdd(p.Id, p);
+            return d;
         }
-        return _byId;
     }
+
+    /// <summary>The index of the curves as they stand, built when the last change threw the previous one away.</summary>
+    Index Current()
+    {
+        if (_index is { } i) return i;
+        lock (_gate) return _index ??= new Index(_props);
+    }
+
+    /// <summary>The curves changed (under <see cref="_gate"/>): the index is built again when next asked for.</summary>
+    void Changed() => _index = null;
 
     /// <summary>The camera every project has; its curves are <c>cam.*</c> and the global <c>exposure</c>.</summary>
     public const string MainCamera = "main";
@@ -82,7 +93,7 @@ public sealed class SceneAnimation
 
     public SceneAnimation()
     {
-        Properties =
+        _props =
         [
             .. Components.Select(c => P(CameraCurveId(MainCamera, c.Part), c.Name, c.Unit, c.Color, c.Get, angle: c.Angle, camera: MainCamera)),
             P("exposure", "Exposure", "EV", "#f2f2f4", p => p.Exposure, (p, v) => p.Exposure = v),
@@ -119,21 +130,27 @@ public sealed class SceneAnimation
     public void AddCamera(string id, KerrCamera rest, string? attach = null)
     {
         if (!IdPattern.IsMatch(id)) throw new ArgumentException($"“{id}” is not a camera id: lower-case letters, digits, - and _, starting with a letter", nameof(id));
-        if (id == MainCamera || _named.Contains(id)) throw new ArgumentException($"there is already a camera “{id}”", nameof(id));
-        foreach (var c in Components)
-            Properties.Add(P(CameraCurveId(id, c.Part), $"{id} · {c.Name}", c.Unit, c.Color, c.Get, angle: c.Angle, camera: id));
-        Properties.Add(P(CameraCurveId(id, "exposure"), $"{id} · Exposure", "EV", "#f2f2f4", p => p.Exposure, (p, v) => p.Exposure = v, camera: id));
-        Changed();
-        _named.Add(id);
-        _rest[id] = (rest, attach);
-        if (_named.Count == 1) _active = id;
+        lock (_gate)
+        {
+            if (id == MainCamera || _named.Contains(id)) throw new ArgumentException($"there is already a camera “{id}”", nameof(id));
+            foreach (var c in Components)
+                _props.Add(P(CameraCurveId(id, c.Part), $"{id} · {c.Name}", c.Unit, c.Color, c.Get, angle: c.Angle, camera: id));
+            _props.Add(P(CameraCurveId(id, "exposure"), $"{id} · Exposure", "EV", "#f2f2f4", p => p.Exposure, (p, v) => p.Exposure = v, camera: id));
+            Changed();
+            _named.Add(id);
+            _rest[id] = (rest, attach);
+            if (_named.Count == 1) _active = id;
+        }
     }
 
     /// <summary>Remove every named camera and their curves (a project being read over this one); the camera is <c>main</c> again.</summary>
     public void ClearCameras()
     {
-        Properties.RemoveAll(p => p.CameraId is { } c && c != MainCamera);
-        _named.Clear(); _rest.Clear(); _active = null; Changed();
+        lock (_gate)
+        {
+            _props.RemoveAll(p => p.CameraId is { } c && c != MainCamera);
+            _named.Clear(); _rest.Clear(); _active = null; Changed();
+        }
     }
 
     /// <summary>A named camera's pose as the file holds it: the fallback for its unkeyed components.</summary>
@@ -144,7 +161,7 @@ public sealed class SceneAnimation
     public string? AttachedTo(string id) => _rest.TryGetValue(id, out var r) ? r.Attach : null;
 
     public AnimatedProperty this[string id] => Find(id) ?? throw new InvalidOperationException($"no curve “{id}”");
-    public AnimatedProperty? Find(string id) => ById().GetValueOrDefault(id);
+    public AnimatedProperty? Find(string id) => Current().ById.GetValueOrDefault(id);
     public static string CurveId(Layer l, LayerParam p) => $"layer.{l.Id}.{p.Id}";
 
     static readonly string[] Palette = ["#ff6b5e", "#6fd36f", "#5ea8ff", "#ffb347", "#e58cff", "#9ad0d0", "#f2e36b", "#c3b0ff", "#86d9e8", "#ff9f0a", "#8fe3bd", "#ff8fb1"];
@@ -155,20 +172,23 @@ public sealed class SceneAnimation
     /// </summary>
     public void SyncLayer(Layer layer)
     {
-        var old = Properties.Where(p => p.LayerId == layer.Id).ToDictionary(p => p.Id);
-        Properties.RemoveAll(p => p.LayerId == layer.Id);
-        var i = 0;
-        foreach (var lp in layer.Params())
+        lock (_gate)
         {
-            var id = CurveId(layer, lp);
-            var label = lp.Group.StartsWith("Joint ", StringComparison.Ordinal) ? $"{lp.Group[6..]} {lp.Name.ToLowerInvariant()}" : lp.Name;
-            var curve = old.TryGetValue(id, out var prev) ? prev.Curve : new AnimationCurve { Id = id, Unit = lp.Unit, Color = Color.Parse(Palette[i % Palette.Length]) };
-            curve.Name = $"{layer.Name} · {label}";
-            var param = lp;
-            Properties.Add(new AnimatedProperty { Curve = curve, Get = _ => param.Get(), Set = (_, v) => param.Set(v), Angle = lp.Angle, LayerId = layer.Id });
-            i++;
+            var old = _props.Where(p => p.LayerId == layer.Id).ToDictionary(p => p.Id);
+            _props.RemoveAll(p => p.LayerId == layer.Id);
+            var i = 0;
+            foreach (var lp in layer.Params())
+            {
+                var id = CurveId(layer, lp);
+                var label = lp.Group.StartsWith("Joint ", StringComparison.Ordinal) ? $"{lp.Group[6..]} {lp.Name.ToLowerInvariant()}" : lp.Name;
+                var curve = old.TryGetValue(id, out var prev) ? prev.Curve : new AnimationCurve { Id = id, Unit = lp.Unit, Color = Color.Parse(Palette[i % Palette.Length]) };
+                curve.Name = $"{layer.Name} · {label}";
+                var param = lp;
+                _props.Add(new AnimatedProperty { Curve = curve, Get = _ => param.Get(), Set = (_, v) => param.Set(v), Angle = lp.Angle, LayerId = layer.Id });
+                i++;
+            }
+            Changed();
         }
-        Changed();
     }
 
     /// <summary>Key a mesh layer's joints from an imported clip, starting at <paramref name="start"/> seconds. Returns the curves keyed.</summary>
@@ -185,8 +205,8 @@ public sealed class SceneAnimation
         return n;
     }
 
-    public void RemoveLayer(Layer layer) { Properties.RemoveAll(p => p.LayerId == layer.Id); Changed(); }
-    public void ClearLayers() { Properties.RemoveAll(p => p.LayerId is not null); Changed(); }
+    public void RemoveLayer(Layer layer) { lock (_gate) { _props.RemoveAll(p => p.LayerId == layer.Id); Changed(); } }
+    public void ClearLayers() { lock (_gate) { _props.RemoveAll(p => p.LayerId is not null); Changed(); } }
 
     public bool IsKeyed(Layer layer, LayerParam p) => Find(CurveId(layer, p)) is { Curve.Keys.Count: > 0 };
     public bool HasKeys => Curves.Any(c => c.Keys.Count > 0);
@@ -220,9 +240,9 @@ public sealed class SceneAnimation
         if (camera != MainCamera && !_named.Contains(camera))
             throw new ArgumentException($"no camera “{camera}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(camera));
         var f = camera == MainCamera ? now : RestOf(camera);
-        var byId = ById();
-        if (!_byCamera.TryGetValue(camera, out var cs))
-            _byCamera[camera] = cs = [.. Components.Select(c => (byId.GetValueOrDefault(CameraCurveId(camera, c.Part)) ?? throw new InvalidOperationException($"no curve “{CameraCurveId(camera, c.Part)}”")).Curve)];
+        var index = Current();
+        if (!index.ByCamera.TryGetValue(camera, out var cs))
+            index.ByCamera[camera] = cs = [.. Components.Select(c => (index.ById.GetValueOrDefault(CameraCurveId(camera, c.Part)) ?? throw new InvalidOperationException($"no curve “{CameraCurveId(camera, c.Part)}”")).Curve)];
         // in Components' order: x, y, z, yaw, pitch, roll, fov
         static double V(AnimationCurve c, double time, double fallback) => c.Keys.Count > 0 ? c.Evaluate(time) : fallback;
         var keyed = new KerrCamera(new Vec3(V(cs[0], time, f.Position.X), V(cs[1], time, f.Position.Y), V(cs[2], time, f.Position.Z)),
@@ -240,8 +260,8 @@ public sealed class SceneAnimation
     /// <summary>A layer parameter's keyed value at a film time, or null when it has no keys.</summary>
     public double? LayerValue(Layer layer, string paramId, double time)
     {
-        var byId = ById();
-        if (!_byParam.TryGetValue((layer, paramId), out var p)) _byParam[(layer, paramId)] = p = byId.GetValueOrDefault($"layer.{layer.Id}.{paramId}");
+        var index = Current();
+        if (!index.ByParam.TryGetValue((layer, paramId), out var p)) index.ByParam[(layer, paramId)] = p = index.ById.GetValueOrDefault($"layer.{layer.Id}.{paramId}");
         return p is { Curve.Keys.Count: > 0 } ? p.Curve.Evaluate(time) : null;
     }
 

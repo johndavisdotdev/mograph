@@ -228,3 +228,124 @@ per 320x240 frame (Debug), 0.18 s (Release)`. Its files:
 - `Mograph.Controls/Preview/Gravity.cs` and `SceneCompiler.cs`: spans and counters only.
 - `Mograph.Cli/RenderCommands.Takes.cs` and `RenderCommands.cs`: per-frame spans, and the `[profile]` report.
 - `Mograph.Tests/FrameCostTests.cs` (new).
+
+## Fix round 1 (review: task-6b-review.md, I1 and I2)
+
+The machine was shared with the Halogen agent throughout, and its load was high. All runs used `caffeinate -i`.
+
+### I1: curve lookups from several threads
+
+**The fix** is in `Mograph.Controls/Animation/SceneAnimation.cs`.
+- **An immutable index.** `Index` holds the curve list, the by-id dictionary and two `ConcurrentDictionary` caches: by (layer, parameter), and by camera (seven curves).
+  - It is built under a private `_gate` from the list as it stands.
+  - It is never changed after it is built, and it is published through a `volatile` field.
+  - A lookup reads the published index without a lock; a read-only lookup costs one volatile read.
+- **Changes go through the lock.** Every change to the curves (`AddCamera`, `ClearCameras`, `SyncLayer`, `RemoveLayer`, `ClearLayers`) is made under `_gate` and throws the index away.
+  - Because of this, an index can never be built from a list that is half changed.
+  - An index built before a change can never be published after it.
+  - The caches go away with their index, so nothing has to be cleared under a reader.
+- **`Properties` is now `IReadOnlyList<AnimatedProperty>`** (review item 3). A change made outside the class can no longer leave the index stale, which also retires the rule that rebuilt the index when the list's length changed. The only callers outside the class (`MainWindow`, `FrameCostTests`) only read it, and `AppTests` are still pending because of the Metal Toolchain.
+- **Not covered:** code that enumerates `Properties` directly (`Apply`, `HasCameraKeys`, `KeyCamera`, `Read`) is still a plain read of the list. That is unchanged from before Task 6b, and it runs on the thread that makes the changes.
+
+**The test**, red first: `CurveIndexTests.Lookups_FromSeveralThreads_WhileTheCurvesChange_AreRightAndNeverThrow`.
+- **Readers.** Several dedicated threads (at least 4, or half the cores) call `LayerValue` for 8 keyed layers, `CameraAt("main")` and `Find`/`this[]`, and check every value.
+- **Writer.** One thread runs `SyncLayer`/`RemoveLayer` on a spare layer meanwhile, which throws the index away at every change.
+- **Length of the run.** It runs for at least 1.5 s and until 20,000 lookups and 200 changes have overlapped, with a 60 s cap.
+  - A first version ran for a fixed 1.5 s on the thread pool. In the loaded full suite, its sanity floor failed with "889 lookups and 40480 changes: too few to have raced". That was thread-pool starvation, not a wrong value.
+  - The test now uses `LongRunning` threads and stops on counts, not on time.
+
+```
+# red, against facf77e's SceneAnimation.cs (git show facf77e:… > SceneAnimation.cs; build; test)
+$ dotnet test Mograph.Tests --no-build --artifacts-path $ART --filter "FullyQualifiedName~CurveIndexTests"
+  Failed Mograph.Tests.CurveIndexTests.Lookups_FromSeveralThreads_WhileTheCurvesChange_AreRightAndNeverThrow
+   System.InvalidOperationException : Collection was modified; enumeration operation may not execute.
+   at Mograph.Controls.Animation.SceneAnimation.ById() in …/SceneAnimation.cs:line 52
+   at Mograph.Controls.Animation.SceneAnimation.LayerValue(…) in …/SceneAnimation.cs:line 243
+# green, with the fix (3 runs in a row)
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 s - Mograph.Tests.dll (net11.0)
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 s - Mograph.Tests.dll (net11.0)
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 s - Mograph.Tests.dll (net11.0)
+```
+
+### I2: the index follows curves that are added, removed and added again
+
+**The test:** `CurveIndexTests.Index_FollowsCurvesAdded_Removed_AndAddedAgain`. It checks these cases:
+1. A layer's parameter is asked for before the layer has curves. The cached "no curve" is not kept once `SyncLayer` adds them.
+2. After `RemoveLayer`, both `Find` and `LayerValue` miss.
+3. After `SyncLayer` again with other keys, the new curve's value is returned, not the old one.
+4. After `ClearLayers`, every lookup misses.
+5. After `ClearCameras`, then `AddCamera` with the same id and a new rest pose:
+   - `CameraAt` follows the new rest pose while the curves have no keys;
+   - after keying, it follows the new curves.
+
+**Red first.** The test passed against facf77e, because every path there already invalidated the index. To check that the test can fail, I broke the invalidation for one build: `Changed()` no longer dropped `_byId`, and the rebuild-on-length rule was removed. The file was restored afterwards, and `git diff` was empty.
+
+```
+  Failed Mograph.Tests.CurveIndexTests.Index_FollowsCurvesAdded_Removed_AndAddedAgain [69 ms]
+     at Mograph.Controls.Animation.SceneAnimation.get_Item(String id) in …/SceneAnimation.cs:line 146
+   at Mograph.Tests.CurveIndexTests.KeyFlat(…) in …/CurveIndexTests.cs:line 20
+   at Mograph.Tests.CurveIndexTests.Index_FollowsCurvesAdded_Removed_AndAddedAgain() in …/CurveIndexTests.cs:line 34
+```
+
+The index went stale: the layer's curves, added after the first lookup, were not found.
+
+### Byte-identity and speed
+
+**Commands**, with 30 frames per camera, 90–93 s, at 320×240 and 10 fps:
+
+```
+for conf in debug release; do for cam in hole surface wide; do
+  MOGRAPH_PROFILE=1 caffeinate -i dotnet $ART/bin/Mograph.Cli/$conf/mograph.dll takes films/gargantua/gargantua-v2.json \
+    --out $M/fix1-$conf/out-$cam --fps 10 --size 320x240 --no-encode --cameras $cam --from 90 --to 93; done; done
+for each frame: cmp -s $M/before-debug/out-$cam-1/$cam/frames/$f $M/fix1-$conf/out-$cam/$cam/frames/$f
+```
+
+**Result:** 180 comparisons, 0 differ. That is 2 configurations × 3 cameras × 30 frames, against the frames from the Debug build before Task 6b.
+
+**Speed.** The table gives the median frame time, leaving out the first frame. Each figure is from a single run on the shared machine.
+
+| Camera | Debug (ms) | Release (ms) | §6 Debug (ms) | §6 Release (ms) |
+|---|---:|---:|---:|---:|
+| hole | 305 | 183 | 311 | 206 |
+| surface | 270 | 146 | 268 | 171 |
+| wide | 233 | 153 | 284 | 149 |
+
+The speed-up is kept. `FrameCostTests` gives the same results as before:
+- 6 input checks in a frame;
+- 37 curves: 0.7 ms, against 1,168 curves: 0.6 ms, for 20,000 lookups each;
+- 119.6 ms of CPU a frame besides the GPU, against a 200 ms budget.
+
+### Suite
+
+**Command:**
+
+```
+$ caffeinate -i dotnet test Mograph.Tests --no-build --artifacts-path $ART --filter "$F" --logger "console;verbosity=detailed"
+```
+
+`$F` is the contract's filter.
+
+**Output:**
+
+```
+  Failed Mograph.Tests.HalogenTerrainTests.SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits [51 s]
+  Failed Mograph.Tests.HalogenErosionTests.DrainageDensity_IsMartian_AndTheFilterMovesItThere [188 ms]
+ 6 input checks in one frame at 20.1 s
+ 37 curves: 0.7 ms; 1168 curves: 0.7 ms (20,000 lookups each)
+ 29 frames: 3604 ms wall, 235 ms GPU, 3376 ms CPU: 116.4 ms a frame besides the GPU
+Total tests: 288
+     Passed: 286
+CliTests passed: 34, failed: 0
+CurveIndexTests + FrameCostTests: 5 passed
+```
+
+**Result:** 288 tests, 286 passed. The 2 failures are the baseline reds, and there are no new reds.
+
+The run before this one failed a third test: the race test's floor check, under load, as described under I1. That run's result was otherwise the same.
+
+`AppTests` are still pending, because the Metal Toolchain is not installed.
+
+**Files in this round:**
+- `Mograph.Controls/Animation/SceneAnimation.cs`;
+- `Mograph.Tests/CurveIndexTests.cs` (new);
+- this report.
