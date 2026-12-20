@@ -70,7 +70,9 @@ PART 2: THE HOLE, WIDE AND SWARM CAMERAS.
   tilted HOLE_CAM_ELEV = 2° towards +Ez about the axis ⟂ v̂ and Ez (Rulings DG2, DN; the brief's disk-plane offset put the
   camera 12.7 units off the line of flight, and its landing through the throat jumped 5.8 units and 51°); the look along
   v̂; fov 60°. Offset and look are written in bh's axes, R = Rz·Ry·Rx from its rx, ry, rz (the axes BodyAt reports); the
-  offset is a rest-frame one, which CameraOn contracts. The hole sits 2° below the frame's centre. The camera crosses
+  offset is a rest-frame one, which CameraOn contracts. The hole sits 2° below the frame's centre. Ruling DO: the
+  hole's rotate is Q·Rx(72°)·Rz(18°) (it was Q·Rz(18°)·Rx(72°)), so its Ez is ⟂ x̂_f and its disk plane holds v̂: the
+  camera rides 2° above the disk, not 15° below it. The camera crosses
   the throat just after the hole, carried by the hole's own map (Ruling CK), and flies into the star 0.28 s after it:
   through the placeholder's fade the renderer draws its view from inside the star's sphere.
 - wide (attached to planetbody, WIDE_DIST = 40 units out, fov 65°): to pass + 5 s on the star's side, the offset
@@ -199,7 +201,7 @@ DISK_RATE = C / M_HOLE
 EXPOSURE_LOW_PASS = 6.5
 EXPOSURE_FINALE = -12.5
 EXPOSURE = {"orbit": 6.5, "surface": 6.5, "hole": -12.5, "swarm": -12.5, "wide": -6.0}   # trip: the ramp
-HOLE_CAM_M = 10.0                        # the hole camera: 10 M behind the hole, along −v̂ in its disk plane,
+HOLE_CAM_M = 10.0                        # the hole camera: 10 M behind the hole along −v̂ (DG2), which lies in its disk (DO),
 HOLE_CAM_ELEV = 2.0                      # tilted 2° towards the hole's +Ez, off −v̂ (Ruling DN; DG2 had 5°)
 HOLE_FOV = 60.0
 WIDE_DIST = 40.0                         # the wide camera: 40 units from the planet's centre
@@ -514,7 +516,7 @@ def build_world(star_offset=(0.0, 0.0, 0.0), planet_at_split=None):
     Q = g["Q"]
     return dict(delay=delay, lp=lp, g=g, s_hat=s_hat, v_hat=v_hat, star_v=star_v, star0=add(star0_nominal, star_offset),
                 star_offset=star_offset, trip=trip, X_rest=X_rest, T_arr=T_arr, T_enter=T_enter, t_star_pred=t_star,
-                hole0=hole0, hole_v=hole_v, hole_rot=euler_xyz(matmul(matmul(Q, rot("z", 18.0)), rot("x", 72.0))),
+                hole0=hole0, hole_v=hole_v, hole_rot=euler_xyz(matmul(matmul(Q, rot("x", 72.0)), rot("z", 18.0))),   # Ruling DO: Ez ⟂ x̂_f, the disk holds v̂
                 mouth_rot=euler_xyz(matmul(Q, rot("y", 90.0))))
 
 def R6(v, k=6): return round(float(v), k)

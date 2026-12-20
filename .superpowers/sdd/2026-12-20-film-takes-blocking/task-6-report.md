@@ -219,3 +219,119 @@ these hole tests ran as above.
 2 failed**. The 2 failures are the baseline reds, SteepestPlaces and DrainageDensity; there are no new reds.
 FilmV2ProjectTests is 20/20 and CliTests 34/34. **The AppTests are still pending** until the Metal Toolchain is
 installed.
+
+## Fix round 1: DO
+
+**Finding I-1:** since DG2/DN the hole camera sat 15.09° *below* the hole's disk. The disk's normal Ez was 17.09° from
+⟂ v̂, because of the hole's rotate.
+
+**Ruling DO:** rotate the hole so that its disk plane contains its direction of travel. The 2° camera rig is unchanged.
+
+### The test, written first
+`FilmV2ProjectTests.HoleCamera_RidesJustAboveTheDisk_ThroughThePostExitFlight`:
+- It samples at 1 s from exit + 1 to `star`.
+- At each sample, the camera's rest-frame offset from the hole must be 0.5°–5° above the plane ⟂ the hole's Ez.
+- It also logs how the hole's map turns Ex, Ez and v.
+
+```
+$ dotnet test Mograph.Tests --no-build --artifacts-path $ART --filter "FullyQualifiedName~FilmV2ProjectTests.HoleCamera_RidesJustAbove" --logger "console;verbosity=detailed"
+  Failed Mograph.Tests.FilmV2ProjectTests.HoleCamera_RidesJustAboveTheDisk_ThroughThePostExitFlight [1 m 38 s]
+   Assert.InRange() Failure: Value not in range
+Actual: -15.090866408274801
+```
+
+### The change
+In `make_v2.py`, `build_world`, the hole's rotate is now Q·Rx(72°)·Rz(18°); it was Q·Rz(18°)·Rx(72°).
+- Ez = Q(0, −sin 72°, cos 72°), which is ⟂ x̂_f, the axis and the hole's direction of travel. The disk keeps its 72°
+  tilt from the finale frame's ẑ.
+- The hole has spin 0 and its disk is symmetric about Ez, so the Rz(18°) now only turns the disk about its own normal.
+
+The generator now prints:
+```
+[hole] offset 10.00 M in bh's axes (-32.2210, 10.4692, 1.1831); v̂ is -0.00° out of the disk plane; the hole sits 2.00° below the look (DG2, DN); it reaches the star 0.281 s after the hole
+```
+
+### Regenerated with fresh paths
+```
+$ caffeinate -i python3 -I films/gargantua/make_v2.py --mograph $ART/bin/Mograph.Cli/debug/mograph.dll
+  [motion] Black hole went through Wormhole at film time 94.958 s, in at Wormhole mouth A and out at Wormhole mouth B, ...
+[aim] run 1: star miss 0.356 units (0.0020 star radii) at 273.991 s, vector (0.319, -0.156, 0.032)
+[aim] exit 94.9667 s (crossed 94.9578 s, predicted enterA 94.9669 s); pass 121.667 s at 564.4 units = 0.4783 Mkm; star 273.991 s
+[timeline] reveal 24.400, split 45.574, arrive 62.961, enterA 94.958, exit 94.967, collapse 95.727, pinch 97.327, flat 98.327, pass 121.667, star 273.991, end 333.991
+```
+- **The beats are unchanged.**
+- **`paths.json` is not byte-identical.** I compared every sample against the previous file:
+  ```
+  planetbody: largest position change 2.484e-05 units at sample 11400 (t = 380.000 s); samples 11401 vs 11401
+  starbody: largest position change 0.000e+00 units
+  bh: largest position change 0.000e+00 units
+  ```
+- **The largest change is 2.5e-5 units (21 m), on the planet at the end of the run.** A spin-0 Kerr–Schild field is
+  rotation-invariant, so this is float rounding in the rotated local frame.
+
+### The spin axis through the crossing (review ⚠️)
+**The hole's map does turn bh's axes.** The test logs:
+
+```
+ post-exit: the hole camera 2.000–2.000° above the disk; v̂ 0.001° out of it; the hole's map turns Ex 36.0002°, Ez 179.9998°, v 0.0008°
+```
+
+**The map is a 180° rotation about v̂,** the throat's identification for an on-axis crossing:
+- v̂ is kept;
+- Ez is reversed;
+- Ex turns 36°, twice its 18° from the plane ⟂ v̂.
+
+**This is as intended:**
+- **The rig stays rigid.** The camera's pose is carried by the same map (Ruling CF). Its offset, written in the hole's
+  start-chart axes with a fixed Rᵀ, stays rigid in the hole's frame on B's side. The frame shows the same picture, with
+  up = the carried Ez.
+- **The disk still contains v̂.** The map keeps v̂, so the disk plane (v̂ and w) goes to itself (v̂, −w).
+- **The camera stays 2° above it,** in the carried axes. In world terms it is now on the face that was below before the
+  crossing, as the whole rig turned 180° about the line of flight.
+- **The earlier "translation" reading was wrong.** The review read the green carried checks as showing a translation.
+  They hold because the checks compare against the carried frame.
+
+### The exit jump, re-measured
+The jump is still under 5°:
+
+```
+ Ruling CK: the camera reaches mid-throat at 95.3386 s (0.3808 s after the hole), 1.18 units from the hole's crossing point; landing jump 0.048 units, its forward turned 4.602°
+ the camera crosses at 95.3386 s; frames 95.3333 → 95.3667 s: jump 0.241 units, forward turned 4.602°
+```
+
+The figures are unchanged from DN, because the rig is unchanged.
+
+### The swarm between keys (review ⚠️)
+- **Method:** `swarm_between.py`, a scratch tool kept outside the repo, evaluates the committed `cam.swarm.yaw`,
+  `pitch` and `roll` keys as the renderer does (linear). It runs 100 samples per 30 Hz key over enterA − 1.5 s to
+  pinch + 5 s, the whole pan.
+- **Result:** the largest |F·ẑ| is 0.7665, at the keys and between them. **This is under 0.98, so no flag.**
+- Linear pitch keys cannot exceed the keys in |F·ẑ| = |sin pitch|.
+- The interpolated look strays at most 0.057° from the intended one, at 96.72 s.
+
+```
+$ python3 -I swarm_between.py
+swarm |F·ẑ|: at keys 0.7665, between keys (100 per 30 Hz key) 0.7665; largest stray of the interpolated look from the intended one 0.0574° at 96.7168 s
+```
+
+### Tests
+I ran FilmV2ProjectTests, and Mograph.Tests with the contract's filter, CliTests included, under `caffeinate -i`, writing
+to a private folder.
+
+```
+$ caffeinate -i dotnet test Mograph.Tests --no-build --artifacts-path $ART --filter "$F" --logger "console;verbosity=detailed"
+  Failed Mograph.Tests.HalogenTerrainTests.SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits [54 s]
+  Failed Mograph.Tests.HalogenErosionTests.DrainageDensity_IsMartian_AndTheFilterMovesItThere [121 ms]
+ before the crossing: 10.000–10.000 M behind, 2.00–2.00° up from −v̂, forward within 0.00° of v
+Total tests: 283
+     Passed: 281
+     Failed: 2
+FilmV2ProjectTests 21 passed, 0 failed
+CliTests 34 passed, 0 failed
+```
+
+- The 2 failures are the baseline reds; there are no new reds.
+- The new disk test is green: 2.000° above the disk, with v̂ 0.001° out of it.
+- **The AppTests are still pending** until the Metal Toolchain is installed.
+- **Note:** another agent's runs share this scratchpad and its `tests.txt`, and a Task7Stills GPU test was running
+  alongside mine. My first attempt at this run was stopped and rerun into its own folder.

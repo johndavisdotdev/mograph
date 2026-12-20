@@ -645,6 +645,28 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public void HoleCamera_RidesJustAboveTheDisk_ThroughThePostExitFlight()
+    {
+        // Ruling DO: the hole's disk plane contains its direction of travel, so the rig's 2° tilt off −v̂ puts the camera
+        // a few degrees above the disk (G9). Measured in the chart the hole started in (the camera's keyed pose and the
+        // body's own axes); the hole's map carries both rigidly, and how it turns them is logged.
+        Open();
+        var (exit, star) = (Exit(), Timeline("star"));
+        var (lo, hi) = (double.MaxValue, double.MinValue);
+        for (var t = exit + 1; t <= star; t += 1)
+        {
+            var f = Body("bh", t);
+            var rest = Uncontract(CamAt("hole", t) - f.X, f.V);
+            var el = Math.Asin(Math.Clamp(D3.Dot(rest.Normalized, f.Ez.Normalized), -1, 1)) * 180 / Math.PI;
+            (lo, hi) = (Math.Min(lo, el), Math.Max(hi, el));
+            Assert.InRange(el, 0.5, 5);
+        }
+        var g = Body("bh", exit + 1); var cy = g.Carry!.Value;
+        log.WriteLine($"post-exit: the hole camera {lo:0.000}–{hi:0.000}° above the disk; v̂ {Math.Asin(Math.Clamp(D3.Dot(g.V.Normalized, g.Ez.Normalized), -1, 1)) * 180 / Math.PI:0.000}° out of it; " +
+            $"the hole's map turns Ex {Deg(cy.Vector(g.Ex), g.Ex):0.0000}°, Ez {Deg(cy.Vector(g.Ez), g.Ez):0.0000}°, v {Deg(cy.Vector(g.V), g.V):0.0000}°");
+    }
+
+    [Fact]
     public async Task HoleCamera_ThroughTheExit_JumpsLessThanAUnitAndFiveDegrees()
     {
         // Ruling DG2. The 30 fps frames either side of the camera's own crossing of mouth A's mid-throat: the frame
