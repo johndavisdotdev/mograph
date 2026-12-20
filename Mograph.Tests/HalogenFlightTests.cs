@@ -157,6 +157,39 @@ public class HalogenFlightTests(ITestOutputHelper log)
         Assert.True(away > .5, $"the path stays within {away:0.00} km of the straight line: it did not weave");
     }
 
+    /// <summary>Fix round 1, I1: two shots keyed back to back (the massif's 60 s, then the pass's from 60 s on) cut at
+    /// 60 s and do not blend. Between the keys either side of the cut — where a 10 fps film's frames never land but a
+    /// 24 or 30 fps film's do — the camera stays within 1 m of its own shot's curves, read in memory and after a round
+    /// trip through the <c>kerr-camera/2</c> file; at the cut itself it is the new shot's first sample. The two shots are
+    /// 120 km apart, so a blend across the cut shows as kilometres.</summary>
+    [Fact]
+    public void KeyCamera_AbuttingShotsCut()
+    {
+        var (a, b) = (MassifPath(), PassPath());
+        var planet = new MeshLayer(MeshImporter.Primitive("primitive:sphere")) { Name = "Planet" };
+        planet.Params().First(p => p.Id == "scale").Set(4.0);
+        var anim = new SceneAnimation();
+        a.KeyCamera(anim, planet, 50, 0);
+        b.KeyCamera(anim, planet, 50, a.Seconds);
+        var scene = new HeadlessScene { Camera = KerrCamera.Default };
+        var back = new SceneAnimation();
+        Assert.True(back.Read(JsonNode.Parse(anim.Write(scene, 20, 140))!, scene, out _));
+        double objR = MeshImporter.Primitive("primitive:sphere").Positions.Max(p => p.Length());
+        var metres = R * 1000 / (objR * 4);                                   // one world unit, at planet scale 4
+        static Vec3 Solo(IReadOnlyList<AnimationCurve> c, double t) => new(c[0].Evaluate(t), c[1].Evaluate(t), c[2].Evaluate(t));
+        var (ca, cb) = (a.ToCameraCurves(planet, 50), b.ToCameraCurves(planet, 50));
+        var cut = a.Seconds;
+        foreach (var (name, an) in new[] { ("in memory", anim), ("kerr-camera/2", back) })
+            foreach (var t in new[] { cut - .2, cut - .07, cut - .04, cut - .01, cut - .001, cut, cut + .001, cut + .01, cut + .04, cut + .07, cut + .2 })
+            {
+                var want = t < cut ? Solo(ca, t) : Solo(cb, t - cut);
+                var got = an.CameraAt(t, scene.Camera).Position;
+                var off = Math.Sqrt(Math.Pow(got.X - want.X, 2) + Math.Pow(got.Y - want.Y, 2) + Math.Pow(got.Z - want.Z, 2)) * metres;
+                log.WriteLine($"{name}, t {t:0.000}: {off:0.000} m from its own shot");
+                Assert.True(off < 1, $"{name}: at {t:0.000} s the camera is {off:0.0} m from its own shot's ({(t < cut ? "outgoing" : "incoming")}) path");
+            }
+    }
+
     /// <summary>The brief: the camera curves, fed to <see cref="SceneAnimation"/>, give back the sampled positions to
     /// 1 m — read in memory, and after a round trip through the <c>kerr-camera/2</c> file (which rounds to 6 decimals).
     /// The planet is moved, turned and scaled 4, so the object-to-world map is exercised; the camera's forward and up

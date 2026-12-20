@@ -61,17 +61,41 @@ public sealed class FlightPath
         return curves;
     }
 
-    /// <summary>Key the camera curves into an animation from film time <paramref name="start"/> on (a shot of a film).
-    /// The shot's last key holds, so the next shot's first key is a cut and not a blend.</summary>
+    /// <summary>How far before its end time a shot's last key sits (s): the next shot's first key, at that end time,
+    /// then follows it without sharing a time with it (the <c>kerr-camera/2</c> file keeps 6 decimals).</summary>
+    public const double CutGap = 1e-4;
+
+    /// <summary>
+    /// Key the camera curves into an animation from film time <paramref name="start"/> on, as one shot of a film:
+    /// keys in [start, start + Seconds] are replaced, those before and after kept. The shot ends in a cut, not a blend:
+    /// <list type="bullet">
+    /// <item>its last key sits <see cref="CutGap"/> before its end and holds, so whatever follows is a step (the cut
+    /// <see cref="SceneAnimation.CameraCut"/> reads, and a shot keyed to start at that end time is not touched);</item>
+    /// <item>its first and last segments are linear: a smooth segment's slope reads the key either side, and at a cut
+    /// that is the other shot's, half a planet away. Over one sample interval the line is the smooth curve to well
+    /// under a metre.</item>
+    /// </list>
+    /// </summary>
     public void KeyCamera(SceneAnimation anim, MeshLayer planet, double fovDeg, double start = 0)
     {
+        var end = start + Seconds;
         foreach (var c in ToCameraCurves(planet, fovDeg))
         {
             var target = anim[c.Id].Curve;
-            target.Keys.RemoveAll(k => k.Time >= start - 1e-9 && k.Time <= start + Seconds + 1e-9);
-            foreach (var k in c.Keys) target.Keys.Add(new CurveKey { Time = start + k.Time, Value = k.Value, Interpolation = k.Interpolation });
+            target.Keys.RemoveAll(k => k.Time >= start - 1e-9 && k.Time <= end + 1e-9);
+            var n = c.Keys.Count;
+            for (var i = 0; i < n; i++)
+            {
+                var k = c.Keys[i];
+                var last = i == n - 1;
+                target.Keys.Add(new CurveKey
+                {
+                    Time = last && n > 1 ? end - CutGap : start + k.Time,
+                    Value = k.Value,
+                    Interpolation = last ? CurveInterpolation.Hold : i == 0 || i == n - 2 ? CurveInterpolation.Linear : k.Interpolation,
+                });
+            }
             target.Sort();
-            target.Keys.Last(k => k.Time <= start + Seconds + 1e-9).Interpolation = CurveInterpolation.Hold;
         }
     }
 

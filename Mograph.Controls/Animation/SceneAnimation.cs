@@ -121,6 +121,21 @@ public sealed class SceneAnimation
             V("cam.yaw", now.Yaw), Math.Clamp(V("cam.pitch", now.Pitch), -89.5, 89.5), V("cam.roll", now.Roll), Math.Clamp(V("cam.fov", now.Fov), 10, 110));
     }
 
+    /// <summary>Whether the camera cuts in (t0, t1]: one of the camera's curves holds a key (<see cref="CurveInterpolation.Hold"/>)
+    /// and jumps to the next key at a time in that span — a step, the timeline's record of a cut. A Hold whose next key
+    /// has the same value is no jump and no cut.</summary>
+    public bool CameraCut(double t0, double t1)
+    {
+        foreach (var id in (string[])["cam.x", "cam.y", "cam.z", "cam.yaw", "cam.pitch", "cam.roll", "cam.fov"])
+        {
+            var k = this[id].Curve.Keys;
+            for (var i = 0; i + 1 < k.Count; i++)
+                if (k[i].Interpolation == CurveInterpolation.Hold && k[i + 1].Time > t0 && k[i + 1].Time <= t1 && k[i + 1].Value != k[i].Value)
+                    return true;
+        }
+        return false;
+    }
+
     /// <summary>A layer parameter's keyed value at a film time, or null when it has no keys.</summary>
     public double? LayerValue(Layer layer, string paramId, double time) =>
         Find($"layer.{layer.Id}.{paramId}") is { Curve.Keys.Count: > 0 } p ? p.Curve.Evaluate(time) : null;

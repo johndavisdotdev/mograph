@@ -1,6 +1,10 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Mograph.Controls.Animation;
 using Mograph.Controls.Layers;
+using Mograph.Controls.Preview;
+using Mograph.Controls.Preview.Bodies;
+using Mograph.Controls.Project;
 using Xunit;
 
 namespace Mograph.Tests;
@@ -333,5 +337,82 @@ public class CliTests : IDisposable
 
         Assert.Equal(2, verb.Code); Assert.Contains("paint", verb.Err);
         Assert.Equal(2, option.Code); Assert.Contains("--sharpness", option.Err);
+    }
+    // ── project fly (Task 9): a HalogenFlight planned over a project's halogen planet, keyed into its camera ──────────
+
+    /// <summary>A project holding the halogen test planet (scale 4 at the origin, at rest) and its star, written as the
+    /// app writes it.</summary>
+    string HalogenProject(string name, double world = 1)
+    {
+        var (scene, look) = HalogenDeterminismTests.Scene(0, 1.5);
+        look.Params().First(q => q.Id == "world").Set(world);
+        var path = Path.Combine(_dir, name + ".json");
+        File.WriteAllText(path, ProjectFile.Write(scene, new SceneAnimation(), null, FilmClock.Fps, FilmClock.Duration).ToJsonString());
+        return path;
+    }
+
+    /// <summary>Task 8's massif route (13.3° S, 8.8° E), three waypoints.</summary>
+    static readonly (double Lat, double Lon)[] FlyRoute = [(-13.33048, 8.80182), (-13.26266, 8.86233), (-13.28770, 8.94055)];
+
+    [Fact]
+    public void ProjectFly_KeysThePlannedFlightIntoTheCamera()
+    {
+        var p = HalogenProject("fly");
+        string[] via = [.. FlyRoute.SelectMany(w => new[] { "--via", FormattableString.Invariant($"{w.Lat},{w.Lon}") })];
+
+        var (code, stdout, stderr) = Run(["project", "fly", p, "Planet look", .. via, "--cruise", "17", "--clearance", "0.3",
+            "--seconds", "20", "--start", "5", "--fov", "50", "--hz", "10"]);
+
+        Assert.True(code == 0, stderr);
+        Assert.Contains("m/s", stdout);
+        // what the file holds, read back as the app reads it, against the same plan keyed in memory
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        var load = ProjectFile.Read(JsonNode.Parse(File.ReadAllText(p))!, scene, anim);
+        Assert.Empty(load.Problems);
+        var look = scene.Layers.Items.OfType<PlanetLayer>().Single();
+        var planet = scene.Layers.Items.OfType<MeshLayer>().First(m => m.Id == look.TargetLayerId);
+        var plan = HalogenFlight.Plan(HalogenPack.WorldOf(look), FlyRoute, 17, .3, 20, 10);
+        var want = new SceneAnimation();
+        plan.KeyCamera(want, planet, 50, 5);
+        var kmPerUnit = look.RadiusKm / (planet.Params().First(q => q.Id == "scale").Get()
+            * planet.Asset.Positions.Max(v => v.Length()));
+        double worstM = 0, worstDeg = 0;
+        for (var t = 5.0; t < 25 - FlightPath.CutGap; t += .037)
+        {
+            var (a, b) = (anim.CameraAt(t, scene.Camera), want.CameraAt(t, scene.Camera));
+            var d = new D3(a.Position.X - b.Position.X, a.Position.Y - b.Position.Y, a.Position.Z - b.Position.Z).Length * kmPerUnit * 1000;
+            worstM = Math.Max(worstM, d);
+            worstDeg = Math.Max(worstDeg, Math.Max(Math.Abs(a.Yaw - b.Yaw), Math.Max(Math.Abs(a.Pitch - b.Pitch), Math.Abs(a.Roll - b.Roll))));
+            Assert.Equal(50, a.Fov, 1e-6);
+        }
+        Assert.True(worstM < 1, $"the keyed camera strays {worstM:0.000} m from the plan");
+        Assert.True(worstDeg < 1e-3, $"the keyed camera turns {worstDeg:0.00000}° from the plan");
+        // nothing keyed before the start; the flight ends in a held key (a cut, if anything follows)
+        var x = anim["cam.x"].Curve.Keys;
+        Assert.Equal(5, x[0].Time, 1e-6);
+        Assert.Equal(CurveInterpolation.Hold, x[^1].Interpolation);
+        Assert.Equal(plan.Samples.Count, x.Count);
+        // the still camera is the flight's first pose
+        var first = want.CameraAt(5, scene.Camera);
+        Assert.True(new D3(scene.Camera.Position.X - first.Position.X, scene.Camera.Position.Y - first.Position.Y,
+            scene.Camera.Position.Z - first.Position.Z).Length * kmPerUnit * 1000 < 1);
+    }
+
+    [Fact]
+    public void ProjectFly_RefusesAnEarthLikePlanetAndAFlightPastTheFilm()
+    {
+        var earth = HalogenProject("earth", world: 0);
+        var halogen = HalogenProject("long");
+        var before = File.ReadAllText(earth);
+        string[] route = ["--via", "-13.33,8.80", "--via", "-13.26,8.86", "--cruise", "17", "--clearance", "0.3"];
+
+        var notHalogen = Run(["project", "fly", earth, "Planet look", .. route, "--seconds", "10"]);
+        var tooLong = Run(["project", "fly", halogen, "Planet look", .. route, "--seconds", "100", "--start", "100"]);
+        var oneWaypoint = Run(["project", "fly", halogen, "Planet look", "--via", "-13.33,8.80", "--cruise", "17", "--clearance", "0.3", "--seconds", "10"]);
+
+        Assert.Equal(1, notHalogen.Code); Assert.Contains("halogen", notHalogen.Err);
+        Assert.Equal(before, File.ReadAllText(earth));
+        Assert.Equal(2, tooLong.Code); Assert.Contains("182", tooLong.Err);
+        Assert.Equal(2, oneWaypoint.Code); Assert.Contains("--via", oneWaypoint.Err);
     }
 }

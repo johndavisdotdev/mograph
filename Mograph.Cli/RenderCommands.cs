@@ -68,6 +68,24 @@ static class RenderCommands
         return f;
     }
 
+    /// <summary>The renderer a single still is made with (<c>mograph render</c>): metered as it stands, never lagged —
+    /// Ruling DY's still end.</summary>
+    internal static FrameRenderer StillRenderer() => new();
+
+    /// <summary>The renderer a film is made with (<c>mograph film</c>). Ruling DY: a film's metered exposure lags the scene
+    /// by about a second, as an eye's or a camera's does (a project without auto-exposure never reads it).</summary>
+    internal static FrameRenderer FilmRenderer() => new() { Smoothing = new ExposureSmoother() };
+
+    /// <summary>Before a film frame at film time <paramref name="t"/>, the previous frame at <paramref name="prev"/> (null for
+    /// the take's first): at a cut the smoother starts over, so the new shot's first frame is metered as it stands and not
+    /// at the old shot's exposure (Ruling DY, fix round 1 I2). A cut is the project's own record of one — a camera curve's
+    /// Hold key, the camera jumping at the next key (<see cref="SceneAnimation.CameraCut"/>), as
+    /// <c>FlightPath.KeyCamera</c> keys a shot's end.</summary>
+    internal static void BeforeFilmFrame(FrameRenderer renderer, SceneAnimation anim, double? prev, double t)
+    {
+        if (prev is { } p && anim.CameraCut(p, t)) renderer.Smoothing?.Reset();
+    }
+
     public static async Task<int> Render(IReadOnlyList<string> words)
     {
         RequireMetal();
@@ -82,7 +100,7 @@ static class RenderCommands
 
         var (s, sim) = await PrepareAsync(path, o, "rendered");
         using var owned = sim;
-        using var renderer = new FrameRenderer();
+        using var renderer = StillRenderer();
         var (bgra, fw, fh, summary) = await FrameAsync(renderer, s, o, t, w * ss, h * ss);
         if (ss > 1) bgra = PngWriter.Downscale(bgra, fw, fh, ss);
         WriteAtomically(output, PngWriter.Encode(bgra, w, h));
@@ -113,9 +131,7 @@ static class RenderCommands
 
         var (s, sim) = await PrepareAsync(path, o, "rendered");
         using var owned = sim;
-        // Ruling DY: a film's metered exposure lags the scene by about a second, as an eye's or a camera's does (a project
-        // without auto-exposure never reads it)
-        using var renderer = new FrameRenderer { Smoothing = new ExposureSmoother() };
+        using var renderer = FilmRenderer();
         var frames = Math.Max(1, (int)Math.Round((to - from) * fps));
         var clock = Stopwatch.StartNew();
         var partial = output + ".partial" + Path.GetExtension(output);
@@ -126,6 +142,7 @@ static class RenderCommands
             for (var i = 0; i < frames; i++)
             {
                 var t = from + i / (double)fps;
+                BeforeFilmFrame(renderer, s.Anim, i == 0 ? null : from + (i - 1) / (double)fps, t);
                 var (bgra, fw, fh, summary) = await FrameAsync(renderer, s, o, t, w * ss, h * ss);
                 last = summary;
                 film ??= new FilmEncoder(fw, fh, w, h, fps, partial, ffmpeg, codec);   // ffmpeg scales a supersampled frame down

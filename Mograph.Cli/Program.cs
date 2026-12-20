@@ -18,6 +18,8 @@ const string Usage = """
       project remove-layer|hide|show P.json LAYER
       project key P.json LAYER|camera|scene PARAM --at S --value V
       project camera P.json [--pos X,Y,Z] [--yaw D] [--pitch D] [--roll D] [--fov D]
+      project fly P.json PLANET --via LAT,LON --via LAT,LON... --cruise KM --clearance KM --seconds S
+                    [--start S] [--fov D] [--hz N]      (a low pass over a halogen planet, keyed into the camera)
 
     LAYER is a layer's name or id. Times are seconds (2.5) or timecodes (00:00:02:15).
     project commands write the file back; add --out F to write elsewhere.

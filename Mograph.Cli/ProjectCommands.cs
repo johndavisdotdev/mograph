@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Mograph.Controls.Animation;
 using Mograph.Controls.Layers;
 using Mograph.Controls.Preview;
+using Mograph.Controls.Preview.Bodies;
 using Mograph.Controls.Project;
 using Mograph.Controls.Timeline;
 
@@ -14,7 +15,7 @@ static class ProjectCommands
 {
     public static int Run(IReadOnlyList<string> words)
     {
-        if (words.Count == 0) throw new UsageException("`mograph project` needs a command: show, set, add-layer, remove-layer, hide, show, key or camera");
+        if (words.Count == 0) throw new UsageException("`mograph project` needs a command: show, set, add-layer, remove-layer, hide, show, key, camera or fly");
         var rest = words.Skip(1).ToList();
         return words[0] switch
         {
@@ -25,7 +26,8 @@ static class ProjectCommands
             "hide" => Edit("project hide", rest, (_, l) => { l.Visible = false; return $"hid “{l.Name}” ({l.Id})"; }),
             "key" => Key(rest),
             "camera" => Camera(rest),
-            var other => throw new UsageException($"`mograph project` has no command “{other}”; it has show, set, add-layer, remove-layer, hide, key and camera"),
+            "fly" => Fly(rest),
+            var other => throw new UsageException($"`mograph project` has no command “{other}”; it has show, set, add-layer, remove-layer, hide, key, camera and fly"),
         };
     }
 
@@ -224,6 +226,55 @@ static class ProjectCommands
         s.Save(a.Get("--out"));
         var n = s.Scene.Camera;
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"camera pos ({n.Position.X}, {n.Position.Y}, {n.Position.Z}) yaw {n.Yaw} pitch {n.Pitch} roll {n.Roll} fov {n.Fov}"));
+        return 0;
+    }
+    /// <summary>
+    /// <c>project fly P PLANET --via LAT,LON --via LAT,LON … --cruise KM --clearance KM --seconds S</c>: plan a low pass over
+    /// a halogen planet with <see cref="HalogenFlight.Plan"/> — the planner reads the planet's own world (its layer's
+    /// parameters) — and key it into the camera from <c>--start</c> (default 0) as one shot
+    /// (<see cref="FlightPath.KeyCamera"/>: keys inside the shot's span are replaced, its last key holds). The still
+    /// camera becomes the flight's first pose. PLANET is the planet look layer, which must be a halogen world on a mesh.
+    /// </summary>
+    static int Fly(List<string> words)
+    {
+        var a = Args.Parse("project fly", words, ["--via", "--cruise", "--clearance", "--seconds", "--start", "--fov", "--hz", "--out"]);
+        var path = a.Positional(0, "the project file"); var name = a.Positional(1, "the halogen planet's look layer (its name or id)"); a.NoMorePositionals(2);
+        var route = a.All("--via").Select(v =>
+        {
+            var p = v.Split(',');
+            if (p.Length != 2) throw new UsageException($"--via “{v}” is not LAT,LON (degrees)");
+            return (Args.Number(p[0], "--via latitude"), Args.Number(p[1], "--via longitude"));
+        }).ToList();
+        if (route.Count < 2) throw new UsageException("`mograph project fly` needs two waypoints or more: --via LAT,LON --via LAT,LON");
+        var cruise = Args.Number(a.Require("--cruise", "KM (the height over the datum to fly at)"), "--cruise");
+        var clearance = Args.Number(a.Require("--clearance", "KM (the least height over the ground)"), "--clearance");
+        var seconds = Args.Number(a.Require("--seconds", "S (the flight's length)"), "--seconds");
+        var start = a.Get("--start") is { } st ? Args.Time(st, "--start") : 0;
+        var fov = a.Get("--fov") is { } fv ? Args.Number(fv, "--fov") : 50;
+        var hz = a.Get("--hz") is { } h ? Args.Number(h, "--hz") : 10;
+        if (!(seconds > 0)) throw new UsageException($"--seconds {seconds} is not a length: give a number of seconds over 0");
+        if (start + seconds > FilmClock.Duration)
+            throw new UsageException($"the flight would end at {start + seconds:0.###} s, after the end of the film ({FilmClock.Duration} s)");
+        if (!(hz is >= 1 and <= 60)) throw new UsageException($"--hz {hz} is out of range: 1 to 60 keys a second");
+        if (fov is < 10 or > 110) throw new UsageException($"--fov {fov} is out of range: 10 to 110 degrees");
+        if (!(clearance >= 0)) throw new UsageException($"--clearance {clearance} is out of range: 0 km or more");
+
+        var s = Session.Open(path);
+        var layer = s.FindLayer(name);
+        if (layer is not PlanetLayer look) throw new CliException($"“{layer.Name}” is a {Session.KindOf(layer)} layer; fly over a planet look layer");
+        if (!look.IsHalogen) throw new CliException($"“{look.Name}” is an earth-like world (world {look.World:0.##}); the flight planner reads the halogen terrain only (world 1)");
+        var planet = s.Scene.Layers.Items.OfType<MeshLayer>().FirstOrDefault(m => m.Id == look.TargetLayerId)
+            ?? throw new CliException($"“{look.Name}” is not on a mesh, so there is no planet to fly over");
+
+        var plan = HalogenFlight.Plan(HalogenPack.WorldOf(look), route, cruise, clearance, seconds, hz);
+        plan.KeyCamera(s.Anim, planet, fov, start);
+        s.Scene.Camera = s.Anim.CameraAt(start, s.Scene.Camera);
+        s.Save(a.Get("--out"));
+
+        double lo = double.MaxValue, hi = double.MinValue;
+        foreach (var x in plan.Samples) { var alt = (x.Position.Length - 1) * look.RadiusKm; lo = Math.Min(lo, alt); hi = Math.Max(hi, alt); }
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"keyed a {seconds:0.###} s flight over “{look.Name}” from {start:0.###} s: {plan.SpeedMs:0.0} m/s, {lo:0.000}–{hi:0.000} km over the datum, {plan.Samples.Count} keys a curve"));
         return 0;
     }
 }

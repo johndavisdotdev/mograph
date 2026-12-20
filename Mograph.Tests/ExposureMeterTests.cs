@@ -1,4 +1,5 @@
 using System.Numerics;
+using Mograph.Controls.Animation;
 using Mograph.Controls.Layers;
 using Mograph.Controls.Preview;
 using Mograph.Controls.Preview.Relativity;
@@ -169,5 +170,78 @@ public class ExposureMeterTests(ITestOutputHelper log)
         Assert.Equal(-1.5, next.Unsmoothed!.Value, 1e-12);
         var again = FrameRenderer.Settle(s, m with { Stops = -1.5 }, 0);
         Assert.Equal(-1.5, again.Stops, 1e-12);
+    }
+
+    // ── fix round 1: Ruling DY's two ends in the product path (I2, M7) ──
+
+    /// <summary>A two-shot camera: shot A holds still at x = 0 for 4 s, then a cut to shot B at x = 100, which moves on.
+    /// Keyed as <see cref="Mograph.Controls.Preview.Bodies.FlightPath.KeyCamera"/> keys a shot: the outgoing shot's last
+    /// key holds, and the incoming shot's first key follows it.</summary>
+    static SceneAnimation TwoShots()
+    {
+        var anim = new SceneAnimation();
+        var x = anim["cam.x"].Curve;
+        x.Keys.Add(new CurveKey { Time = 0, Value = 0 });
+        x.Keys.Add(new CurveKey { Time = 4 - 1e-4, Value = 0, Interpolation = CurveInterpolation.Hold });
+        x.Keys.Add(new CurveKey { Time = 4, Value = 100, Interpolation = CurveInterpolation.Linear });
+        x.Keys.Add(new CurveKey { Time = 8, Value = 140 });
+        return anim;
+    }
+
+    /// <summary>Fix round 1, I2 (Ruling DY): a film's first frame after a cut is a first frame, so it is not lagged. The
+    /// cut is the project's own record of one: a camera curve's Hold key, the jump at the next key. A film at 24 fps
+    /// across the cut at 4 s: shot A's frames metered at 0 stops, shot B's at −3. The frame on or just after the cut
+    /// takes −3 at once, unsmoothed; B's next frame is smoothed from there (nothing to lag), and a frame with no cut
+    /// before it is still lagged.</summary>
+    [Fact]
+    public void Film_ResetsTheSmootherAtACut()
+    {
+        var anim = TwoShots();
+        Assert.False(anim.CameraCut(3.9, 3.95));
+        Assert.True(anim.CameraCut(3.99, 4.0));
+        Assert.True(anim.CameraCut(3.98, 4.02));
+        Assert.False(anim.CameraCut(4.0, 4.04));
+        Assert.False(anim.CameraCut(0, 3.99));
+        foreach (var fps in new[] { 24, 25, 30 })
+        {
+            using var r = Mograph.Cli.RenderCommands.FilmRenderer();
+            double? prev = null;
+            MeterReading? atCut = null, after = null, before = null;
+            for (var i = 0; i < 6 * fps; i++)
+            {
+                var t = i / (double)fps;
+                Mograph.Cli.RenderCommands.BeforeFilmFrame(r, anim, prev, t);
+                var m = FrameRenderer.Settle(r.Smoothing, new MeterReading(t < 4 ? 0 : -3, .04, .7, false), t);
+                if (prev is { } p && p < 4 && t >= 4) atCut = m;
+                else if (atCut is not null && after is null) after = m;
+                if (i == (int)Math.Floor(4.0 * fps) - 1) before = m;
+                prev = t;
+            }
+            var (b0, c0, a0) = (before!.Value, atCut!.Value, after!.Value);
+            log.WriteLine($"{fps} fps: the frame before the cut {b0.Stops:0.000}, on the cut {c0.Stops:0.000} (unsmoothed {c0.Unsmoothed is null}), the next {a0.Stops:0.000}");
+            Assert.Null(c0.Unsmoothed);
+            Assert.Equal(-3, c0.Stops, 1e-12);
+            Assert.Equal(-3, a0.Stops, 1e-12);
+        }
+        // no cut: a step in the light is still lagged
+        using var still = Mograph.Cli.RenderCommands.FilmRenderer();
+        Mograph.Cli.RenderCommands.BeforeFilmFrame(still, anim, null, 1);
+        FrameRenderer.Settle(still.Smoothing, new MeterReading(0, .04, .7, false), 1);
+        Mograph.Cli.RenderCommands.BeforeFilmFrame(still, anim, 1, 1 + 1 / 24.0);
+        var lag = FrameRenderer.Settle(still.Smoothing, new MeterReading(-3, .04, .7, false), 1 + 1 / 24.0);
+        Assert.NotNull(lag.Unsmoothed);
+        Assert.True(lag.Stops > -.2, $"without a cut the step was not lagged: {lag.Stops:0.000}");
+    }
+
+    /// <summary>Fix round 1, M7 (Ruling DY's two ends): <c>mograph film</c> renders with the smoother, <c>mograph
+    /// render</c> (a single still) without one.</summary>
+    [Fact]
+    public void Film_Smooths_Render_DoesNot()
+    {
+        using var film = Mograph.Cli.RenderCommands.FilmRenderer();
+        using var still = Mograph.Cli.RenderCommands.StillRenderer();
+        Assert.NotNull(film.Smoothing);
+        Assert.Equal(1, film.Smoothing!.TimeConstant, 1e-12);
+        Assert.Null(still.Smoothing);
     }
 }
