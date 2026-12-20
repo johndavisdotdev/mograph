@@ -671,6 +671,100 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         Assert.True(hi >= .8 * W.PeakKm, $"highest {hi} km, under 0.8 of the peaks");
     }
 
+    /// <summary>The highest (sign +1) or lowest (sign −1) height a climb from q reaches on the rendered field: steps of
+    /// 30 km down to 30 m along eight headings, each step taken while it gains.</summary>
+    static (double Km, D3 Q) Climb(D3 q, int sign)
+    {
+        var best = sign * HalogenTerrain.HeightKm(W, q, 1e-7);
+        foreach (var stepKm in (double[])[30, 15, 8, 4, 2, 1, .5, .25, .12, .06, .03])
+            for (var gained = true; gained;)
+            {
+                gained = false;
+                var e1 = D3.Cross(q, Math.Abs(q.X) < .9 ? new D3(1, 0, 0) : new D3(0, 1, 0)).Normalized;
+                var e2 = D3.Cross(q, e1);
+                for (var j = 0; j < 8; j++)
+                {
+                    var e = e1 * Math.Cos(j * Math.PI / 4) + e2 * Math.Sin(j * Math.PI / 4);
+                    var q2 = (q * Math.Cos(stepKm / R) + e * Math.Sin(stepKm / R)).Normalized;
+                    var v = sign * HalogenTerrain.HeightKm(W, q2, 1e-7);
+                    if (v > best) { best = v; q = q2; gained = true; }
+                }
+            }
+        return (sign * best, q);
+    }
+
+    /// <summary>The planet's highest (sign +1) or lowest (sign −1) points: climbs from the most extreme of 200,000 random
+    /// points, most extreme first.</summary>
+    static (double Km, D3 Q)[] Extremes(int sign, int climbs)
+    {
+        var rng = new Random(sign > 0 ? 2501 : 901);
+        var qs = Enumerable.Range(0, 200_000).Select(_ => RandomDir(rng)).ToArray();
+        var hs = new double[qs.Length];
+        Parallel.For(0, qs.Length, i => hs[i] = sign * HalogenTerrain.HeightKm(W, qs[i], 1e-7));
+        var starts = Enumerable.Range(0, qs.Length).OrderByDescending(i => hs[i]).Take(climbs).ToArray();
+        var found = new (double Km, D3 Q)[climbs];
+        Parallel.For(0, climbs, i => found[i] = Climb(qs[starts[i]], sign));
+        return [.. found.OrderByDescending(f => sign * f.Km)];
+    }
+
+    [Fact]
+    public void Massifs_ReachThePeakHeight()
+    {
+        // The spec's character (plan: massifs "peaks to PeakKm"): the planet's highest summit stands within 1 km of the
+        // layer's peak height. Found as the best of 64 climbs from the highest of 200,000 random points.
+        var top = Extremes(1, 64);
+        log.WriteLine($"highest summits: {string.Join(", ", top.Take(5).Select(t => $"{t.Km:0.000}"))} km (peaks {W.PeakKm} km)");
+        Assert.True(Math.Abs(top[0].Km - W.PeakKm) <= 1, $"the highest summit is {top[0].Km:0.000} km, not within 1 km of {W.PeakKm} km");
+    }
+
+    [Fact]
+    public void Rifts_ReachTheRiftDepth()
+    {
+        // The spec's character (plan: rifts "depth to RiftKm"): the planet's deepest rift floor lies within 1 km of the
+        // layer's rift depth. Found as the best of 64 descents from the lowest of 200,000 random points.
+        var low = Extremes(-1, 64);
+        log.WriteLine($"deepest floors: {string.Join(", ", low.Take(5).Select(t => $"{t.Km:0.000}"))} km (rifts {W.RiftKm} km)");
+        Assert.True(Math.Abs(low[0].Km + W.RiftKm) <= 1, $"the deepest floor is {low[0].Km:0.000} km, not within 1 km of −{W.RiftKm} km");
+    }
+
+    [Fact]
+    public void Canyons_AreGrandCanyonScale()
+    {
+        // The spec's character: canyons on the Grand Canyon's scale exist — at least 1.5 km deep and 10 km rim to rim.
+        // Profiles across the 16 deepest floors in eight headings, ±60 km at 250 m (each height at a footprint of one
+        // spacing): the floor the lowest point within 2 km of the centre, a rim the highest point on each side, the depth
+        // the lower rim above the floor and the width the rims' separation. Without the rifts (RiftKm 0) the deepest floors
+        // are the plains' and the test fails.
+        const double spacing = .25, reach = 60;
+        const int half = (int)(reach / spacing);
+        var floors = Extremes(-1, 16);
+        var best = (Depth: 0.0, Width: 0.0);
+        foreach (var (_, q) in floors)
+        {
+            var e1 = D3.Cross(q, Math.Abs(q.X) < .9 ? new D3(1, 0, 0) : new D3(0, 1, 0)).Normalized;
+            var e2 = D3.Cross(q, e1);
+            for (var j = 0; j < 8; j++)
+            {
+                var e = e1 * Math.Cos(j * Math.PI / 8) + e2 * Math.Sin(j * Math.PI / 8);
+                var h = new double[2 * half + 1];
+                Parallel.For(0, h.Length, i =>
+                {
+                    var a = (i - half) * spacing / R;
+                    h[i] = HalogenTerrain.HeightKm(W, (q * Math.Cos(a) + e * Math.Sin(a)).Normalized, spacing / R);
+                });
+                var floor = h.Skip(half - 8).Take(17).Min();
+                int left = 0, right = half;
+                for (var i = 0; i <= half; i++) if (h[i] > h[left]) left = i;
+                for (var i = half; i < h.Length; i++) if (h[i] > h[right]) right = i;
+                var depth = Math.Min(h[left], h[right]) - floor;
+                var width = (right - left) * spacing;
+                if (depth >= 1.5 && width >= 10 && depth > best.Depth) best = (depth, width);
+            }
+        }
+        log.WriteLine($"deepest canyon profile at least 10 km rim to rim: {best.Depth:0.00} km deep, {best.Width:0.0} km rim to rim");
+        Assert.True(best.Depth >= 1.5, "no canyon profile is at least 1.5 km deep and 10 km rim to rim");
+    }
+
     [Fact]
     public void NoRepeats_AtMetreScale()
     {

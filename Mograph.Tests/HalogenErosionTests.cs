@@ -601,6 +601,52 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public void SlopeClasses_SplitLikeMars_AtMolasSpacing()
+    {
+        // How the windows split between the two regimes. Aharonson, Zuber and Rothman 2001 (above), §5: "RMS slopes were
+        // computed in a 35-km running window. The approximately hemispheric crustal dichotomy is manifested, with the
+        // southern hemisphere having typical RMS slopes in the range 3°–10° and the northern hemisphere in the range
+        // 0.2°–0.8°". Tanaka, Skinner, Hare, Joyal and Wenker, "Resurfacing history of the northern plains of Mars based on
+        // geologic mapping of Mars Global Surveyor data", JGR 108 (E4) (2003), doi:10.1029/2002JE001908, ¶2: "The largest
+        // region of lowlands (below −2000 to −3000 m elevation) on Mars roughly centers on the north pole and covers one
+        // third of the planet." Reading "typical" as at least half of each province's windows, Mars has at least ½·⅓ of
+        // its windows plains-like and at least ½·⅔ highlands-like, and at most ⅓ + ½·⅔ and ⅔ + ½·⅓ (every atypical window
+        // of the other province in the class). So: plains-like (0.2–0.8°) in [1/6, 2/3], highlands-like (3–10°) in
+        // [1/3, 5/6], with the filter off and on. Measured as SlopeAngles_SpanMarsRange_AtMolasSpacing measures, the same
+        // 600 windows.
+        const int windows = 600, n = 118;
+        const double spacing = .3;
+        var misses = new List<string>();
+        foreach (var erode in (bool[])[false, true])
+        {
+            var rng = new Random(77);
+            var rms = new double[windows];
+            for (var k = 0; k < windows; k++)
+            {
+                var h = Transect(rng, n, n * spacing, erode);
+                double s2 = 0;
+                for (var i = 1; i < n - 1; i++)
+                {
+                    var t = (h[i + 1] - h[i - 1]) / (2 * spacing);
+                    s2 += t * t;
+                }
+                rms[k] = Math.Atan(Math.Sqrt(s2 / (n - 2))) * 180 / Math.PI;
+            }
+            double plains = rms.Count(x => x is >= .2 and <= .8) / (double)windows;
+            double highlands = rms.Count(x => x is >= 3 and <= 10) / (double)windows;
+            var name = erode ? "eroded" : "before";
+            log.WriteLine($" {name}: {100 * plains:0.0}% of 35 km windows plains-like (Mars 16.7–66.7%), {100 * highlands:0.0}% "
+                + $"highlands-like (Mars 33.3–83.3%), {100 * rms.Count(x => x < .2) / (double)windows:0.0}% smoother, "
+                + $"{100 * rms.Count(x => x is > .8 and < 3) / (double)windows:0.0}% between, {100 * rms.Count(x => x > 10) / (double)windows:0.0}% rougher");
+            if (plains < 1.0 / 6 || plains > 2.0 / 3)
+                misses.Add($"{name}: {100 * plains:0.0}% of windows are plains-like, outside Mars' 16.7–66.7% (Aharonson et al. 2001; Tanaka et al. 2003)");
+            if (highlands < 1.0 / 3 || highlands > 5.0 / 6)
+                misses.Add($"{name}: {100 * highlands:0.0}% of windows are highlands-like, outside Mars' 33.3–83.3% (Aharonson et al. 2001; Tanaka et al. 2003)");
+        }
+        Assert.True(misses.Count == 0, string.Join("; ", misses));
+    }
+
+    [Fact]
     public void Hypsometry_PerDrainageBasin_IsMars()
     {
         // Strahler, "Hypsometric (area-altitude) analysis of erosional topography", GSA Bulletin 63 (1952) 1117–1142: the
