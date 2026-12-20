@@ -96,13 +96,18 @@ static partial class RenderCommands
         var a = Args.Parse("render", words, [.. SceneValued, "--at"], SceneFlags);
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var output = a.Require("--out", "FILE.png");
-        var t = a.Get("--at") is { } at ? Args.Time(at, "--at") : 0;
+        var atText = a.Get("--at");
+        var t = atText is not null ? Args.Time(atText, "--at", withinDefaultLength: false) : 0;
         var (w, h) = Args.Size(a.Get("--size") ?? "1920x1080", "--size");
         var ss = Args.Integer(a.Get("--supersample") ?? "1", "--supersample", 1, 8);
         if ((long)w * ss > 16384 || (long)h * ss > 16384) throw new UsageException($"--size {w}x{h} with --supersample {ss} is more than 16384 pixels a side");
         var o = SceneOptions.From(a);
 
-        var (s, sim) = await PrepareAsync(path, o, "rendered");
+        var (s, sim) = await PrepareAsync(path, o, "rendered", opened =>
+        {
+            var end = opened.Load.End ?? FilmClock.Duration;
+            if (t > end) throw new UsageException($"--at {atText} is after the end of the film ({end:0.###} s)");
+        });
         using var owned = sim;
         using var renderer = new FrameRenderer();
         var (bgra, fw, fh, summary) = await FrameAsync(renderer, s, o, t, w * ss, h * ss);

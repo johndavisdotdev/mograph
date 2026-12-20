@@ -537,4 +537,23 @@ public class CliTests : IDisposable
         Assert.Equal(2, past.Code);
         Assert.Contains("after the end of the film (300 s)", past.Err);
     }
+
+    [Fact]
+    public void Render_At_FollowsTheProjectsEnd()
+    {
+        var p = Copy("wormhole");
+        var root = JsonNode.Parse(File.ReadAllText(p))!;
+        root["animation"]!["duration"] = 400;
+        File.WriteAllText(p, root.ToJsonString());
+        var png = Path.Combine(_dir, "late.png");
+
+        var late = Run("render", p, "--out", png, "--at", "300", "--size", "64x48", "--no-grid");
+        var past = Run("render", p, "--out", Path.Combine(_dir, "past.png"), "--at", "401", "--size", "64x48");
+
+        Assert.True(late.Code == 0, late.Err);
+        Assert.True(File.Exists(png));
+        Assert.Equal(2, past.Code);
+        Assert.Contains("--at 401 is after the end of the film (400 s)", past.Err);
+        Assert.False(File.Exists(Path.Combine(_dir, "past.png")));
+    }
 }
