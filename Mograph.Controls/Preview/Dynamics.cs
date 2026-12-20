@@ -324,6 +324,27 @@ public sealed class Dynamics : Relativity.IMotion
         return o;
     }
 
+    /// <summary>Ruling DB: a body wider than hole j's horizon (a star) is not a point to it. It feels the hole through a
+    /// Plummer-softened potential, a = ExtendedSoftening × its radius (which holds its centre of mass for a path through
+    /// it), and the hole never captures it.</summary>
+    public const double ExtendedSoftening = 0.6;
+
+    /// <summary>The softening length body i feels hole j's field with: 0 unless j is a hole narrower than i.</summary>
+    double Soft(int i, int j, double t)
+    {
+        if (i >= _nb || j >= _nb) return 0;
+        var R = _b[i].At(t).Radius;
+        return Wider(R, j, t) ? ExtendedSoftening * R : 0;
+    }
+
+    /// <summary>Whether a body of radius R is wider than hole j's horizon (false when j is not a hole).</summary>
+    bool Wider(double R, int j, double t)
+    {
+        var st = _b[j].At(t); var M = Mass(j, t); if (M <= 0) return false;
+        var a = st.Spin * M; var rPlus = M + Math.Sqrt(Math.Max(M * M - a * a, 0));
+        return st.Radius <= rPlus && R > rPlus;
+    }
+
     /// <summary>Integrated this step: free, not ended at a singularity, not held against a mouth.</summary>
     bool Moves(int i) => _b[i].Free && !_stopped[i] && _ride[i] < 0;
 
@@ -407,7 +428,7 @@ public sealed class Dynamics : Relativity.IMotion
         {
             if (j == self || (self >= _nb && _ball[j] == self - _nb)) continue;
             var (xj, uj) = From(j, _x, _u);
-            var (f, l) = Source(j, xb, T, xj, uj, _sheet[self] == -(j + 1));
+            var (f, l) = Source(j, xb, T, xj, uj, _sheet[self] == -(j + 1), Soft(self, j, T / _c));
             if (f == 0) continue;
             for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) g[m, n] += f * l[m] * l[n];
         }
@@ -415,7 +436,7 @@ public sealed class Dynamics : Relativity.IMotion
     }
 
     /// <summary>One source's f and covector l at x: its Kerr–Schild field in its rest frame, boosted to velocity u.</summary>
-    (double F, double[] L) Source(int j, D3 x, double T, D3 xj, D3 uj, bool negative = false)
+    (double F, double[] L) Source(int j, D3 x, double T, D3 xj, D3 uj, bool negative = false, double soft = 0)
     {
         var st = _b[j].At(T / _c);
         var M = Mass(j, T / _c); if (M <= 0) return (0, []);
@@ -433,6 +454,7 @@ public sealed class Dynamics : Relativity.IMotion
         if (negative && hole && a > 0) r = -r;                   // the other side of the ring's disc
         var f = 2 * M * r * r * r / (r * r * r * r + a2 * qz * qz);
         if (!hole && r < st.Radius) f *= r * r * r / (st.Radius * st.Radius * st.Radius);
+        if (hole && soft > 0) f *= r / Math.Sqrt(r * r + soft * soft);      // Plummer: 2M/√(r² + a²) for a non-spinning hole
         var den = r * r + a2;
         var k = ex * ((r * qx + a * qy) / den) + ey * ((r * qy - a * qx) / den) + ez * (qz / r);
         // boost the covector (1, k) from the rest frame back: l₀ = γ(1 − k·v), l = k⊥ + γ(k·n)n − γv
@@ -492,9 +514,9 @@ public sealed class Dynamics : Relativity.IMotion
         for (var j = 0; j < _nb; j++)
         {
             if (j == i || (i >= _nb && _ball[j] == i - _nb)) continue;
-            var neg = _sheet[i] == -(j + 1);
+            var neg = _sheet[i] == -(j + 1); var soft = Soft(i, j, T / _c);
             var (xj, uj) = From(j, xs, us);
-            var (f, l) = Source(j, Bp(x), T, xj, uj, neg);
+            var (f, l) = Source(j, Bp(x), T, xj, uj, neg, soft);
             if (f == 0) continue;
             for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) g[m, n] += f * l[m] * l[n];
             var dist = (x - xj).Length;
@@ -502,8 +524,8 @@ public sealed class Dynamics : Relativity.IMotion
             for (var ax = 0; ax < 3; ax++)
             {
                 var e = D3.Axis(ax) * h;
-                var (fp, lp) = Source(j, Bp(x + e), T, xj, uj, neg);
-                var (fm, lm) = Source(j, Bp(x - e), T, xj, uj, neg);
+                var (fp, lp) = Source(j, Bp(x + e), T, xj, uj, neg, soft);
+                var (fm, lm) = Source(j, Bp(x - e), T, xj, uj, neg, soft);
                 for (var m = 0; m < 4; m++)
                     for (var n = 0; n < 4; n++)
                     {
@@ -814,7 +836,7 @@ public sealed class Dynamics : Relativity.IMotion
         var t = T / _c;
         for (var j = 0; j < _nb; j++)
         {
-            if (j == i) continue;
+            if (j == i || Soft(i, j, t) > 0) continue;                // an extended body passes through (Ruling DB)
             var st = _b[j].At(t); var M = Mass(j, t); if (M <= 0) continue;
             var a = st.Spin * M;
             if (st.Radius > M + Math.Sqrt(Math.Max(M * M - a * a, 0))) continue;
@@ -842,6 +864,7 @@ public sealed class Dynamics : Relativity.IMotion
                 var st = _b[j].At(t); var M = Mass(j, t); if (M <= 0) continue;
                 var a = st.Spin * M; var rPlus = M + Math.Sqrt(Math.Max(M * M - a * a, 0));
                 if (st.Radius > rPlus) continue;                          // not a hole
+                if (i < _nb && _b[i].At(t).Radius > rPlus) continue;      // wider than its horizon: never captured as a point (Ruling DB)
                 // a hole narrower than a throat passes through it like any body; a wider one engulfs the mouth
                 if (i >= _nb && rPlus < _w[(i - _nb) >> 1].BOf(t)) continue;
                 var d = _x[i] - _x[j];
