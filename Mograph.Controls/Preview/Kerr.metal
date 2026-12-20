@@ -196,20 +196,41 @@ struct Refs {
     constant Inst* inst; constant Mat* mats; constant Light* lights;
     device const float4* env; device const float4* envS;
     device const TriUV* tuv; device const Tex* texs; device const uint* texels;
-    // every mesh's past: histK samples of (w2o, o2w) at film times tNow − histW·(k/(histK − 1))² (tNow: the film time,
-    // or later by histLead when a wormhole's far side is), and the film time
-    // at which the light being traced left (each ray sees each mesh where it was then: light-travel and Shapiro delay,
-    // time dilation, an infalling mesh freezing at the horizon)
-    device const float4x4* motion; float tNow, histW, tEmit; int histK;
+    // every mesh's past: histK samples of (w2o, o2w) over [tFilm − (histW − histLead), tFilm + histLead] (tFilm: the film
+    // time; histLead: how far a wormhole's far side runs past it), crowded quadratically on tFilm (histTime), and the film
+    // time at which the light being traced left (each ray sees each mesh where it was then: light-travel and Shapiro
+    // delay, time dilation, an infalling mesh freezing at the horizon)
+    device const float4x4* motion; float tFilm, histW, histLead, tEmit; int histK;
     constant Look* looks; int nLook;     // star and planet looks (Bodies.metal); their meshes' triangles are not drawn
     constant World* worlds; device const float* lakes;   // halogen planets' world blocks and lake maps (Halogen.metal)
 };
-/// A mesh's object-to-world pair at a film time, from its motion history.
+/// The motion history's sample at the film time (SceneCompiler.HistoryPresent): with a lead, a quarter of the samples
+/// cover the lead and the rest the past; with none, sample 0 is the film time.
+static int histPresent(Refs R) { return R.histLead > 0.f ? R.histK / 4 : 0; }
+
+/// Sample k's film time less the film time (SceneCompiler.HistoryTime): histLead·((P − k)/P)² up to the present sample
+/// P, −back·((k − P)/(histK − 1 − P))² after it.
+static float histTime(int k, Refs R) {
+    int p = histPresent(R);
+    if (k < p) { float a = float(p - k) / float(p); return R.histLead * a * a; }
+    float b = float(k - p) / float(max(R.histK - 1 - p, 1)); return -max(R.histW - R.histLead, 0.f) * b * b;
+}
+
+/// A mesh's object-to-world pair at a film time, from its motion history: the two samples whose times bracket it, mixed
+/// linearly in time (not in the sample index, which the samples' quadratic spacing makes nonlinear in time).
 static void instAt(int i, float t, Refs R, thread float4x4& w2o, thread float4x4& o2w) {
     constant Inst& in = R.inst[i];
     if (R.histK < 2 || R.histW <= 0.f) { w2o = in.w2o; o2w = in.o2w; return; }
-    float s = clamp((R.tNow - t) / R.histW, 0.f, 1.f), kf = sqrt(s) * float(R.histK - 1);
-    int k = min(int(kf), R.histK - 2); float f = kf - float(k);
+    int p = histPresent(R), n = R.histK - 1;
+    float u = t - R.tFilm, back = max(R.histW - R.histLead, 0.f);   // u: from the film time, exact for t near it
+    // the sample index at u, inverting histTime (the bracketing pair is then checked against the samples' times)
+    float kf = u > 0.f && p > 0 ? float(p) * (1.f - sqrt(clamp(u / R.histLead, 0.f, 1.f)))
+             : back > 0.f ? float(p) + sqrt(clamp(-u / back, 0.f, 1.f)) * float(n - p) : float(p);
+    int k = clamp(int(kf), 0, n - 1);
+    if (k > 0 && histTime(k, R) < u) k--;                         // rounding at a sample: keep u in [time(k + 1), time(k)]
+    if (k < n - 1 && histTime(k + 1, R) > u) k++;
+    float ta = histTime(k, R), tb = histTime(k + 1, R);
+    float f = ta > tb ? clamp((ta - u) / (ta - tb), 0.f, 1.f) : 0.f;
     int b = (i * R.histK + k) * 2;
     // between these two samples the mesh went through a wormhole (marked by the compiler): it was at one place or the
     // other, never between them
@@ -217,6 +238,21 @@ static void instAt(int i, float t, Refs R, thread float4x4& w2o, thread float4x4
     w2o = R.motion[b] * (1.f - f) + R.motion[b + 2] * f;
     o2w = R.motion[b + 1] * (1.f - f) + R.motion[b + 3] * f;
     o2w[0].w = 0.f;
+}
+
+/// The motion history's part of Refs, from the frame's uniforms (the kernel and the probe below set it the same way).
+static void motionRefs(thread Refs& R, constant Inst* inst, device const float4x4* motion, float time, float histLead, float histW, float histK) {
+    R.inst = inst; R.motion = motion; R.tFilm = time; R.histLead = histLead; R.histW = histW; R.histK = int(histK); R.tEmit = time;
+}
+
+/// Probe (MotionHistoryTests): instAt for queries (film time t, instance i, 0, 0); out[2q], out[2q + 1] = w2o, o2w. p is
+/// (film time, histLead, histW, histK).
+kernel void motion_inst_probe(constant int& n [[buffer(0)]], constant Inst* inst [[buffer(1)]], device const float4x4* motion [[buffer(2)]],
+    device const float4* p [[buffer(3)]], device const float4* q [[buffer(4)]], device float4x4* out [[buffer(5)]], uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    Refs R; motionRefs(R, inst, motion, p[0].x, p[0].y, p[0].z, p[0].w);
+    float4x4 w2o, o2w; instAt(int(q[i].y), q[i].x, R, w2o, o2w);
+    out[2 * i] = w2o; out[2 * i + 1] = o2w;
 }
 
 struct Hit { float t; int inst, tri; float u, v; };
@@ -1530,7 +1566,7 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
                  device const float* lakes [[buffer(24)]],
                  uint2 gid [[thread_position_in_grid]]) {
     Refs R; R.s = &scene; R.nodes = nodes; R.tris = tris; R.trin = trin; R.inst = inst; R.mats = mats; R.lights = lights; R.env = env; R.envS = envS; R.tuv = tuv; R.texs = texs; R.texels = texels;
-    R.motion = motion; R.tNow = scene.time + u.histLead; R.histW = u.histW; R.histK = int(u.histK); R.tEmit = scene.time;
+    motionRefs(R, inst, motion, scene.time, u.histLead, u.histW, u.histK);
     R.worlds = worlds; R.lakes = lakes;
     R.looks = looks; R.nLook = 0; while (R.nLook < 8 && looks[R.nLook].info.y != 0) R.nLook++;
     const bool meshes = scene.nInst > 0 && u.universe == 0;   // the scene's meshes live in our universe

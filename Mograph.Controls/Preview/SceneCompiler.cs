@@ -176,6 +176,23 @@ internal sealed class SceneCompiler
         return o2w * Matrix4x4.CreateTranslation(-centre) * lin * Matrix4x4.CreateTranslation(centre);
     }
 
+    /// <summary>The motion history's sample at the film time (instAt in Kerr.metal has the same rule): with a lead, the
+    /// first quarter of the samples run from the film time + lead down to the film time, and the rest back from it; with
+    /// none, sample 0 is the film time. Either way the samples crowd in, quadratically, on the film time, where the light
+    /// from everything near the camera left, so a mesh that accelerates hard is read there from samples a few hundredths
+    /// of a second apart, not from a stretch of the history the lead pushed out to seconds between samples (F1: the
+    /// kicked planet, read across samples 0.7 s apart, was drawn 60 km from where its anchor put the camera).</summary>
+    internal static int HistoryPresent(int histK, float lead) => lead > 0 ? histK / 4 : 0;
+
+    /// <summary>Sample k's film time: time + lead·((P − k)/P)² for k ≤ P (P = <see cref="HistoryPresent"/>), and
+    /// time − back·((k − P)/(histK − 1 − P))² after it, back = histW − lead (the history's span before the film time).</summary>
+    internal static double HistoryTime(int k, int histK, float histW, float lead, double time)
+    {
+        var p = HistoryPresent(histK, lead);
+        if (k < p) { var a = (double)(p - k) / p; return time + lead * a * a; }
+        var b = (double)(k - p) / Math.Max(histK - 1 - p, 1); return time - Math.Max(histW - lead, 0) * b * b;
+    }
+
     public SceneData Compile(LayerStack stack, KerrCamera camera, double time, bool highQuality, GravitySettings? gravity = null)
     {
         gravity ??= new GravitySettings();
@@ -278,15 +295,15 @@ internal sealed class SceneCompiler
             var (lo, hi) = WorldBounds(c, o2w);
             for (var k = 0; k < histK; k++)
             {
-                var s = (double)k / (histK - 1); var tk = time + lead - histW * s * s;
-                var ok = k == 0 && lead == 0 ? o2w : InChart(gravity.TransformAt!(m, tk), c, worms);
+                var tk = HistoryTime(k, histK, histW, (float)lead, time);
+                // the sample at the film time is the frame's own transform, the one the instance and a planet's anchor use
+                var ok = k == HistoryPresent(histK, (float)lead) ? o2w : InChart(gravity.TransformAt!(m, tk), c, worms);
                 Matrix4x4.Invert(ok, out var wk);
                 // between this sample and the next older one the mesh went through a wormhole: the kernel takes the nearer
                 // of the two instead of a place in between (marked in a slot a rigid transform leaves at zero)
                 if (k + 1 < histK && worms.Count > 0 && gravity.JumpedBetween is { } jumped)
                 {
-                    var s1 = (double)(k + 1) / (histK - 1);
-                    if (jumped(m, time + lead - histW * s1 * s1, tk)) ok.M14 = 1;
+                    if (jumped(m, HistoryTime(k + 1, histK, histW, (float)lead, time), tk)) ok.M14 = 1;
                 }
                 motion.Add(wk); motion.Add(ok);
                 var (l2, h2) = WorldBounds(c, ok); lo = Vector3.Min(lo, l2); hi = Vector3.Max(hi, h2);
