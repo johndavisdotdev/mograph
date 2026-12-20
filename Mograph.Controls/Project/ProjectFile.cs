@@ -10,7 +10,8 @@ namespace Mograph.Controls.Project;
 /// <summary>What reading a project did: a line for a status bar, what could not load, and the music it names.</summary>
 /// <param name="Problems">Layers that could not load or were skipped, and missing files; empty when all went well.</param>
 /// <param name="MusicPath">The soundtrack the project names, if any (loading it is the app's business).</param>
-public sealed record ProjectLoad(string Summary, IReadOnlyList<string> Problems, string? MusicPath);
+/// <param name="End">The film's end in seconds (<c>animation.duration</c>), or null when the file has none.</param>
+public sealed record ProjectLoad(string Summary, IReadOnlyList<string> Problems, string? MusicPath, double? End = null);
 
 /// <summary>
 /// The <c>mograph-project/2</c> file: the camera, scene settings, layers (meshes, maps and shaders by path) and the
@@ -23,23 +24,44 @@ public static class ProjectFile
     public static bool IsProject(JsonNode root) => (string?)root["format"] is Format or "mograph-project/1";
 
     /// <summary>The project as it is now. Paths are written as they are held, so a project refers to its files.</summary>
-    public static JsonObject Write(IRenderScene scene, SceneAnimation anim, string? musicPath, int fps, double duration) => new()
+    public static JsonObject Write(IRenderScene scene, SceneAnimation anim, string? musicPath, int fps, double duration)
     {
-        ["format"] = Format,
-        ["saved"] = DateTime.Now.ToString("s", CultureInfo.InvariantCulture),
-        ["music"] = musicPath,
-        ["camera"] = new JsonObject
+        var project = new JsonObject
         {
-            ["pos"] = new JsonArray(scene.Camera.Position.X, scene.Camera.Position.Y, scene.Camera.Position.Z),
-            ["yaw"] = scene.Camera.Yaw, ["pitch"] = scene.Camera.Pitch, ["roll"] = scene.Camera.Roll, ["fov"] = scene.Camera.Fov,
-        },
-        ["scene"] = new JsonObject
+            ["format"] = Format,
+            ["saved"] = DateTime.Now.ToString("s", CultureInfo.InvariantCulture),
+            ["music"] = musicPath,
+            ["camera"] = new JsonObject
+            {
+                ["pos"] = new JsonArray(scene.Camera.Position.X, scene.Camera.Position.Y, scene.Camera.Position.Z),
+                ["yaw"] = scene.Camera.Yaw, ["pitch"] = scene.Camera.Pitch, ["roll"] = scene.Camera.Roll, ["fov"] = scene.Camera.Fov,
+            },
+            ["scene"] = new JsonObject
+            {
+                ["exposure"] = scene.Exposure, ["grade"] = scene.Grade, ["grid"] = scene.ShowGuides, ["lightSpeed"] = scene.LightSpeed,
+            },
+            ["layers"] = new JsonArray(scene.Layers.Items.Select(WriteLayer).ToArray<JsonNode?>()),
+            ["animation"] = JsonNode.Parse(anim.Write(scene, fps, duration)),
+        };
+        // named cameras go between the layers and the animation; a project with only the main camera has no such key
+        if (anim.CameraIds[0] != SceneAnimation.MainCamera)
         {
-            ["exposure"] = scene.Exposure, ["grade"] = scene.Grade, ["grid"] = scene.ShowGuides, ["lightSpeed"] = scene.LightSpeed,
-        },
-        ["layers"] = new JsonArray(scene.Layers.Items.Select(WriteLayer).ToArray<JsonNode?>()),
-        ["animation"] = JsonNode.Parse(anim.Write(scene, fps, duration)),
-    };
+            var cameras = new JsonObject();
+            foreach (var id in anim.CameraIds)
+            {
+                var c = anim.RestOf(id);
+                var o = new JsonObject
+                {
+                    ["pos"] = new JsonArray(c.Position.X, c.Position.Y, c.Position.Z),
+                    ["yaw"] = c.Yaw, ["pitch"] = c.Pitch, ["roll"] = c.Roll, ["fov"] = c.Fov,
+                };
+                if (anim.AttachedTo(id) is { } layer) o["attach"] = layer;
+                cameras[id] = o;
+            }
+            project.Insert(project.IndexOf("animation"), "cameras", cameras);
+        }
+        return project;
+    }
 
     static JsonObject WriteLayer(Layer l)
     {
@@ -79,6 +101,7 @@ public static class ProjectFile
     {
         scene.Layers.Clear();
         anim.ClearLayers();
+        anim.ClearCameras();
         var music = (string?)root["music"] is { Length: > 0 } m ? m : null;
         if (root["camera"] is JsonObject cam && cam["pos"] is JsonArray pos)
             scene.Camera = new KerrCamera(new Vec3((double)pos[0]!, (double)pos[1]!, (double)pos[2]!), (double)cam["yaw"]!, (double)cam["pitch"]!, (double)cam["roll"]!, (double)cam["fov"]!);
@@ -144,10 +167,27 @@ public static class ProjectFile
             }
             catch (Exception ex) { problems.Add($"{(string?)o["name"]}: {ex.Message}"); }
         }
+        // cameras after the layers (an attach names one) and before the animation (its curves name the cameras)
+        if (root["cameras"] is JsonObject cameras)
+            foreach (var (id, node) in cameras)
+                try
+                {
+                    var c = node as JsonObject ?? throw new FormatException("not an object");
+                    var p = c["pos"] as JsonArray ?? throw new FormatException("no pos");
+                    var rest = new KerrCamera(new Vec3((double)p[0]!, (double)p[1]!, (double)p[2]!), (double)c["yaw"]!, (double)c["pitch"]!, (double)c["roll"]!, (double)c["fov"]!);
+                    var attach = (string?)c["attach"] is { Length: > 0 } l ? l : null;
+                    if (attach is not null && scene.Layers.Items.All(x => x.Id != attach))
+                    {
+                        problems.Add($"camera “{id}” is attached to “{attach}”, which the project has no layer for");
+                        attach = null;
+                    }
+                    anim.AddCamera(id, rest, attach);
+                }
+                catch (Exception ex) { problems.Add($"camera “{id}”: {ex.Message}"); }
         var summary = $"{scene.Layers.Items.Count} layers";
         if (root["animation"] is JsonNode a && anim.Read(a, scene, out var s)) summary += " and " + s;
         if (problems.Count > 0) summary += $" ({problems.Count} could not load: {string.Join("; ", problems)})";
-        return new ProjectLoad(summary, problems, music);
+        return new ProjectLoad(summary, problems, music, (double?)root["animation"]?["duration"]);
     }
 
     /// <summary>

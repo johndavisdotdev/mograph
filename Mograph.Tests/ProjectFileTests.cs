@@ -47,6 +47,17 @@ public class ProjectFileTests
     }
 
     [Fact]
+    public void TheFilmsEnd_IsTheAnimationsDuration_NullWhenAbsent()
+    {
+        var root = Golden("hole-disk");
+        Assert.Equal(182, Open(root.DeepClone()).Load.End);
+        root["animation"]!["duration"] = 310.0;
+        Assert.Equal(310, Open(root.DeepClone()).Load.End);
+        root["animation"]!.AsObject().Remove("duration");
+        Assert.Null(Open(root).Load.End);
+    }
+
+    [Fact]
     public void Wormhole_ReadsAFreeWormholeAndItsMouths()
     {
         var (scene, _, load) = Open(Golden("wormhole"));

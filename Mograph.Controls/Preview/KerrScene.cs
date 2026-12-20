@@ -35,6 +35,9 @@ public readonly record struct KerrConstants(double Horizon, double Isco, double 
 
 public static class KerrMath
 {
+    /// <summary>The narrowest vertical field of view a camera may have, in degrees (a telephoto of a few arc-minutes of sky).</summary>
+    public const double MinFov = 0.1;
+
     const double D2R = Math.PI / 180;
 
     public static KerrConstants Constants(double a)
@@ -157,6 +160,6 @@ public static class KerrMath
         double Tan((double Time, KerrCamera C) a, (double Time, KerrCamera C) b, Func<KerrCamera, double> f) => (f(b.C) - f(a.C)) / Math.Max(1e-6, b.Time - a.Time) * h;
         double H(Func<KerrCamera, double> f) => h00 * f(k1.C) + h10 * Tan(k0, k2, f) + h01 * f(k2.C) + h11 * Tan(k1, k3, f);
         return new KerrCamera(new Vec3(H(c => c.Position.X), H(c => c.Position.Y), H(c => c.Position.Z)),
-            H(c => c.Yaw), Math.Clamp(H(c => c.Pitch), -89.5, 89.5), H(c => c.Roll), Math.Clamp(H(c => c.Fov), 10, 110));
+            H(c => c.Yaw), Math.Clamp(H(c => c.Pitch), -89.5, 89.5), H(c => c.Roll), Math.Clamp(H(c => c.Fov), MinFov, 110));
     }
 }

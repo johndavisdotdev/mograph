@@ -45,7 +45,7 @@ sealed class Session
         if (Lost > 0)
             throw new CliException($"{Path} has {Lost} layer(s) this version could not load, so it was not changed (writing it back would lose them):\n  - "
                 + string.Join("\n  - ", Load.Problems));
-        var json = ProjectFile.Write(Scene, Anim, Load.MusicPath, FilmClock.Fps, FilmClock.Duration).ToJsonString();
+        var json = ProjectFile.Write(Scene, Anim, Load.MusicPath, FilmClock.Fps, Load.End ?? FilmClock.Duration).ToJsonString();
         var target = output ?? Path;
         var tmp = target + ".tmp";
         File.WriteAllText(tmp, json);

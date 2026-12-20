@@ -218,7 +218,7 @@ static class ProjectCommands
         double V(string o, double now) => a.Get(o) is { } v ? Args.Number(v, o) : now;
         var pitch = V("--pitch", c.Pitch); var fov = V("--fov", c.Fov);
         if (pitch is < -89.5 or > 89.5) throw new UsageException($"--pitch {pitch} is out of range: -89.5 to 89.5 degrees");
-        if (fov is < 10 or > 110) throw new UsageException($"--fov {fov} is out of range: 10 to 110 degrees");
+        if (fov < KerrMath.MinFov || fov > 110) throw new UsageException(string.Create(CultureInfo.InvariantCulture, $"--fov {fov} is out of range: {KerrMath.MinFov} to 110 degrees"));
         s.Scene.Camera = new KerrCamera(pos, V("--yaw", c.Yaw), pitch, V("--roll", c.Roll), fov);
         if (s.Anim.HasCameraKeys) Console.Error.WriteLine("mograph: note: the camera is keyed, so its keys decide where it is over the film");
         s.Save(a.Get("--out"));

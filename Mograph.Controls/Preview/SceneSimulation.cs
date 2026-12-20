@@ -42,7 +42,7 @@ public sealed class SceneSimulation : IDisposable
     {
         _scene = scene; _anim = anim;
         scene.Prepare = Apply;
-        scene.CameraAt = t => anim.HasCameraKeys ? anim.CameraAt(t, scene.Camera) : scene.Camera;
+        scene.CameraAt = t => anim.HasCameraKeys ? anim.CameraAt(anim.ActiveCamera, t, scene.Camera) : scene.Camera;
         scene.SolvedLight = t => SolvedCurrent ? _solved!.LightData(t, camera: scene.LightCamera, bodyIds: scene.LightBodyIds) : null;
         // past positions for light that left long ago: free meshes from the simulation, the others from their keys
         scene.JumpedBetween = JumpedBetween;

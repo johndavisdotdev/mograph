@@ -19,6 +19,8 @@ public sealed class AnimatedProperty
     public bool Angle { get; init; }
     /// <summary>The layer this property belongs to, or null for the camera and black-hole settings.</summary>
     public string? LayerId { get; init; }
+    /// <summary>The camera this property belongs to: <c>main</c> on <c>cam.*</c>, the id on <c>cam.&lt;id&gt;.*</c> and <c>exposure.&lt;id&gt;</c>; null otherwise (the global exposure too).</summary>
+    public string? CameraId { get; init; }
     public string Id => Curve.Id;
 }
 
@@ -29,23 +31,92 @@ public sealed class SceneAnimation
     public IReadOnlyList<AnimationCurve> Curves => _curves ??= Properties.Select(p => p.Curve).ToList();
     List<AnimationCurve>? _curves;
 
-    static AnimatedProperty P(string id, string name, string unit, string color, Func<IRenderScene, double> get, Action<IRenderScene, double>? set = null, bool angle = false) =>
-        new() { Curve = new AnimationCurve { Id = id, Name = name, Unit = unit, Color = Color.Parse(color) }, Get = get, Set = set, Angle = angle };
+    /// <summary>The camera every project has; its curves are <c>cam.*</c> and the global <c>exposure</c>.</summary>
+    public const string MainCamera = "main";
+
+    static readonly System.Text.RegularExpressions.Regex IdPattern = new("^[a-z][a-z0-9_-]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    static AnimatedProperty P(string id, string name, string unit, string color, Func<IRenderScene, double> get, Action<IRenderScene, double>? set = null, bool angle = false, string? camera = null) =>
+        new() { Curve = new AnimationCurve { Id = id, Name = name, Unit = unit, Color = Color.Parse(color) }, Get = get, Set = set, Angle = angle, CameraId = camera };
+
+    // the seven camera components in curve order: id suffix, name, unit, colour, getter, angle
+    static readonly (string Part, string Name, string Unit, string Color, Func<IRenderScene, double> Get, bool Angle)[] Components =
+    [
+        ("x", "Position X", "M", "#ff6b5e", p => p.Camera.Position.X, false),
+        ("y", "Position Y", "M", "#6fd36f", p => p.Camera.Position.Y, false),
+        ("z", "Position Z", "M", "#5ea8ff", p => p.Camera.Position.Z, false),
+        ("yaw", "Yaw", "°", "#ffb347", p => p.Camera.Yaw, true),
+        ("pitch", "Pitch", "°", "#e58cff", p => p.Camera.Pitch, false),
+        ("roll", "Roll", "°", "#9ad0d0", p => p.Camera.Roll, true),
+        ("fov", "Field of view", "°", "#f2e36b", p => p.Camera.Fov, false),
+    ];
+
+    readonly List<string> _named = [];
+    readonly Dictionary<string, (KerrCamera Pose, string? Attach)> _rest = [];
+    string? _active;
 
     public SceneAnimation()
     {
         Properties =
         [
-            P("cam.x", "Position X", "M", "#ff6b5e", p => p.Camera.Position.X),
-            P("cam.y", "Position Y", "M", "#6fd36f", p => p.Camera.Position.Y),
-            P("cam.z", "Position Z", "M", "#5ea8ff", p => p.Camera.Position.Z),
-            P("cam.yaw", "Yaw", "°", "#ffb347", p => p.Camera.Yaw, angle: true),
-            P("cam.pitch", "Pitch", "°", "#e58cff", p => p.Camera.Pitch),
-            P("cam.roll", "Roll", "°", "#9ad0d0", p => p.Camera.Roll, angle: true),
-            P("cam.fov", "Field of view", "°", "#f2e36b", p => p.Camera.Fov),
+            .. Components.Select(c => P(CameraCurveId(MainCamera, c.Part), c.Name, c.Unit, c.Color, c.Get, angle: c.Angle, camera: MainCamera)),
             P("exposure", "Exposure", "EV", "#f2f2f4", p => p.Exposure, (p, v) => p.Exposure = v),
         ];
     }
+
+    // ── Named cameras ────────────────────────────────────────────────────────
+    /// <summary><c>["main"]</c> until a named camera exists; after that, the named ids in the order they were added.</summary>
+    public IReadOnlyList<string> CameraIds => _named.Count == 0 ? [MainCamera] : _named;
+
+    /// <summary>The camera the timeline, the preview and the film follow; the first named camera added becomes active.</summary>
+    public string ActiveCamera
+    {
+        get => _active ?? CameraIds[0];
+        set
+        {
+            if (!CameraIds.Contains(value))
+                throw new ArgumentException($"no camera “{value}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(value));
+            _active = value;
+        }
+    }
+
+    /// <summary>Layer id → the pose it gives a camera riding it: <c>(layerId, restPose, t)</c> is the world pose, or null when
+    /// that layer is not simulated. Set by the simulation.</summary>
+    public Func<string, KerrCamera, double, KerrCamera?>? Attach { get; set; }
+
+    /// <summary>The curve id of a camera's component: <c>cam.x</c> for <c>main</c>, <c>cam.orbit.x</c> otherwise; <c>exposure</c> or <c>exposure.orbit</c> for the exposure.</summary>
+    public static string CameraCurveId(string camera, string component) =>
+        component == "exposure" ? (camera == MainCamera ? "exposure" : $"exposure.{camera}")
+        : camera == MainCamera ? $"cam.{component}" : $"cam.{camera}.{component}";
+
+    /// <summary>Add a named camera: seven <c>cam.&lt;id&gt;.*</c> curves and <c>exposure.&lt;id&gt;</c>. <paramref name="rest"/> is the pose its unkeyed
+    /// components keep; with <paramref name="attach"/> it is an offset and orientation in that layer's body axes.</summary>
+    public void AddCamera(string id, KerrCamera rest, string? attach = null)
+    {
+        if (!IdPattern.IsMatch(id)) throw new ArgumentException($"“{id}” is not a camera id: lower-case letters, digits, - and _, starting with a letter", nameof(id));
+        if (id == MainCamera || _named.Contains(id)) throw new ArgumentException($"there is already a camera “{id}”", nameof(id));
+        foreach (var c in Components)
+            Properties.Add(P(CameraCurveId(id, c.Part), $"{id} · {c.Name}", c.Unit, c.Color, c.Get, angle: c.Angle, camera: id));
+        Properties.Add(P(CameraCurveId(id, "exposure"), $"{id} · Exposure", "EV", "#f2f2f4", p => p.Exposure, (p, v) => p.Exposure = v, camera: id));
+        _curves = null;
+        _named.Add(id);
+        _rest[id] = (rest, attach);
+        if (_named.Count == 1) _active = id;
+    }
+
+    /// <summary>Remove every named camera and their curves (a project being read over this one); the camera is <c>main</c> again.</summary>
+    public void ClearCameras()
+    {
+        Properties.RemoveAll(p => p.CameraId is { } c && c != MainCamera);
+        _named.Clear(); _rest.Clear(); _active = null; _curves = null;
+    }
+
+    /// <summary>A named camera's pose as the file holds it: the fallback for its unkeyed components.</summary>
+    public KerrCamera RestOf(string id) =>
+        _rest.TryGetValue(id, out var r) ? r.Pose : throw new ArgumentException($"no named camera “{id}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(id));
+
+    /// <summary>The layer a camera rides, or null.</summary>
+    public string? AttachedTo(string id) => _rest.TryGetValue(id, out var r) ? r.Attach : null;
 
     public AnimatedProperty this[string id] => Properties.First(p => p.Id == id);
     public AnimatedProperty? Find(string id) => Properties.FirstOrDefault(p => p.Id == id);
@@ -94,7 +165,8 @@ public sealed class SceneAnimation
 
     public bool IsKeyed(Layer layer, LayerParam p) => Find(CurveId(layer, p)) is { Curve.Keys.Count: > 0 };
     public bool HasKeys => Curves.Any(c => c.Keys.Count > 0);
-    public bool HasCameraKeys => Properties.Any(p => p.Set is null && p.Curve.Keys.Count > 0);
+    /// <summary>True when the active camera has a keyed component or rides a layer.</summary>
+    public bool HasCameraKeys => AttachedTo(ActiveCamera) is not null || Properties.Any(p => p.Set is null && p.CameraId == ActiveCamera && p.Curve.Keys.Count > 0);
 
     /// <summary>Key one property at a time with its current value.</summary>
     public CurveKey Key(AnimatedProperty prop, double time, double value)
@@ -107,18 +179,33 @@ public sealed class SceneAnimation
         return prop.Curve.SetKey(time, value);
     }
 
-    /// <summary>Key all seven camera components (the K key).</summary>
+    /// <summary>Key all seven components of the active camera (the K key).</summary>
     public void KeyCamera(double time, IRenderScene preview)
     {
-        foreach (var p in Properties.Where(p => p.Set is null)) Key(p, time, p.Get(preview));
+        foreach (var p in Properties.Where(p => p.Set is null && p.CameraId == ActiveCamera)) Key(p, time, p.Get(preview));
     }
 
-    /// <summary>The camera the curves give at a film time (unkeyed properties keep <paramref name="now"/>'s values).</summary>
-    public KerrCamera CameraAt(double time, KerrCamera now)
+    /// <summary>
+    /// A camera at a film time. Unkeyed components keep <paramref name="now"/>'s values for <c>main</c> and the camera's
+    /// rest pose for a named one. An attached camera's keys are a pose relative to its layer's body; the layer's
+    /// <see cref="Attach"/> hook turns that into the world pose (the rest pose itself when the layer is not simulated).
+    /// </summary>
+    public KerrCamera CameraAt(string camera, double time, KerrCamera now)
     {
-        double V(string id, double fallback) { var c = this[id].Curve; return c.Keys.Count > 0 ? c.Evaluate(time) : fallback; }
-        return new KerrCamera(new Vec3(V("cam.x", now.Position.X), V("cam.y", now.Position.Y), V("cam.z", now.Position.Z)),
-            V("cam.yaw", now.Yaw), Math.Clamp(V("cam.pitch", now.Pitch), -89.5, 89.5), V("cam.roll", now.Roll), Math.Clamp(V("cam.fov", now.Fov), 10, 110));
+        if (camera != MainCamera && !_named.Contains(camera))
+            throw new ArgumentException($"no camera “{camera}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(camera));
+        var f = camera == MainCamera ? now : RestOf(camera);
+        double V(string part, double fallback) { var c = this[CameraCurveId(camera, part)].Curve; return c.Keys.Count > 0 ? c.Evaluate(time) : fallback; }
+        var keyed = new KerrCamera(new Vec3(V("x", f.Position.X), V("y", f.Position.Y), V("z", f.Position.Z)),
+            V("yaw", f.Yaw), Math.Clamp(V("pitch", f.Pitch), -89.5, 89.5), V("roll", f.Roll), Math.Clamp(V("fov", f.Fov), KerrMath.MinFov, 110));
+        return AttachedTo(camera) is { } layer && Attach?.Invoke(layer, keyed, time) is { } world ? world : keyed;
+    }
+
+    /// <summary>The exposure for a camera at a film time: its own <c>exposure.&lt;camera&gt;</c> if keyed, else the global one if keyed, else <paramref name="now"/>.</summary>
+    public double ExposureAt(string camera, double time, double now)
+    {
+        if (Find(CameraCurveId(camera, "exposure")) is { Curve.Keys.Count: > 0 } own) return own.Curve.Evaluate(time);
+        return Find("exposure") is { Curve.Keys.Count: > 0 } global ? global.Curve.Evaluate(time) : now;
     }
 
     /// <summary>A layer parameter's keyed value at a film time, or null when it has no keys.</summary>
@@ -128,9 +215,10 @@ public sealed class SceneAnimation
     /// <summary>Drive the scene from the curves at a time; properties without keys keep their current values.</summary>
     public void Apply(double time, IRenderScene preview)
     {
-        foreach (var p in Properties.Where(p => p.Set is not null && p.Curve.Keys.Count > 0)) p.Set!(preview, p.Curve.Evaluate(time));
+        foreach (var p in Properties.Where(p => p.Set is not null && p.CameraId is null && p.Curve.Keys.Count > 0)) p.Set!(preview, p.Curve.Evaluate(time));
+        if (Find(CameraCurveId(ActiveCamera, "exposure")) is { Curve.Keys.Count: > 0 } ex && ex.CameraId is not null) ex.Set!(preview, ex.Curve.Evaluate(time));
         if (!HasCameraKeys) return;
-        var cam = CameraAt(time, preview.Camera);
+        var cam = CameraAt(ActiveCamera, time, preview.Camera);
         preview.Camera = preview.Spacetime is null ? cam : KerrMath.KeepOutside(cam, preview.Spin);
     }
 
@@ -264,15 +352,13 @@ public sealed class SceneAnimation
         public sealed record State(KerrCamera Camera, double Spin, double DiskOuter, double Temperature, double Exposure, double DiskRate);
         public State At(SceneAnimation a, double t)
         {
-            double V(string id, double fallback) { var c = a[id].Curve; return c.Keys.Count > 0 ? c.Evaluate(t) : fallback; }
             // the spacetime layer's parameters, keyed or not (0 in the flat scene)
             var st = preview.Spacetime;
             double L(string name) => st is null ? 0 : a.Find($"layer.{st.Id}.p.{name}.0") is { } p && p.Curve.Keys.Count > 0 ? p.Curve.Evaluate(t) : Field(preview, name, 0);
             var c0 = preview.Camera;
             var spin = Math.Clamp(L("spin"), 0, 0.998);
-            var cam = new KerrCamera(new Vec3(V("cam.x", c0.Position.X), V("cam.y", c0.Position.Y), V("cam.z", c0.Position.Z)),
-                V("cam.yaw", c0.Yaw), Math.Clamp(V("cam.pitch", c0.Pitch), -89.5, 89.5), V("cam.roll", c0.Roll), Math.Clamp(V("cam.fov", c0.Fov), 10, 110));
-            return new State(st is null ? cam : KerrMath.KeepOutside(cam, spin), spin, L("diskOuter"), L("temperature"), V("exposure", preview.Exposure), L("diskRate"));
+            var cam = a.CameraAt(a.ActiveCamera, t, c0);
+            return new State(st is null ? cam : KerrMath.KeepOutside(cam, spin), spin, L("diskOuter"), L("temperature"), a.ExposureAt(a.ActiveCamera, t, preview.Exposure), L("diskRate"));
         }
 
         public static double Field(IRenderScene p, string name, double fallback) => p.Spacetime?.Fields.FirstOrDefault(f => f.Name == name)?.Values[0] ?? fallback;
