@@ -35,7 +35,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
 
     static D3 Step(D3 q, D3 e, double radians) => (q * Math.Cos(radians) + e * Math.Sin(radians)).Normalized;
 
-    static double H(D3 q, double fp, bool erode) => HalogenTerrain.GroundAt(W, q, fp, erode, erode).Km;
+    static double H(D3 q, double fp, bool erode) => HalogenTerrain.GroundAt(W, q, fp, erode).Km;
 
     /// <summary>The footprint the gradient's own field is band-limited to (38.8 km).</summary>
     static double CoarseFp => HalogenErosion.GradFp;
@@ -110,7 +110,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
         for (var i = 0; i < 2000; i++)
         {
             var q = RandomDir(rng);
-            var g = HalogenTerrain.GroundAt(W, q, 1e-5, true, true).GradKm;
+            var g = HalogenTerrain.GroundAt(W, q, 1e-5, true).GradKm;
             if (g.Length == 0) continue;
             worstRadial = Math.Max(worstRadial, Math.Abs(D3.Dot(g, q)) / g.Length);
             slopes.Add(g.Length / R);
@@ -139,7 +139,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
         int n = 0, cut = 0;
         for (var i = 0; i < 4000; i++)
         {
-            var d = HalogenTerrain.GroundAt(W, RandomDir(rng), 1e-6, true, true).ErosionKm;
+            var d = HalogenTerrain.GroundAt(W, RandomDir(rng), 1e-6, true).ErosionKm;
             lo = Math.Min(lo, d); hi = Math.Max(hi, d); sum += d; n++;
             if (d < -1e-6) cut++;
         }
@@ -159,12 +159,12 @@ public class HalogenErosionTests(ITestOutputHelper log)
         // published altitude fade, Ruling BH — takes them out of a closed basin's floor, where nothing drains and so
         // nothing cuts. And the base-level guard takes them out within reach of the lowest height the field may reach,
         // which is what keeps the field's bound a bound by construction.
-        Assert.Equal(0, HalogenErosion.Weight(W, 0, 0, 0, true));                        // no slope, no gully
+        Assert.Equal(0, HalogenErosion.Weight(W, 0, 0, 0));                        // no slope, no gully
         Assert.Equal(0, HalogenErosion.Fade(HalogenErosion.BasinKm, HalogenErosion.FloorKm));
         Assert.Equal(0, HalogenErosion.Fade(0, 0));
         Assert.Equal(1, HalogenErosion.Fade(0, HalogenErosion.FloorKm));
         Assert.True(HalogenErosion.Fade(HalogenErosion.BasinKm * .5, HalogenErosion.FloorKm) is > .4 and < .6);
-        Assert.Equal(0, HalogenErosion.DeltaKm(W, new D3(0, 0, 1), 0, -W.RiftKm - 1, true, out _));
+        Assert.Equal(0, HalogenErosion.DeltaKm(W, new D3(0, 0, 1), 0, -W.RiftKm - 1, out _));
 
         var rng = new Random(9091);
         var plane = HalogenErosion.Of(W);
@@ -173,7 +173,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
         for (var i = 0; i < 3000; i++)
         {
             var q = RandomDir(rng);
-            var d = Math.Abs(HalogenTerrain.GroundAt(W, q, 1e-6, true, true).ErosionKm);
+            var d = Math.Abs(HalogenTerrain.GroundAt(W, q, 1e-6, true).ErosionKm);
             var depth = plane.At(q);
             deepest = Math.Max(deepest, depth);
             if (depth > HalogenErosion.BasinKm) { inBasins += d; basins++; } else if (depth <= 0) { onFreeGround += d; free++; }
@@ -187,38 +187,116 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
-    public void Erosion_TapersWithTheFootprint_SoTheMarchPaysForItOnlyNearTheGround()
+    public void Erosion_SkipsTheGradientPass_WhereNoGullyCanSurvive()
     {
-        // the deliverable's cost control, as a curve. Two laws multiply: the band limit every octave fades by (its cells
-        // against the footprint), which keeps the field one function of the footprint, and the taper, which drops an
-        // octave once its own relief has fallen under a few footprints. A shadow ray carries pix = 1e-3 (looksTransmit),
-        // 1.8 times a 1080p pixel, so it reaches zero octaves nearer the camera than the frame ray beside it — and when
-        // no octave survives, the gradient pass is not run at all, which is where the saving is.
+        // The gradient pass is the filter's cost, so the two places where no gully can be laid are decided before it.
+        // Where the band limit has closed every octave (the coarsest's cells under 1.25 footprints, 4.6 km), and where the
+        // ground lies at least BasinKm under its local base level, which zeroes the fade whatever the land height is — so
+        // even a land height the fade could not read (NaN) leaves the gradient pass unrun there. Ruling BJ (iii), (iv).
+        var rng = new Random(7130);
+        var plane = HalogenErosion.Of(W);
+        D3 steep = default, basin = default;
+        while (steep.Length == 0 || basin.Length == 0)
+        {
+            var q = RandomDir(rng);
+            var g = HalogenTerrain.GroundAt(W, q, 1e-6, true);
+            if (steep.Length == 0 && g.GradKm.Length / R > .1 && g.ErosionKm != 0) steep = q;
+            if (basin.Length == 0 && plane.At(q) >= HalogenErosion.BasinKm) basin = q;
+        }
+        var closed = 2 / (2.5 * HalogenErosion.PowFrom) * 1.0001;
+        Assert.Equal(0, HalogenErosion.Band(0, closed));
+        Assert.Equal(0, HalogenErosion.DeltaKm(W, steep, closed, HalogenTerrain.GroundAt(W, steep, closed, false).LandKm,
+            out var g1));
+        Assert.Equal(default, g1);                                                       // the gradient pass never ran
+        Assert.Equal(0, HalogenErosion.DeltaKm(W, basin, 1e-6, double.NaN, out var g2));
+        Assert.Equal(default, g2);
+        Assert.Equal(0, HalogenErosion.DeltaKm(W, basin, 1e-6, 5, out var g3));
+        Assert.Equal(default, g3);
+    }
+
+    [Fact]
+    public void Erosion_DoesNotMoveWithTheCamera_ButForTheBandLimit()
+    {
+        // Ruling BJ. A gully is seen by its shading: its slope a/λ does not depend on the distance, and its width λ stays
+        // resolved until its cells fall under the footprint. So the only law by which the filter changes with the
+        // footprint is the band limit every octave of this terrain fades by: the weight is the band times a factor that
+        // does not see the footprint at all, and wherever the bands are whole the carve is the carve at the camera. A
+        // distance taper (Task 5b's first round) failed both, and showed as a smooth band travelling with the camera.
+        double[] slopes = [.001, .005, .02, .05, .1, .2, .35, .6];
+        double[] fps = [0, 1e-9, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1.5e-3];
+        for (var j = 0; j < HalogenErosion.Octaves; j++)
+            foreach (var slope in slopes)
+            {
+                var near = HalogenErosion.Weight(W, j, 0, slope);
+                foreach (var fp in fps)
+                    Assert.Equal(HalogenErosion.Band(j, fp) * near, HalogenErosion.Weight(W, j, fp, slope), 12);
+            }
+        // the footprint at which even the finest octave's band is still whole: 136 m
+        var whole = 1 / (2.5 * HalogenErosion.PowFrom * Math.Pow(HalogenTerrain.Lacunarity, HalogenErosion.Octaves - 1));
+        Assert.Equal(1, HalogenErosion.Band(HalogenErosion.Octaves - 1, whole), 9);
+
         var rng = new Random(4242);
         var qs = new List<D3>();
         while (qs.Count < 300)
         {
             var q = RandomDir(rng);
-            if (HalogenTerrain.GroundAt(W, q, 1e-6, true, true).GradKm.Length / R > .05) qs.Add(q);
+            if (HalogenTerrain.GroundAt(W, q, 1e-6, true).GradKm.Length / R > .05) qs.Add(q);
         }
-        log.WriteLine("  footprint   octaves   |delta| mean   (300 sloped places)");
-        var last = int.MaxValue;
-        foreach (var fpM in (double[])[.5, 5, 50, 500, 5000, 50000])
+        log.WriteLine($"  footprint   octaves   |delta| mean   (300 sloped places; every band whole up to {whole * R * 1000:0} m)");
+        var means = new List<double>();
+        foreach (var fpM in (double[])[.5, 5, 50, 136, 500, 5000, 50000])
         {
             var fp = fpM / 1000 / R;
             double oct = 0, mag = 0;
             foreach (var q in qs)
             {
-                var g = HalogenTerrain.GroundAt(W, q, 1e-6, true, true).GradKm;
-                oct += HalogenErosion.OctavesAt(W, fp, g.Length / R);
-                mag += Math.Abs(HalogenTerrain.GroundAt(W, q, fp, true, true).ErosionKm);
+                var t = HalogenTerrain.GroundAt(W, q, fp, true);
+                oct += HalogenErosion.OctavesAt(W, fp, HalogenTerrain.GroundAt(W, q, 1e-6, true).GradKm.Length / R);
+                mag += Math.Abs(t.ErosionKm);
             }
-            log.WriteLine($" {fpM,10:0} m   {oct / qs.Count,5:0.00}   {mag / qs.Count * 1000,10:0.0} m");
-            var here = (int)Math.Ceiling(oct / qs.Count);
-            Assert.True(here <= last, "the octave count must not rise with the footprint");
-            last = here;
+            log.WriteLine($" {fpM,10:0.0} m   {oct / qs.Count,5:0.00}   {mag / qs.Count * 1000,10:0.0} m");
+            means.Add(mag / qs.Count);
         }
+        // up to the bands' edge the carve is the near one (the land under it moves a little with the footprint — its
+        // strata fade — and the base-level guard reads that, so not to the last bit)
+        for (var i = 1; i < 4; i++) Assert.True(Math.Abs(means[i] - means[0]) <= 1e-3 * means[0], $"{means[i]} against {means[0]}");
         Assert.Equal(0, HalogenErosion.OctavesAt(W, 50000d / 1000 / R, .3));
+    }
+
+    [Fact]
+    public void Erosion_SkipsLevelGround_ByAnAmplitudeFloor()
+    {
+        // The floor that replaces the taper's other job: a view-independent fade in absolute height, between AmpLoKm and
+        // AmpHiKm, so an octave too shallow to tilt the ground visibly is not laid, and level ground lays none at all.
+        // The floor must sit under what can be seen: at its top a groove of the finest octave tilts the ground by
+        // Lift·a·Phase/λ, and under a sun 30° up a tilt δ moves n·l by up to δ/sin 30° of itself — 0.2° is 0.7%, about
+        // two grey levels of a mid-tone. Above that the floor would be cutting grooves the frame could show.
+        var lam = HalogenErosion.WavelengthKm(W);
+        for (var j = 0; j < HalogenErosion.Octaves; j++)
+        {
+            double SlopeFor(double aKm) => aKm / (HalogenErosion.Depth * lam * Math.Pow(HalogenErosion.Gain, j));
+            Assert.Equal(0, HalogenErosion.Weight(W, j, 0, SlopeFor(HalogenErosion.AmpLoKm * .999)));
+            Assert.Equal(1, HalogenErosion.Weight(W, j, 0, SlopeFor(HalogenErosion.AmpHiKm * 1.001)), 9);
+            var mid = HalogenErosion.Weight(W, j, 0, SlopeFor((HalogenErosion.AmpLoKm + HalogenErosion.AmpHiKm) / 2));
+            Assert.True(mid is > .4 and < .6, $"octave {j}: {mid} halfway through the floor");
+        }
+        var finest = HalogenErosion.Lift * HalogenErosion.AmpHiKm * HalogenErosion.Phase
+            / (lam / Math.Pow(HalogenTerrain.Lacunarity, HalogenErosion.Octaves - 1));
+        var tilt = Math.Abs(Math.Atan(finest)) * 180 / Math.PI;
+        log.WriteLine($" at the floor's top the finest octave's grooves tilt the ground by {tilt:0.00}°, the coarsest's by "
+            + $"{Math.Abs(Math.Atan(HalogenErosion.Lift * HalogenErosion.AmpHiKm * HalogenErosion.Phase / lam)) * 180 / Math.PI:0.000}°");
+        Assert.True(tilt <= .25, $"the floor's top lets the finest octave go at a {tilt:0.00}° tilt — visible, so not a floor");
+
+        // how much of the planet that is: the octaves laid at the camera, over random land
+        var rng = new Random(5150);
+        var counts = new int[HalogenErosion.Octaves + 1];
+        for (var i = 0; i < 2000; i++)
+        {
+            var q = RandomDir(rng);
+            counts[HalogenErosion.OctavesAt(W, 0, HalogenTerrain.GroundAt(W, q, 1e-6, true).GradKm.Length / R)]++;
+        }
+        log.WriteLine($" octaves laid at the camera, over 2000 places: {string.Join(", ", counts.Select((c, n) => $"{n}: {c / 20.0:0.0}%"))}");
+        Assert.True(counts[0] > 0, "some ground is level enough to skip");
     }
 
     // ───────────────────── the objective terrain statistics (Ruling AM) ─────────────────────
@@ -247,7 +325,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
         var (e, _) = Frame(q);
         var fp = arcKm / n / R;
         var h = new double[n];
-        Parallel.For(0, n, i => h[i] = HalogenTerrain.GroundAt(W, Step(q, e, (i - n * .5) * arcKm / n / R), fp, true, true).ErosionKm);
+        Parallel.For(0, n, i => h[i] = HalogenTerrain.GroundAt(W, Step(q, e, (i - n * .5) * arcKm / n / R), fp, true).ErosionKm);
         return h;
     }
 
@@ -400,15 +478,21 @@ public class HalogenErosionTests(ITestOutputHelper log)
         const int n = 8192;
         const double arcKm = 800;
         const double promKm = .1;
-        double Count(bool erode)
+        (double Prominent, double Monotone) Count(bool erode)
         {
             var r2 = new Random(4404);
-            double v = 0;
-            for (var t = 0; t < 8; t++) v += Minima(Transect(r2, n, arcKm, erode), promKm);
-            return v / (8 * arcKm);
+            double v = 0, m = 0;
+            for (var t = 0; t < 8; t++)
+            {
+                var h = Transect(r2, n, arcKm, erode);
+                v += Minima(h, promKm);
+                m += Minima(h, promKm, monotone: true);
+            }
+            return (v / (8 * arcKm), m / (8 * arcKm));
         }
-        var before = Count(false);
-        var after = Count(true);
+        var (before, monoBefore) = Count(false);
+        var (after, monoAfter) = Count(true);
+        log.WriteLine($" (counted as the rise of each wall to its first crest instead: {monoBefore:0.0000} before, {monoAfter:0.0000} after)");
         log.WriteLine($" valleys of at least {promKm * 1000:0} m prominence per km of transect: {before:0.0000} before, "
             + $"{after:0.0000} after ({100 * (after / before - 1):+0.0;-0.0}%) — a drainage density near {before / 2:0.0000} "
             + $"and {after / 2:0.0000} km⁻¹, against the 1–20 km⁻¹ that Tucker et al. report for fluvial landscapes");
@@ -438,8 +522,8 @@ public class HalogenErosionTests(ITestOutputHelper log)
                 for (var i = 0; i < wd; i++)
                 {
                     var q = HalogenLakes.Direction(wd, ht, i, j);
-                    hb[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, false, true).Km;
-                    ha[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, true, false).Km;
+                    hb[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, false).Km;
+                    ha[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, true).Km;
                 }
             });
             double pb = 0, pa = 0, mb = 0, ma = 0;
@@ -469,17 +553,35 @@ public class HalogenErosionTests(ITestOutputHelper log)
 
     [Fact]
     [System.Runtime.Versioning.SupportedOSPlatform("macos")]
-    public void GpuGradient_MatchesTheTwin()
+    public void GpuGradient_MatchesTheTwin_OnThePrecisePath()
     {
-        // The gradient-returning height, shader against twin (halEroGrad against HalogenTerrain.LandGradient), and the
-        // delta it drives. Its bound is set from this measurement and is not a widened one: the gradient's relative
-        // parity is what it is because the shader accumulates it in float and the twin in double, and the land
-        // composition's own chain rule amplifies a last-bit difference in its inputs by some hundreds — its terms run to
-        // 2·10⁴ km per radian and cancel to about 10³. See the task report: this is the cause of the three parity tests
-        // that Task 5b leaves red, and it is reported rather than papered over.
+        // Anchored and under halPreciseFp — what halHeightKmD serves, and so what the 1 mm height parity, the two-anchor
+        // test and the 1 cm hit test all read. The land composition's chain rule cancels its layers' contributions by up
+        // to 24 times, and a last-bit difference in its inputs (the noise sums, the octave coordinates) is amplified by
+        // that much: measured in the twin, one float rounding on each input moves |∇h| by 1.5e-5 at worst, whatever the
+        // grouping (Ruling BI; the task report, §9). So on this path the gradient pass is df64, the basin depth is read
+        // from the anchor's own latitude and longitude in df64, and the bounds are half the height bound: 0.5 mm of
+        // delta, the gradient to a part in a million, and the depth the fade reads to a centimetre.
+        GradientParity(fp: 1e-7, mode: 0, gradBound: 1e-6, deltaBoundMm: .5, depthBoundKm: .01e-3);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    public void GpuGradient_MatchesTheTwin_OnTheFloatPath()
+    {
+        // Everywhere else the gradient pass stays in float (Ruling BI), and its parity is what float gives: the bounds
+        // here are Task 5b's first measurement with headroom. At a 340 m footprint, where the band limit has closed part
+        // of the ladder, so the two sides must also agree about the band.
+        GradientParity(fp: 1e-4, mode: 1, gradBound: 2e-4, deltaBoundMm: 100, depthBoundKm: .3e-3);
+    }
+
+    /// <summary>The gradient-returning height, shader against twin (halEroGrad/halEroGradD against
+    /// HalogenTerrain.LandGradient), and the delta it drives, at 400 anchored places on the ground. Mode as
+    /// halogen_grad_probe's: 0 as the heights choose, 1 float.</summary>
+    void GradientParity(double fp, int mode, double gradBound, double deltaBoundMm, double depthBoundKm)
+    {
         var rng = new Random(4711);
         var plane = HalogenErosion.Of(W);
-        const double fp = 1e-7;
         const int n = 400;
         var qs = new List<D3>();
         var worlds = new List<GpuWorld>();
@@ -487,13 +589,13 @@ public class HalogenErosionTests(ITestOutputHelper log)
         for (var i = 0; i < n; i++)
         {
             var q = RandomDir(rng);
-            var p = q * (1 + HalogenTerrain.GroundAt(W, q, fp, true, true).Km / R);
-            var gw = HalogenTerrainTests.WorldAt(q * (1 + (HalogenTerrain.GroundAt(W, q, 1e-6, true, true).Km + 1) / R));
+            var p = q * (1 + HalogenTerrain.GroundAt(W, q, fp, true).Km / R);
+            var gw = HalogenTerrainTests.WorldAt(q * (1 + (HalogenTerrain.GroundAt(W, q, 1e-6, true).Km + 1) / R));
             var a = new D3(gw.Anchor.X, gw.Anchor.Y, gw.Anchor.Z);
             var rel = new D3((float)(p - a).X, (float)(p - a).Y, (float)(p - a).Z);
             worlds.Add(gw);
             input.Add(new System.Numerics.Vector4((float)rel.X, (float)rel.Y, (float)rel.Z, (float)fp));
-            input.Add(new System.Numerics.Vector4(1, i, 1, 0));
+            input.Add(new System.Numerics.Vector4(1, i, mode, 0));
             qs.Add((rel + a).Normalized);
         }
         foreach (var probe in HalogenTerrainTests.Probes())
@@ -506,7 +608,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
                 double worstDepth = 0, worstSoft = 0;
                 for (var i = 0; i < n; i++)
                 {
-                    var t = HalogenTerrain.GroundAt(W, qs[i], fp, true, true);
+                    var t = HalogenTerrain.GroundAt(W, qs[i], fp, true);
                     HalogenTerrain.LandGradient(W, qs[i], fp, out var soft);
                     worstSoft = Math.Max(worstSoft, Math.Abs(gr[i].SoftKm - soft));
                     worstDepth = Math.Max(worstDepth, Math.Abs(gr[i].DepthKm - plane.At(qs[i])));
@@ -514,20 +616,20 @@ public class HalogenErosionTests(ITestOutputHelper log)
                     if (t.ErosionKm != 0) relD.Add(Math.Abs(gr[i].DeltaKm - t.ErosionKm) * 1e6);      // mm
                 }
                 relG.Sort(); relD.Sort();
-                log.WriteLine($"{probe}: |∇h| relative to the twin — median {relG[relG.Count / 2]:0.0e+0}, "
-                    + $"99th {relG[(int)(relG.Count * .99)]:0.0e+0}, worst {relG[^1]:0.0e+0} ({relG.Count} places)");
-                log.WriteLine($"{probe}: |delta − twin's delta| — median {relD[relD.Count / 2]:0.000} mm, "
-                    + $"99th {relD[(int)(relD.Count * .99)]:0.000} mm, worst {relD[^1]:0.000} mm ({relD.Count} carved)");
-                log.WriteLine($"{probe}: the gradient's own field worst {worstSoft * 1000:0.000} m; the basin depth the fade "
-                    + $"reads, worst {worstDepth * 1000:0.000} m (the plane is the same floats on both sides, so this is the "
-                    + "float latitude and longitude the shader indexes it by)");
-                Assert.True(relG[^1] < 2e-4, $"{probe}: |∇h| worst relative parity {relG[^1]:0.0e+0}");
-                // The delta's bound is absolute, in millimetres, and not relative: the relative figure is meaningless
-                // where the taper or the fade has all but closed the carve, and it is the absolute height difference that
-                // a march and a normal actually see. 100 mm is this measurement with headroom, and it is the finding the
-                // report leads with — the three parity tests Task 5b leaves red are all this one number.
-                Assert.True(relD[^1] < 100, $"{probe}: the delta's worst parity {relD[^1]:0.000} mm");
-                Assert.True(worstDepth < .3e-3, $"{probe}: the basin depth differs by {worstDepth * 1000:0.000} m");
+                log.WriteLine($"{probe}, fp {fp:0e+0}, mode {mode}: |∇h| relative to the twin — median "
+                    + $"{relG[relG.Count / 2]:0.0e+0}, 99th {relG[(int)(relG.Count * .99)]:0.0e+0}, worst {relG[^1]:0.0e+0} "
+                    + $"({relG.Count} places)");
+                log.WriteLine($"{probe}: |delta − twin's delta| — median {relD[relD.Count / 2]:0.0000} mm, "
+                    + $"99th {relD[(int)(relD.Count * .99)]:0.0000} mm, worst {relD[^1]:0.0000} mm ({relD.Count} carved)");
+                log.WriteLine($"{probe}: the gradient's own field worst {worstSoft * 1000:0.000000} m; the basin depth the "
+                    + $"fade reads, worst {worstDepth * 1000:0.000} m (the same floats on both sides, indexed by a float "
+                    + "latitude and longitude on the float path and from the anchor's own in df64 on the precise one)");
+                Assert.True(relG[^1] < gradBound, $"{probe}: |∇h| worst relative parity {relG[^1]:0.0e+0}");
+                // The delta's bound is absolute, in millimetres: the relative figure is meaningless where the band or the
+                // fade has all but closed the carve, and it is the absolute height difference that a march and a normal
+                // actually see.
+                Assert.True(relD[^1] < deltaBoundMm, $"{probe}: the delta's worst parity {relD[^1]:0.0000} mm");
+                Assert.True(worstDepth < depthBoundKm, $"{probe}: the basin depth differs by {worstDepth * 1000:0.000} m");
             }
     }
 
@@ -535,16 +637,29 @@ public class HalogenErosionTests(ITestOutputHelper log)
 
     /// <summary>Local minima of a series whose prominence — the smaller of the two climbs out of them — is at least
     /// <paramref name="prom"/>.</summary>
-    static int Minima(double[] h, double prom)
+    /// <summary>Local minima of a transect whose topographic prominence is at least <paramref name="prom"/>: from the
+    /// minimum, walk each way until the ground first goes lower than it (or the transect ends); the highest point passed
+    /// is that side's col, and the lower of the two cols, less the minimum, is the prominence — the depth of water the
+    /// valley holds along this line. <paramref name="monotone"/> counts instead the rise of each wall to its first
+    /// crest, which is what this test used to count: a gully on the wall stops that walk however deep the valley.</summary>
+    static int Minima(double[] h, double prom, bool monotone = false)
     {
         var n = 0;
         for (var i = 1; i < h.Length - 1; i++)
         {
             if (h[i] > h[i - 1] || h[i] >= h[i + 1]) continue;
-            double left = 0, right = 0;
-            for (var j = i - 1; j >= 0 && h[j] >= h[j + 1]; j--) left = h[j] - h[i];
-            for (var j = i + 1; j < h.Length && h[j] >= h[j - 1]; j++) right = h[j] - h[i];
-            if (Math.Min(left, right) >= prom) n++;
+            double left = h[i], right = h[i];
+            if (monotone)
+            {
+                for (var j = i - 1; j >= 0 && h[j] >= h[j + 1]; j--) left = h[j];
+                for (var j = i + 1; j < h.Length && h[j] >= h[j - 1]; j++) right = h[j];
+            }
+            else
+            {
+                for (var j = i - 1; j >= 0 && h[j] >= h[i]; j--) left = Math.Max(left, h[j]);
+                for (var j = i + 1; j < h.Length && h[j] >= h[i]; j++) right = Math.Max(right, h[j]);
+            }
+            if (Math.Min(left, right) - h[i] >= prom) n++;
         }
         return n;
     }

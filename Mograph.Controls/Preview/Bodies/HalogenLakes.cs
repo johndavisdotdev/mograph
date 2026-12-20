@@ -122,16 +122,16 @@ public static class HalogenLakes
     }
 
     /// <summary>The world's heights on the grid, at a footprint of one cell, from the twin — the same numbers the shader
-    /// marches, except that the erosion filter's distance taper is left off (see
-    /// <see cref="HalogenTerrain.GroundAt"/>): the taper is a renderer cost device and drops every gully at this
-    /// footprint, and what this grid is for is the drainage of the eroded field.</summary>
+    /// marches at that footprint, the eroded field and all (see <see cref="HalogenTerrain.GroundAt"/>). At the default
+    /// grid's cell, 5.9 km, the band limit has closed every gully octave (they close from 4.6 km), so the lakes stand in
+    /// the field the gullies are cut into and not in the gullies.</summary>
     public static float[] Heights(HalogenWorld w, int width, int height)
     {
         var fp = Footprint(height);
         var hs = new float[width * height];
         Parallel.For(0, height, j =>
         {
-            for (var i = 0; i < width; i++) hs[j * width + i] = (float)HalogenTerrain.GroundAt(w, Direction(width, height, i, j), fp, true, false).Km;
+            for (var i = 0; i < width; i++) hs[j * width + i] = (float)HalogenTerrain.GroundAt(w, Direction(width, height, i, j), fp, true).Km;
         });
         return hs;
     }

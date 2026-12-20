@@ -315,12 +315,13 @@ public class HalogenLakesTests(ITestOutputHelper log)
 
         var g = HalogenPack.Pack(W, 3100);
         g.Lake = new LookInfo { X = 0, Y = m.Width, Z = m.Height, W = 0 };
+        // the ground's altitude handed over as it is: a float point at the surface carries its own only to 0.40 m, an
+        // ulp of its length, and the bound below is a tenth of a metre
         var input = new List<Vector4>();
         for (var k = 0; k < qs.Count; k++)
         {
-            var p = qs[k] * (1 + hs[k] / R);
-            input.Add(new Vector4((float)p.X, (float)p.Y, (float)p.Z, 0));
-            input.Add(new Vector4(0, 0, 0, 0));
+            input.Add(new Vector4((float)qs[k].X, (float)qs[k].Y, (float)qs[k].Z, (float)hs[k]));
+            input.Add(new Vector4(0, 1, 0, 0));
         }
 
         foreach (var probe in HalogenTerrainTests.Probes())

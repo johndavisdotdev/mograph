@@ -142,7 +142,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
 
         /// <summary>Heights (km; the probe's hi + lo). Per point two float4s: (x, y, z, footprint), (anchored, world, mode,
         /// erosion); xyz is the unit direction, or anchored the point relative to its world's anchor; mode 0 as the march
-        /// chooses, 1 float, 2 df64; erosion 0 on and tapered, 1 off, 2 on and untapered.</summary>
+        /// chooses, 1 float, 2 df64; erosion 0 on, 1 off.</summary>
         public double[] Heights(GpuWorld[] worlds, float[] lakes, Vector4[] input)
         {
             int n = input.Length / 2;
@@ -186,8 +186,9 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         }
 
         /// <summary>The land gradient and the erosion delta (halogen_grad_probe). Per point two float4s: (x, y, z,
-        /// footprint), (anchored, world, taper, 0). Out per point (gradient, soft land km) and (|tangential gradient|,
-        /// delta km, basin depth km, fade).</summary>
+        /// footprint), (anchored, world, mode, 0) — mode 0 as the heights choose (the df64 pass on the precise path), 1 the
+        /// float pass. Out per point (gradient, soft land km) and (|tangential gradient|, delta km, basin depth km,
+        /// |g|/|g_t|).</summary>
         public (D3 Grad, double SoftKm, double SlopeLen, double DeltaKm, double DepthKm, double Fade)[] Gradients(
             GpuWorld[] worlds, float[] lakes, Vector4[] input)
         {
@@ -210,7 +211,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi).</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 15;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
@@ -308,12 +309,12 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             turn[311..319]);
         // the lake map's "no lake here" is read on both sides — the shader branches on it, HalogenLakes.Packed writes it
         Assert.Equal(HalogenLakes.NoLake, turn[319]);
-        // and the erosion filter's fourteen, by the same rule
+        // and the erosion filter's fifteen, by the same rule
         Assert.Equal([HalogenErosion.From, HalogenErosion.Octaves, HalogenErosion.Gain, HalogenErosion.Lift,
             HalogenErosion.Phase, HalogenErosion.Depth, HalogenErosion.SlopeFull, HalogenErosion.BasinKm,
-            HalogenErosion.FloorKm, HalogenErosion.Taper, HalogenErosion.DepthStep, HalogenErosion.GradFp,
-            HalogenErosion.RidgeSoft, HalogenErosion.PowFrom], turn[320..334]);
-        Assert.Equal(HalogenErosion.LGully, turn[334]);
+            HalogenErosion.FloorKm, HalogenErosion.AmpLoKm, HalogenErosion.AmpHiKm, HalogenErosion.DepthStep,
+            HalogenErosion.GradFp, HalogenErosion.RidgeSoft, HalogenErosion.PowFrom], turn[320..335]);
+        Assert.Equal(HalogenErosion.LGully, turn[335]);
     }
 
     [Fact]

@@ -132,8 +132,8 @@ public static class HalogenTerrain
         return m;
     }
 
-    /// <summary>T·y.</summary>
-    static D3 Turned(D3 y) => new(T0 * y.X + T1 * y.Y + T2 * y.Z, T3 * y.X + T4 * y.Y + T5 * y.Z, T6 * y.X + T7 * y.Y + T8 * y.Z);
+    /// <summary>T·y: one step of the octave ladder, in double, as the base field and the anchor iterate it.</summary>
+    internal static D3 Turned(D3 y) => new(T0 * y.X + T1 * y.Y + T2 * y.Z, T3 * y.X + T4 * y.Y + T5 * y.Z, T6 * y.X + T7 * y.Y + T8 * y.Z);
 
     /// <summary>The shell the terrain lies in, as radii of the planet: [1 + (−RiftKm − 1)/R, 1 + (PeakKm + 1)/R].</summary>
     public static (double Inner, double Outer) Shell(HalogenWorld w) => (1 + (-w.RiftKm - 1) / w.RadiusKm, 1 + (w.PeakKm + 1) / w.RadiusKm);
@@ -310,22 +310,21 @@ public static class HalogenTerrain
 
     /// <summary>The terrain height (km above the datum) at unit direction q, its detail faded at the footprint fp (planet
     /// radii; 0 keeps every octave). Includes the erosion filter.</summary>
-    public static double HeightKm(HalogenWorld w, D3 q, double footprintRadii) => GroundAt(w, q, footprintRadii, true, true).Km;
+    public static double HeightKm(HalogenWorld w, D3 q, double footprintRadii) => GroundAt(w, q, footprintRadii, true).Km;
 
     /// <summary>The height before the erosion filter. This is the field the basin-depth plane is flooded from — the filter
     /// needs a depth, and the depth needs a field, so the field it floods must be the one without it. Every other caller
     /// wants <see cref="HeightKm"/>.</summary>
-    public static double BaseHeightKm(HalogenWorld w, D3 q, double footprintRadii) => GroundAt(w, q, footprintRadii, false, true).Km;
+    public static double BaseHeightKm(HalogenWorld w, D3 q, double footprintRadii) => GroundAt(w, q, footprintRadii, false).Km;
 
     /// <summary>
     /// The height field at unit direction q and footprint fp.
     /// <para><paramref name="erode"/> false leaves the erosion filter out (and with it the gradient it needs, so this is
-    /// also the cheap path). <paramref name="taper"/> false leaves out the filter's distance taper while keeping its
-    /// band limit: the lake map wants the drainage of the fully eroded field band-limited to its own cells, where the
-    /// taper — a cost device for the renderer, which drops octaves whose relief has fallen under the footprint — would
-    /// remove every gully at the 5.9 km footprint the map is built at.</para>
+    /// also the cheap path). There is one eroded field for every caller: the filter's only view-dependent law is the band
+    /// limit every octave fades by (Ruling BJ), so the lake map and the renderer read the same heights at the same
+    /// footprint.</para>
     /// </summary>
-    public static Ground GroundAt(HalogenWorld w, D3 q, double footprintRadii, bool erode, bool taper)
+    public static Ground GroundAt(HalogenWorld w, D3 q, double footprintRadii, bool erode)
     {
         var fp = footprintRadii;
         var seed = SeedOf(w);
@@ -384,7 +383,7 @@ public static class HalogenTerrain
         }
         var km = Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erodeN, ridge / ridgeN, detail, out var landKm);
         if (!erode) return new Ground(km, landKm, 0, default);
-        var delta = HalogenErosion.DeltaKm(w, q, fp, landKm, taper, out var gradKm);
+        var delta = HalogenErosion.DeltaKm(w, q, fp, landKm, out var gradKm);
         return new Ground(km + delta, landKm, delta, gradKm);
     }
 
@@ -639,7 +638,9 @@ public static class HalogenTerrain
     /// anchor direction, in double, for the shader to add its precise Tᵏ·dq to. The fraction F goes as float hi + lo
     /// (lo = F − hi, rounded) for the land octaves k = 0 … <see cref="Land"/>, whose noise the shader runs in double-float
     /// near the camera: in the spare slots, lo.x in cell.w (as float bits), lo.y in frac.w, and lo.z in octave 22 + k/8,
-    /// slot k % 8 (cell.xyzw as float bits, then frac.xyzw). The World layout is unchanged.
+    /// slot k % 8 (cell.xyzw as float bits, then frac.xyzw). Octave 23's last four slots (frac.xyzw) carry the anchor
+    /// direction's own longitude (in [0, 2π)) and latitude, each as hi + lo: the precise path indexes the erosion
+    /// filter's basin-depth plane from them (halEroDepthAtD). The World layout is unchanged.
     /// </summary>
     public static (Vector4 Anchor, Vector4 CamRel, GpuOctave[] Oct) Anchor(HalogenWorld w, D3 cameraObject) => Anchor(w.RadiusKm, cameraObject);
 
@@ -669,6 +670,12 @@ public static class HalogenTerrain
             };
             if (land) loZ[k] = (float)(fz - hz);
         }
+        // the anchor direction's longitude and latitude, as HalogenErosion.PlaneKm takes them, in double-float
+        var n = a * (1 / Math.Sqrt(a2));
+        var lon = Math.Atan2(n.Y, n.X);
+        if (lon < 0) lon += 2 * Math.PI;
+        var lat = Math.Asin(Math.Clamp(n.Z, -1, 1));
+        loZ[12] = (float)lon; loZ[13] = (float)(lon - loZ[12]); loZ[14] = (float)lat; loZ[15] = (float)(lat - loZ[14]);
         for (var j = 0; j < 2; j++)
             oct[Octaves + j] = new GpuOctave
             {

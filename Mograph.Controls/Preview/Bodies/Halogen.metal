@@ -131,7 +131,8 @@ constant float halEroDepth = .15f;         // the first octave's amplitude, as a
 constant float halEroSlopeFull = .35f;     // the slope the amplitude saturates at (19.3°)
 constant float halEroBasinKm = 1.5f;       // the basin depth that suppresses the gullies entirely
 constant float halEroFloorKm = 4.f;        // the base-level guard: the rock under the ground that the carve needs
-constant float halEroTaper = 3.f;          // the cost taper: an octave goes once its relief is under this many footprints
+constant float halEroAmpLoKm = .000075f;   // the amplitude floor (km): an octave is gone under 7.5 cm of relief ...
+constant float halEroAmpHiKm = .0003f;     // ... and whole over 30 cm, where the finest's grooves tilt the ground 0.21° (Ruling BJ)
 constant int halEroDepthStep = 4;          // the basin-depth plane's cells, in lake-map cells (3600×1800 → 900×450)
 constant float halEroGradFp = .0115f;      // the footprint the gradient's own field is band-limited to (38.9 km)
 constant float halEroRidgeSoft = .1f;      // the ridged abs()'s rounding, in that field only
@@ -636,10 +637,259 @@ static float3 halEroGrad(constant World& W, float3 q, float3 dq, bool anchored, 
     return grad;
 }
 
+// ── the erosion filter's gradient in df64, for the precise path alone (Ruling BI) ──
+//
+// The land composition's chain rule cancels its layers' contributions against each other by up to 24 times, and a last-
+// bit difference in its inputs is amplified by as much: measured in the twin, one float rounding on each input moves |∇h|
+// by 1.5e-5 at worst, and float arithmetic inside the composition costs about as much again whatever the grouping. A
+// gully's phase is read off the gradient's direction with a lever arm of a whole cell, so that is 20 mm of height where the
+// parity bound is 1 mm. On the precise path, then, the gradient pass is halEroGrad line for line in df64 — the noise and
+// its analytic gradient, the warp and its Jacobian, the ridged chain rule and the composition — and the float pass serves
+// everywhere else. HalogenTerrain.LandGradient is the reference both are held to.
+
+static HalD3 hd3Zero() { return HalD3{float2(0.f), float2(0.f), float2(0.f)}; }
+static HalD3 hd3Sub(HalD3 a, HalD3 b) { HAL_PRECISE return HalD3{dfSub(a.x, b.x), dfSub(a.y, b.y), dfSub(a.z, b.z)}; }
+static HalD3 hd3Scale(HalD3 v, float2 s) { HAL_PRECISE return HalD3{dfMul(v.x, s), dfMul(v.y, s), dfMul(v.z, s)}; }
+static HalD3 hd3ScaleF(HalD3 v, float s) { HAL_PRECISE return HalD3{dfMulF(v.x, s), dfMulF(v.y, s), dfMulF(v.z, s)}; }
+static float2 hd3Dot(HalD3 a, HalD3 b) { HAL_PRECISE return dfAdd(dfAdd(dfMul(a.x, b.x), dfMul(a.y, b.y)), dfMul(a.z, b.z)); }
+
+/// (Tᵏ)ᵀ·g in df64, by octave k's table and its rest (k ≤ halLand); halTurnedT.
+static HalD3 halTurnedTD(int k, HalD3 g) {
+    HAL_PRECISE
+    constant float* m = halTurnPow[k];
+    constant float* l = halTurnPowLo[k];
+    HalD3 r;
+    r.x = dfAdd(dfAdd(dfMul(float2(m[0], l[0]), g.x), dfMul(float2(m[3], l[3]), g.y)), dfMul(float2(m[6], l[6]), g.z));
+    r.y = dfAdd(dfAdd(dfMul(float2(m[1], l[1]), g.x), dfMul(float2(m[4], l[4]), g.y)), dfMul(float2(m[7], l[7]), g.z));
+    r.z = dfAdd(dfAdd(dfMul(float2(m[2], l[2]), g.x), dfMul(float2(m[5], l[5]), g.y)), dfMul(float2(m[8], l[8]), g.z));
+    return r;
+}
+
+/// The quintic fade's derivative 30f²(f(f − 2) + 1) in df64.
+static float2 halFadeDerD(float2 f) {
+    HAL_PRECISE
+    return dfMulF(dfMul(dfMul(f, f), dfAddF(dfMul(f, dfAddF(f, -2.f)), 1.f)), 30.f);
+}
+
+/// halNG in df64: the noise at octave coordinate cell + o and its analytic gradient beside it. Not inlined: the gradient
+/// pass calls it from over twenty places.
+__attribute__((noinline)) static float2 halNGD(int3 cell, HalD3 o, uint s, thread HalD3& grad) {
+    HAL_PRECISE
+    float flx = dfFloor(o.x), fly = dfFloor(o.y), flz = dfFloor(o.z);
+    float2 fx = dfAddF(o.x, -flx), fy = dfAddF(o.y, -fly), fz = dfAddF(o.z, -flz);
+    uint3 b = uint3(cell + int3(int(flx), int(fly), int(flz))) + s * uint3(7919u, 104729u, 1299709u);
+    float2 one = float2(1.f, 0.f);
+    float2 ux = halFadeD(fx), uy = halFadeD(fy), uz = halFadeD(fz);
+    float2 vx = dfSub(one, ux), vy = dfSub(one, uy), vz = dfSub(one, uz);
+    float2 gx = dfAddF(fx, -1.f), gy = dfAddF(fy, -1.f), gz = dfAddF(fz, -1.f);
+    float2 n[8];
+    HalD3 sg = hd3Zero();
+    for (int i = 0; i < 8; i++) {
+        int3 dd = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        float3 g = float3(pcg3d(b + uint3(dd))) * (1.f / 4294967296.f) - .5f;
+        float2 gg = dfAdd(dfAdd(dfTwoProd(g.x, g.x), dfTwoProd(g.y, g.y)), dfTwoProd(g.z, g.z));
+        if (gg.x < 1e-20f) gg = float2(1e-20f, 0.f);
+        float2 inv = dfDiv(one, dfSqrt(gg));
+        HalD3 gn = HalD3{dfMulF(inv, g.x), dfMulF(inv, g.y), dfMulF(inv, g.z)};
+        n[i] = hd3Dot(gn, HalD3{dd.x ? gx : fx, dd.y ? gy : fy, dd.z ? gz : fz});
+        float2 w = dfMul(dfMul(dd.x ? ux : vx, dd.y ? uy : vy), dd.z ? uz : vz);
+        sg = hd3Add(sg, hd3Scale(gn, w));
+    }
+    float2 e10 = dfSub(n[1], n[0]), e32 = dfSub(n[3], n[2]), e54 = dfSub(n[5], n[4]), e76 = dfSub(n[7], n[6]);
+    float2 x00 = dfAdd(n[0], dfMul(e10, ux)), x10 = dfAdd(n[2], dfMul(e32, ux));
+    float2 x01 = dfAdd(n[4], dfMul(e54, ux)), x11 = dfAdd(n[6], dfMul(e76, ux));
+    float2 y0 = dfAdd(x00, dfMul(dfSub(x10, x00), uy)), y1 = dfAdd(x01, dfMul(dfSub(x11, x01), uy));
+    float2 du = dfAdd(dfMul(dfAdd(e10, dfMul(dfSub(e32, e10), uy)), vz), dfMul(dfAdd(e54, dfMul(dfSub(e76, e54), uy)), uz));
+    grad.x = dfAdd(sg.x, dfMul(du, halFadeDerD(fx)));
+    grad.y = dfAdd(sg.y, dfMul(dfAdd(dfMul(dfSub(x10, x00), vz), dfMul(dfSub(x11, x01), uz)), halFadeDerD(fy)));
+    grad.z = dfAdd(sg.z, dfMul(dfSub(y1, y0), halFadeDerD(fz)));
+    return dfAdd(y0, dfMul(dfSub(y1, y0), uz));
+}
+
+/// smoothstep's derivative in df64, zero outside the band; halSmoothD.
+static float2 dfSmoothDer(float e0, float e1, float2 x) {
+    HAL_PRECISE
+    float2 span = dfTwoSum(e1, -e0);
+    float2 t = dfDiv(dfAddF(x, -e0), span);
+    if (!dfLess(float2(0.f), t) || !dfLess(t, float2(1.f, 0.f))) return float2(0.f);
+    return dfDiv(dfMulF(dfMul(t, dfSub(float2(1.f, 0.f), t)), 6.f), span);
+}
+/// halSoftAbs and halSoftSign in df64.
+static float2 dfSoftAbs(float2 x) {
+    HAL_PRECISE
+    return dfAddF(dfSqrt(dfAddF(dfMul(x, x), halEroRidgeSoft * halEroRidgeSoft)), -halEroRidgeSoft);
+}
+static float2 dfSoftSign(float2 x) {
+    HAL_PRECISE
+    return dfDiv(x, dfSqrt(dfAddF(dfMul(x, x), halEroRidgeSoft * halEroRidgeSoft)));
+}
+
+/// halComposeG in df64, line for line. HalogenTerrain.ComposeGrad.
+static float2 halComposeGD(constant World& W, float2 prov, float2 belt, float2 riftBelt, float2 rift, float2 branch,
+    float2 dome, float2 erode, float2 ridge, HalD3 gProv, HalD3 gBelt, HalD3 gRiftBelt, HalD3 gRift, HalD3 gBranch,
+    HalD3 gDome, HalD3 gErode, HalD3 gRidge, thread HalD3& grad) {
+    HAL_PRECISE
+    float peak = W.phys[2].x, depth = W.phys[2].y;
+    float2 one = float2(1.f, 0.f);
+    float2 pv = dfDiv(prov, float2(.15f, 0.f));
+    float2 x = dfAddF(dfMul(pv, pv), 1.f), sx = dfSqrt(x);
+    float2 P = dfAddF(dfDiv(dfMulF(pv, 3.f), sx), 1.f);
+    HalD3 gP = hd3Scale(gProv, dfDiv(float2(3.f, 0.f), dfMulF(dfMul(x, sx), .15f)));
+    float2 sb = dfSmooth(-.04f, .12f, belt), sd = dfSmooth(0.f, .22f, dome);
+    float2 m = dfMul(sb, sd);
+    HalD3 gm = hd3Add(hd3Scale(gBelt, dfMul(dfSmoothDer(-.04f, .12f, belt), sd)),
+        hd3Scale(gDome, dfMul(sb, dfSmoothDer(0.f, .22f, dome))));
+    float2 sm = dfSqrt(m);
+    float2 A = dfMul(m, sm), B = dfAddF(dfMulF(ridge, .55f), .45f), C = dfSub(dfTwoSum(peak, -.8f), P);
+    float2 AB = dfMul(A, B);
+    float2 h = dfAdd(P, dfMul(AB, C));
+    HalD3 gh = hd3Add(hd3Add(hd3Scale(gP, dfSub(one, AB)), hd3Scale(gm, dfMulF(dfMul(dfMul(sm, B), C), 1.5f))),
+        hd3Scale(gRidge, dfMulF(dfMul(A, C), .55f)));
+    float2 srb = dfSmooth(.05f, .15f, riftBelt);
+    float2 om = dfAddF(dfMulF(m, -.8f), 1.f);
+    float2 rm = dfMul(srb, om);
+    HalD3 grm = hd3Add(hd3Scale(gRiftBelt, dfMul(dfSmoothDer(.05f, .15f, riftBelt), om)), hd3Scale(gm, dfMulF(srb, -.8f)));
+    float2 d1 = dfDiv(dfAbs(rift), float2(.07f, 0.f));
+    HalD3 gd1 = hd3Scale(gRift, dfDiv(float2(dfLess(rift, float2(0.f)) ? -1.f : 1.f, 0.f), float2(.07f, 0.f)));
+    bool eroding = dfLess(float2(0.f), erode);
+    float2 a1 = dfSub(d1, dfMulF(dfMax(erode, float2(0.f)), 2.f));
+    float2 c1 = dfSub(one, dfSmooth(.3f, 1.f, a1));
+    HalD3 gc1 = hd3Scale(eroding ? hd3Sub(gd1, hd3ScaleF(gErode, 2.f)) : gd1, -dfSmoothDer(.3f, 1.f, a1));
+    float2 near = dfSub(one, dfSmooth(1.f, 2.5f, d1));
+    HalD3 gnear = hd3Scale(gd1, -dfSmoothDer(1.f, 2.5f, d1));
+    float2 tau = dfMulF(dfAddF(near, .5f), .05f);
+    float2 u = dfDiv(dfAbs(branch), tau);
+    float2 su = dfSmooth(.2f, 1.f, u);
+    float2 c2 = dfMul(dfMulF(near, .65f), dfSub(one, su));
+    HalD3 gc2 = hd3Add(hd3Scale(gnear, dfMulF(dfSub(one, su), .65f)),
+        hd3Scale(hd3Add(hd3Scale(gBranch, dfDiv(float2(dfLess(branch, float2(0.f)) ? -1.f : 1.f, 0.f), tau)),
+            hd3Scale(gnear, dfDiv(dfMulF(u, -.05f), tau))), dfMulF(dfMul(near, dfSmoothDer(.2f, 1.f, u)), -.65f)));
+    bool first = !dfLess(c1, c2);
+    float2 cm = first ? c1 : c2;
+    float2 c = dfMul(cm, rm);
+    HalD3 gc = hd3Add(hd3Scale(first ? gc1 : gc2, rm), hd3Scale(grm, cm));
+    float2 drop = dfSub(float2(-depth, 0.f), h);
+    grad = hd3Add(hd3Scale(gh, dfSub(one, c)), hd3Scale(gc, drop));
+    return dfAdd(h, dfMul(drop, c));
+}
+
+/// ∇_q N for a warped layer, from its gradient at the warped coordinate: g + J·g with J's rows jw0, jw1, jw2, in df64.
+static HalD3 halWarpedD(HalD3 g, HalD3 jw0, HalD3 jw1, HalD3 jw2) {
+    HAL_PRECISE
+    return hd3Add(g, hd3Add(hd3Add(hd3Scale(jw0, g.x), hd3Scale(jw1, g.y)), hd3Scale(jw2, g.z)));
+}
+
+/// halEroGrad in df64, anchored: the land's analytic gradient at the direction whose offset from the anchor's is dq.
+/// HalogenTerrain.LandGradient.
+__attribute__((noinline)) static HalD3 halEroGradD(constant World& W, HalD3 dq, float fpIn, thread float2& landKm) {
+    HAL_PRECISE
+    float fp = max(fpIn, halEroGradFp);
+    int seed = int(floor(W.phys[3].x + .5f));
+    uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
+        sRiftBelt = halLayer(seed, halLRiftBelt), sRift = halLayer(seed, halLRift), sBranch = halLayer(seed, halLBranch),
+        sDome = halLayer(seed, halLDome), sErode = halLayer(seed, halLErode), sRidge = halLayer(seed, halLRidge);
+    float2 one = float2(1.f, 0.f);
+    float f, wk;
+    HalD3 gn;
+
+    // the warp, and the rows of its Jacobian
+    HalD3 wv = hd3Zero(), jw0 = hd3Zero(), jw1 = hd3Zero(), jw2 = hd3Zero();
+    float a = .015f / 1.5f;
+    f = 1.f;
+    for (int k = 0; k <= 2; k++) {
+        wk = clamp(2.f - f * fp * 2.5f, 0.f, 1.f);
+        if (k >= 1 && wk > 0.f) {
+            int3 c = W.oct[k].cell.xyz;
+            HalD3 o = halOctaveD(W, k, dq);
+            float aw = a * wk;
+            wv.x = dfAdd(wv.x, dfMulF(halNGD(c, o, sWarp, gn), aw));     jw0 = hd3Add(jw0, hd3ScaleF(halTurnedTD(k, gn), aw));
+            wv.y = dfAdd(wv.y, dfMulF(halNGD(c, o, sWarp + 1, gn), aw)); jw1 = hd3Add(jw1, hd3ScaleF(halTurnedTD(k, gn), aw));
+            wv.z = dfAdd(wv.z, dfMulF(halNGD(c, o, sWarp + 2, gn), aw)); jw2 = hd3Add(jw2, hd3ScaleF(halTurnedTD(k, gn), aw));
+        }
+        if (k >= 1) a *= .5f;
+        f *= 2.03f;
+    }
+
+    float2 prov = 0.f, belt = 0.f, riftBelt = 0.f, rift = 0.f, branch = 0.f, dome = 0.f, erode = 0.f, ridge = 0.f;
+    float2 ridgeW = one;
+    float ridgeA = 1.f, ridgeN = 0.f;
+    HalD3 gProv = hd3Zero(), gBelt = hd3Zero(), gRiftBelt = hd3Zero(), gRift = hd3Zero(), gBranch = hd3Zero(),
+        gDome = hd3Zero(), gErode = hd3Zero(), gRidge = hd3Zero(), gRidgeW = hd3Zero();
+    f = 1.f;
+    for (int k = 0; k <= halLand; k++) {
+        wk = clamp(2.f - f * fp * 2.5f, 0.f, 1.f);
+        if (wk <= 0.f) break;
+        int3 c = W.oct[k].cell.xyz;
+        HalD3 o = halOctaveD(W, k, dq);
+        HalD3 x = hd3Add(o, halTurnedD(k, wv));
+        if (k <= 3) {
+            float amp = wk * (k == 0 ? 1.f / 1.875f : k == 1 ? .5f / 1.875f : k == 2 ? .25f / 1.875f : .125f / 1.875f);
+            prov = dfAdd(prov, dfMulF(halNGD(c, o, sProv, gn), amp)); gProv = hd3Add(gProv, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k <= 2) {
+            float amp = wk * (k == 0 ? 1.f / 1.75f : k == 1 ? .5f / 1.75f : .25f / 1.75f);
+            belt = dfAdd(belt, dfMulF(halNGD(c, o, sBelt, gn), amp)); gBelt = hd3Add(gBelt, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k <= 1) {
+            float amp = wk * (k == 0 ? 1.f / 1.5f : .5f / 1.5f);
+            riftBelt = dfAdd(riftBelt, dfMulF(halNGD(c, o, sRiftBelt, gn), amp));
+            gRiftBelt = hd3Add(gRiftBelt, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k == 2 || k == 3) {
+            float amp = wk * (k == 2 ? 1.f / 1.4f : .4f / 1.4f);
+            rift = dfAdd(rift, dfMulF(halNGD(c, x, sRift, gn), amp)); gRift = hd3Add(gRift, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k == 4 || k == 5) {
+            float amp = wk * (k == 4 ? 1.f / 1.4f : .4f / 1.4f);
+            branch = dfAdd(branch, dfMulF(halNGD(c, x, sBranch, gn), amp));
+            gBranch = hd3Add(gBranch, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k >= 3 && k <= 5) {
+            float amp = wk * (k == 3 ? 1.f / 1.75f : k == 4 ? .5f / 1.75f : .25f / 1.75f);
+            dome = dfAdd(dome, dfMulF(halNGD(c, x, sDome, gn), amp)); gDome = hd3Add(gDome, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k == 6 || k == 7) {
+            float amp = wk * (k == 6 ? 1.f / 1.5f : .5f / 1.5f);
+            erode = dfAdd(erode, dfMulF(halNGD(c, o, sErode, gn), amp));
+            gErode = hd3Add(gErode, hd3ScaleF(halTurnedTD(k, gn), amp));
+        }
+        if (k >= 5) {
+            float2 nr = halNGD(c, x, sRidge, gn);
+            float2 r = dfSub(one, dfMulF(dfSoftAbs(nr), 2.f));
+            r = dfLess(r, float2(0.f)) ? float2(0.f) : r;
+            HalD3 dr = dfLess(float2(0.f), r) ? hd3Scale(halTurnedTD(k, gn), dfMulF(dfSoftSign(nr), -2.f)) : hd3Zero();
+            float2 shape = dfAddF(dfMulF(dfAddF(dfMul(r, r), -.4f), wk), .4f);
+            float2 r2 = dfMul(shape, ridgeW);
+            HalD3 dr2 = hd3Add(hd3Scale(dr, dfMul(dfMulF(r, 2.f * wk), ridgeW)), hd3Scale(gRidgeW, shape));
+            ridge = dfAdd(ridge, dfMulF(r2, ridgeA)); ridgeN += ridgeA;
+            gRidge = hd3Add(gRidge, hd3ScaleF(dr2, ridgeA));
+            float2 twice = dfMulF(r2, 2.f);
+            bool full = dfLess(one, twice);
+            gRidgeW = full ? hd3Zero() : hd3ScaleF(dr2, 2.f);
+            ridgeW = full ? one : twice; ridgeA *= .5f;
+        }
+        f *= 2.03f;
+    }
+    float2 ridgeMean = float2(0.f);
+    if (ridgeN > 0.f) {
+        float2 inv = dfDiv(one, float2(ridgeN, 0.f));
+        gRidge = hd3Scale(gRidge, inv);
+        ridgeMean = dfMul(ridge, inv);
+    }
+    gRift = halWarpedD(gRift, jw0, jw1, jw2);
+    gBranch = halWarpedD(gBranch, jw0, jw1, jw2);
+    gDome = halWarpedD(gDome, jw0, jw1, jw2);
+    gRidge = halWarpedD(gRidge, jw0, jw1, jw2);
+    HalD3 grad;
+    landKm = halComposeGD(W, prov, belt, riftBelt, rift, branch, dome, erode, ridgeMean,
+        gProv, gBelt, gRiftBelt, gRift, gBranch, gDome, gErode, gRidge, grad);
+    return grad;
+}
+
 /// One gully octave's eight cells: the extruded sine's cosine half (the height offset) and sine half (the slope change),
 /// each cell's phase measured from its own random pivot and the eight blended by the lattice's own quintic weights — the
 /// published filter's smooth neighbour blend, with the lattice supplying it. HalogenErosion.Cells.
-static void halEroCells(int3 cell, float3 o, float3 across, uint s, thread float& cs, thread float& sn) {
+static void halEroCells(int3 cell, float3 o, float3 across, uint s, bool precise, thread float& cs, thread float& sn) {
     float3 fl = floor(o);
     float3 f = o - fl;
     uint3 b = uint3(cell + int3(fl)) + s * uint3(7919u, 104729u, 1299709u);
@@ -650,14 +900,18 @@ static void halEroCells(int3 cell, float3 o, float3 across, uint s, thread float
         float3 r = f - float3(d) - halPivot(b + uint3(d));
         float phi = halEroPhase * dot(r, across);
         float w = (d.x == 0 ? 1.f - u.x : u.x) * (d.y == 0 ? 1.f - u.y : u.y) * (d.z == 0 ? 1.f - u.z : u.z);
-        cs += w * cos(phi); sn += w * sin(phi);
+        cs += w * (precise ? precise::cos(phi) : cos(phi)); sn += w * (precise ? precise::sin(phi) : sin(phi));
     }
 }
 
-/// Gully octave j's amplitude (km) and its weight. The weight is two laws multiplied: the band limit every octave of
-/// this terrain fades by, which keeps the field one function of the footprint, and the taper, which drops an octave once
-/// its own relief has fallen under halEroTaper footprints — the cost control, so the march pays for the filter only near
-/// the ground. HalogenErosion.Amplitude, HalogenErosion.Weight.
+/// Gully octave j's amplitude (km), its band limit and its weight. The weight is two laws multiplied, neither of which
+/// moves with the camera except as every octave of this terrain does: the band limit, the octave's cells against the
+/// footprint, which keeps the field one function of the footprint; and the amplitude floor, a smooth fade in absolute
+/// height between halEroAmpLoKm and halEroAmpHiKm, which skips the gullies on level ground — where the slope, and with
+/// it the amplitude, is too small for a gully to tilt the ground by a fifth of a degree. (The distance taper it replaces,
+/// clamp(2 − Taper·fp·R/a), compared an octave's relief with the footprint; but a gully is seen by its shading, its
+/// slope a/λ does not depend on the distance and its width λ stays resolved long after that taper cut it — a detail
+/// horizon that travelled with the camera, Ruling BJ.) HalogenErosion.Amplitude, .Band, .Weight.
 static float halEroAmp(constant World& W, int j, float slope) {
     float lamKm = W.phys[0].x / halEroPowFrom;                        // octave halEroFrom's cell, in km
     float g = 1.f;
@@ -665,13 +919,15 @@ static float halEroAmp(constant World& W, int j, float slope) {
     return halEroDepth * min(slope, halEroSlopeFull) * lamKm * g;
 }
 
-static float halEroWeight(constant World& W, int j, float fp, float slope, bool taper) {
-    float a = halEroAmp(W, j, slope);
-    if (!(a > 0.f)) return 0.f;
+static float halEroBand(int j, float fp) {
     float fk = halEroPowFrom;
     for (int i = 0; i < j; i++) fk *= 2.03f;
-    float band = clamp(2.f - fk * fp * 2.5f, 0.f, 1.f);
-    return band * (taper ? clamp(2.f - halEroTaper * fp * W.phys[0].x / a, 0.f, 1.f) : 1.f);
+    return clamp(2.f - fk * fp * 2.5f, 0.f, 1.f);
+}
+
+static float halEroWeight(constant World& W, int j, float fp, float slope) {
+    float t = clamp((halEroAmp(W, j, slope) - halEroAmpLoKm) / (halEroAmpHiKm - halEroAmpLoKm), 0.f, 1.f);
+    return halEroBand(j, fp) * (t * t * (3.f - 2.f * t));
 }
 
 /// The gullies' fade: out where a closed basin has swallowed them, and out where there is not enough rock under the
@@ -701,25 +957,18 @@ static float halEroDepthAt(constant World& W, device const float* lakes, float3 
     return mix(mix(D[j0 * wid + i0], D[j0 * wid + i1], fx), mix(D[j1 * wid + i0], D[j1 * wid + i1], fx), fy);
 }
 
-/// The erosion delta (km) added to the base height at a unit direction q: the gradient pass, then the ladder of extruded
-/// sines laid across it. Returns a change in height, never a height — and never a rise, because (1 − cos) is one-sided,
-/// which is what makes a V-valley instead of a corrugation. HalogenErosion.DeltaKm.
-/// Not inlined, for the same reason halHeightKmF is not.
-__attribute__((noinline)) static float halEroDelta(constant World& W, device const float* lakes, float3 q, float3 dq,
-    bool anchored, float fp, float landKm, bool taper) {
-    float fade = halEroFade(halEroDepthAt(W, lakes, q), landKm + W.phys[2].y + 1.f);
-    if (fade <= 0.f) return 0.f;
-    float soft;
-    float3 g0 = halEroGrad(W, q, dq, anchored, fp, soft);
-    float3 grad = g0 - q * dot(q, g0);
+/// The gullies laid across a tangential land gradient grad (km per radian of arc) at unit direction q, before the fade:
+/// the extruded sines' octave ladder. precise: the cells' cosine and sine to the last bit, for the precise path, where the
+/// kernel's fast ones would cost more than the df64 gradient saved. HalogenErosion.DeltaKm's loop.
+static float halEroGullies(constant World& W, float3 q, float3 dq, bool anchored, float fp, float3 grad, bool precise) {
     float slope = length(grad) / W.phys[0].x;
     if (!(slope > 0.f)) return 0.f;
     uint s = uint(int(floor(W.phys[3].x + .5f)) * 16 + halLGully);
     float3 g = grad;
     float delta = 0.f;
     for (int j = 0; j < halEroOctaves; j++) {
-        float wk = halEroWeight(W, j, fp, slope, taper);
-        if (wk <= 0.f) break;
+        float wk = halEroWeight(W, j, fp, slope);
+        if (wk <= 0.f) break;                                          // the weight only falls with j
         int k = halEroFrom + j;
         float a = halEroAmp(W, j, slope);
         // the stripes run across the slope, so the grooves run down it
@@ -733,12 +982,87 @@ __attribute__((noinline)) static float halEroDelta(constant World& W, device con
         float3 ta = halTurned(k, across);
         float fk = length(ta);
         float cs, sn;
-        halEroCells(c, o, ta * (1.f / fk), s, cs, sn);
+        halEroCells(c, o, ta * (1.f / fk), s, precise, cs, sn);
         delta += halEroLift * a * wk * (1.f - cs);
         // the slope this octave leaves, turned sideways for the next one: the published branching mechanism
         g += across * (halEroLift * a * wk * -halEroPhase * sn * fk);
     }
-    return delta * fade;
+    return delta;
+}
+
+/// halEroDepthAt on the precise path, at the direction whose offset from the anchor's is dq: the plane's cell coordinates
+/// in df64, as the anchor direction's own longitude and latitude (df64, octave 23's frac, from HalogenTerrain.Anchor) plus
+/// the sample's angular offset from them, which is formed from dq alone. The float lookup takes a float longitude near
+/// 6.3 and a float cell coordinate near 900, which is 6e-5 of a 23.7 km cell — 1.4 m of position, and on a basin's flank
+/// 0.2 m of depth, which the fade turns into centimetres of carve. HalogenErosion.PlaneKm.
+static float halEroDepthAtD(constant World& W, device const float* lakes, HalD3 dqD) {
+    HAL_PRECISE
+    int wid = W.lake.y / halEroDepthStep, hgt = W.lake.z / halEroDepthStep;
+    if (wid <= 0 || hgt <= 0 || W.lake.w < 0) return 0.f;
+    float3 a = W.anchor.xyz, dq = hd3Hi(dqD);
+    float ia = 1.f / sqrt(1.f + W.anchor.w);                         // 1/|a|; q = a/|a| + dq
+    float nx = a.x * ia, ny = a.y * ia;
+    // longitude: atan2((a × q)·ẑ, a_h·q_h), whose numerator is a_x·dq_y − a_y·dq_x exactly (the a·a terms cancel)
+    float dLon = precise::atan2(a.x * dq.y - a.y * dq.x, a.x * (nx + dq.x) + a.y * (ny + dq.y));
+    // latitude: the same form in the meridian plane, with the horizontal length's change δh = h_q − h_n formed from dq
+    float ha = sqrt(a.x * a.x + a.y * a.y), hn = ha * ia;
+    float hq = sqrt((nx + dq.x) * (nx + dq.x) + (ny + dq.y) * (ny + dq.y));
+    float dh = (2.f * (nx * dq.x + ny * dq.y) + dq.x * dq.x + dq.y * dq.y) / (hq + hn);
+    float dLat = precise::atan2(dq.z * ha - dh * a.z, hq * ha + (a.z * ia + dq.z) * a.z);
+    constant Octave& z = W.oct[23];
+    float2 lon = dfAddF(float2(z.frac.x, z.frac.y), dLon), lat = dfAddF(float2(z.frac.z, z.frac.w), dLat);
+    float2 x = dfAddF(dfDiv(dfMulF(lon, float(wid)), float2(6.2831854820251465f, -1.7484555314695172e-07f)), -.5f);
+    float2 y = dfAddF(dfDiv(dfMulF(dfAdd(lat, float2(1.5707963705062866f, -4.371138828673793e-08f)), float(hgt)),
+        float2(3.1415927410125732f, -8.742277657347586e-08f)), -.5f);
+    float xf = dfFloor(x), yf = dfFloor(y);
+    float2 rx = dfAddF(x, -xf), ry = dfAddF(y, -yf);
+    float fx = rx.x + rx.y, fy = ry.x + ry.y;
+    int i0 = ((int(xf) % wid) + wid) % wid, i1 = (i0 + 1) % wid;
+    int j0 = clamp(int(yf), 0, hgt - 1), j1 = clamp(int(yf) + 1, 0, hgt - 1);
+    device const float* D = lakes + W.lake.w;
+    float d00 = D[j0 * wid + i0], d10 = D[j0 * wid + i1], d01 = D[j1 * wid + i0], d11 = D[j1 * wid + i1];
+    return (d00 + (d10 - d00) * fx) * (1.f - fy) + (d01 + (d11 - d01) * fx) * fy;
+}
+
+/// The erosion delta (km) added to the base height at a unit direction q: the gradient pass, then the ladder of extruded
+/// sines laid across it. Returns a change in height, never a height — and never a rise, because (1 − cos) is one-sided,
+/// which is what makes a V-valley instead of a corrugation. Two early-outs come before the gradient pass, which is the
+/// filter's cost: where the band limit has closed every octave, and where the ground lies at least halEroBasinKm under
+/// its local base level, which zeroes the fade whatever the land height. HalogenErosion.DeltaKm.
+/// Not inlined, for the same reason halHeightKmF is not.
+__attribute__((noinline)) static float halEroDelta(constant World& W, device const float* lakes, float3 q, float3 dq,
+    bool anchored, float fp, float landKm) {
+    if (halEroBand(0, fp) <= 0.f) return 0.f;
+    float depthKm = halEroDepthAt(W, lakes, q);
+    if (depthKm >= halEroBasinKm) return 0.f;
+    float fade = halEroFade(depthKm, landKm + W.phys[2].y + 1.f);
+    if (fade <= 0.f) return 0.f;
+    float soft;
+    float3 g0 = halEroGrad(W, q, dq, anchored, fp, soft);
+    return halEroGullies(W, q, dq, anchored, fp, g0 - q * dot(q, g0), false) * fade;
+}
+
+/// halEroDelta on the precise path (anchored, at the direction whose offset from the anchor's is dq): the gradient pass in
+/// df64, its tangential projection in df64 against the direction in df64 — the composed gradient's radial part runs to 21
+/// times its tangential part, so a float direction would cost a part in a million — and the gully ladder in float with the
+/// precise cosine. Ruling BI.
+__attribute__((noinline)) static float halEroDeltaD(constant World& W, device const float* lakes, HalD3 dq, float fp,
+    float landKm) {
+    HAL_PRECISE
+    if (halEroBand(0, fp) <= 0.f) return 0.f;
+    float3 a = W.anchor.xyz;
+    float2 la = dfSqrt(dfTwoSum(1.f, W.anchor.w));
+    HalD3 q = HalD3{dfAdd(dfDiv(float2(a.x, 0.f), la), dq.x), dfAdd(dfDiv(float2(a.y, 0.f), la), dq.y),
+        dfAdd(dfDiv(float2(a.z, 0.f), la), dq.z)};
+    float3 qf = hd3Hi(q);
+    float depthKm = halEroDepthAtD(W, lakes, dq);
+    if (depthKm >= halEroBasinKm) return 0.f;
+    float fade = halEroFade(depthKm, landKm + W.phys[2].y + 1.f);
+    if (fade <= 0.f) return 0.f;
+    float2 soft;
+    HalD3 g0 = halEroGradD(W, dq, fp, soft);
+    HalD3 gt = hd3Sub(g0, hd3Scale(q, hd3Dot(q, g0)));
+    return halEroGullies(W, qf, hd3Hi(dq), true, fp, hd3Hi(gt), true) * fade;
 }
 
 /// The terrain height (km above the datum) in float, its detail faded at the footprint fp (planet radii). Unanchored, at
@@ -747,7 +1071,7 @@ __attribute__((noinline)) static float halEroDelta(constant World& W, device con
 /// and for the shadow rays, and the normal's three), and inlined copies of the 22 octaves took the Kerr kernel's pipeline
 /// from 9 s to 274 s to compile, cold; called, 16 s.
 __attribute__((noinline)) static float halHeightKmF(constant World& W, device const float* lakes, float3 q, float3 dq,
-        bool anchored, float fp, bool erode, bool taper) {
+        bool anchored, float fp, bool erode) {
     int seed = int(floor(W.phys[3].x + .5f));
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
         sRiftBelt = halLayer(seed, halLRiftBelt), sDip = halLayer(seed, halLDip), sStep = halLayer(seed, halLStep),
@@ -808,13 +1132,13 @@ __attribute__((noinline)) static float halHeightKmF(constant World& W, device co
     float km = halCompose(W, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, eroN, ridge / ridgeN, detail, landKm);
     if (!erode) return km;
     return km + halEroDelta(W, lakes, anchored ? normalize(W.anchor.xyz * rsqrt(1.f + W.anchor.w) + dq) : q, dq, anchored,
-        fp, landKm, taper);
+        fp, landKm);
 }
 
 /// The anchored height (km, df64) at the direction whose offset from the anchor's is dq (df64): halHeightKmF line for
 /// line, with every land octave's noise, the warp and the composition in df64 and the detail in float.
 __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device const float* lakes, HalD3 dq, float fp,
-        bool erode, bool taper) {
+        bool erode) {
     HAL_PRECISE
     int seed = int(floor(W.phys[3].x + .5f));
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
@@ -881,10 +1205,9 @@ __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device c
     float2 km = halComposeD(W, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, eroN,
         dfDiv(ridge, float2(ridgeN, 0.f)), detail, landKm);
     if (!erode) return km;
-    // the delta in float even here, exactly as the detail is: it is a difference of kilometres, not a position, and the
-    // precision it needs is the precision of a height change (HalogenErosion's own note on this).
-    float3 q = normalize(W.anchor.xyz * rsqrt(1.f + W.anchor.w) + dqHi);
-    return dfAddF(km, halEroDelta(W, lakes, q, dqHi, true, fp, landKm, taper));
+    // the delta itself in float, as the detail is — it is a change of height, not a position — but read off a gradient
+    // taken in df64 (halEroDeltaD)
+    return dfAddF(km, halEroDeltaD(W, lakes, dq, fp, landKm));
 }
 
 // ── the anchor frame, the clearance and the march ──
@@ -920,9 +1243,9 @@ static bool halPrecise(bool anchored, float fp) { return anchored && fp < halPre
 /// halPrecise, else in float.
 static float2 halHeightAt(constant World& W, device const float* lakes, HalD3 dq, bool anchored, float fp) {
     HAL_PRECISE
-    if (halPrecise(anchored, fp)) return halHeightKmD(W, lakes, dq, fp, true, true);
+    if (halPrecise(anchored, fp)) return halHeightKmD(W, lakes, dq, fp, true);
     float3 q = hd3Hi(dq);
-    return float2(halHeightKmF(W, lakes, q, q, anchored, fp, true, true), 0.f);
+    return float2(halHeightKmF(W, lakes, q, q, anchored, fp, true), 0.f);
 }
 
 /// halClear's anchored part: the point o + d·t formed and its clearance taken in df64.
@@ -942,7 +1265,7 @@ static float halClear(constant World& W, device const float* lakes, float3 o, fl
     if (!anchored) {
         float3 p = o + d * t;
         float r = length(p);
-        return r - 1.f - halHeightKmF(W, lakes, p / r, p / r, false, fp, true, true) / R;
+        return r - 1.f - halHeightKmF(W, lakes, p / r, p / r, false, fp, true) / R;
     }
     return halClearAnchored(W, lakes, o, d, t, fp);
 }
@@ -1088,23 +1411,22 @@ static float halLevelAt(constant World& W, device const float* lakes, float3 q) 
 
 /// Heights (km, as hi + lo). Per point two float4s: (x, y, z, footprint), (anchored, world, mode, erosion); xyz is the
 /// unit direction, or anchored the point relative to its world's anchor. Mode 0: as the march chooses (df64 where
-/// anchored and the footprint is under halPreciseFp); 1: float; 2: df64. Erosion 0: on, tapered — what the march reads;
-/// 1: off, the base field alone; 2: on, untapered, as HalogenLakes reads it.
+/// anchored and the footprint is under halPreciseFp); 1: float; 2: df64. Erosion 0: on, what the march reads (and,
+/// there being no distance taper, what HalogenLakes reads too); 1: off, the base field alone.
 kernel void halogen_height_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
     device const float* lakes [[buffer(2)]], device const float4* in [[buffer(3)]], device float2* out [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {
     if (int(i) >= n) return;
     float4 a = in[2 * i], b = in[2 * i + 1];
     constant World& W = worlds[int(b.y)];
-    int ero = int(b.w);
-    bool erode = ero != 1, taper = ero != 2;
-    if (b.x < .5f) { out[i] = float2(halHeightKmF(W, lakes, a.xyz, a.xyz, false, a.w, erode, taper), 0.f); return; }
+    bool erode = int(b.w) != 1;
+    if (b.x < .5f) { out[i] = float2(halHeightKmF(W, lakes, a.xyz, a.xyz, false, a.w, erode), 0.f); return; }
     HalD3 dq;
     halAnchorFrameD(W, hd3(a.xyz), dq);
     int mode = int(b.z);
     bool precise = mode == 2 || (mode == 0 && halPrecise(true, a.w));
-    out[i] = precise ? halHeightKmD(W, lakes, dq, a.w, erode, taper)
-        : float2(halHeightKmF(W, lakes, hd3Hi(dq), hd3Hi(dq), true, a.w, erode, taper), 0.f);
+    out[i] = precise ? halHeightKmD(W, lakes, dq, a.w, erode)
+        : float2(halHeightKmF(W, lakes, hd3Hi(dq), hd3Hi(dq), true, a.w, erode), 0.f);
 }
 
 /// Normals (halNormal). Per point two float4s: (x, y, z, footprint), (anchored, world, 0, 0); xyz is a point on or near
@@ -1131,7 +1453,7 @@ kernel void halogen_march_probe(constant int& n [[buffer(0)]], constant World* w
 
 /// halTurn, row-major (9 floats); halTurnPow (22 × 9); halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
 /// halPreciseFp, halBasePix, halMaxStepsCeil; the eight strata constants; halNoLake; then the erosion filter's
-/// fourteen (halEroFrom … halEroPowFrom, halLGully). n = 335.
+/// fifteen (halEroFrom … halEroPowFrom, halLGully). n = 336.
 kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     if (int(i) >= n) return;
     out[i] = i < 9 ? halTurn[i % 3][i / 3]
@@ -1144,12 +1466,14 @@ kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out 
         : i == 318 ? halStrataGateHi : i == 319 ? halNoLake
         : i == 320 ? float(halEroFrom) : i == 321 ? float(halEroOctaves) : i == 322 ? halEroGain : i == 323 ? halEroLift
         : i == 324 ? halEroPhase : i == 325 ? halEroDepth : i == 326 ? halEroSlopeFull : i == 327 ? halEroBasinKm
-        : i == 328 ? halEroFloorKm : i == 329 ? halEroTaper : i == 330 ? float(halEroDepthStep) : i == 331 ? halEroGradFp
-        : i == 332 ? halEroRidgeSoft : i == 333 ? halEroPowFrom : float(halLGully);
+        : i == 328 ? halEroFloorKm : i == 329 ? halEroAmpLoKm : i == 330 ? halEroAmpHiKm : i == 331 ? float(halEroDepthStep)
+        : i == 332 ? halEroGradFp : i == 333 ? halEroRidgeSoft : i == 334 ? halEroPowFrom : float(halLGully);
 }
 
-/// The lake map as the shader reads it. Per point two float4s: (x, y, z, 0) a unit direction, (world, 0, 0, 0); out
-/// (level km, frozen, has a lake, the cell read). Frozen where the air at the lake's own level is below chlorine's
+/// The lake map as the shader reads it. Per point two float4s: (x, y, z, ground km), (world, ground given, 0, 0); xyz is
+/// the sample point, whose own altitude stands in for the ground's unless the second float is 1, when the first's w is
+/// the ground's altitude itself — a float point carries its altitude only to an ulp of its length, 0.40 m at the
+/// surface of a 3390 km world, coarser than a pool's shore needs. Out (level km, frozen, wet, the cell read). Frozen where the air at the lake's own level is below chlorine's
 /// triple point — that is, where the level is above the world's frost line, phys[1].w.
 /// Its own kernel rather than an output on halogen_height_probe: that one's float2 stride and its buffer arguments are
 /// read by six of HalogenTerrainTests' tests, and the lakes buffer is nothing to do with a height.
@@ -1163,7 +1487,7 @@ kernel void halogen_lake_probe(constant int& n [[buffer(0)]], constant World* wo
     float3 q = normalize(p);
     float level = halLevelAt(W, lakes, q);
     bool map = level > halNoLake * .5f;
-    float groundKm = (length(p) - 1.f) * W.phys[0].x;                   // the sample point's own altitude stands in for the ground
+    float groundKm = b.y > .5f ? a.w : (length(p) - 1.f) * W.phys[0].x;  // else the sample point's own altitude stands in
     float lat = asin(clamp(q.z, -1.f, 1.f)), lon = atan2(q.y, q.x);
     if (lon < 0.f) lon += 2.f * M_PI_F;
     int j = clamp(int(floor((lat + M_PI_F * .5f) * (float(W.lake.z) / M_PI_F))), 0, W.lake.z - 1);
@@ -1172,10 +1496,11 @@ kernel void halogen_lake_probe(constant int& n [[buffer(0)]], constant World* wo
         float(j * W.lake.y + c));
 }
 
-/// The land's analytic gradient and the field it is the gradient of (halEroGrad), and the erosion delta beside them
-/// (halEroDelta). Per point two float4s: (x, y, z, footprint), (anchored, world, taper, 0); xyz is the unit direction,
-/// or anchored the point relative to its world's anchor. Out (gradient km per radian, the soft land height km); and in
-/// the second float4, (the tangential gradient's length, the delta km, the basin depth km, the fade).
+/// The land's analytic gradient and the field it is the gradient of (halEroGrad, or halEroGradD on the precise path), and
+/// the erosion delta beside them. Per point two float4s: (x, y, z, footprint), (anchored, world, mode, 0); xyz is the unit
+/// direction, or anchored the point relative to its world's anchor; mode 0 as the heights choose (the df64 pass where
+/// anchored and the footprint is under halPreciseFp), 1 the float pass. Out (gradient km per radian, the soft land height
+/// km); and in the second float4, (the tangential gradient's length, the delta km, the basin depth km, |g|/|g_t|).
 kernel void halogen_grad_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
     device const float* lakes [[buffer(2)]], device const float4* in [[buffer(3)]], device float4* out [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {
@@ -1183,23 +1508,37 @@ kernel void halogen_grad_probe(constant int& n [[buffer(0)]], constant World* wo
     float4 a = in[2 * i], b = in[2 * i + 1];
     constant World& W = worlds[int(b.y)];
     bool anchored = b.x > .5f;
+    bool precise = int(b.z) == 0 && halPrecise(anchored, a.w);
     float3 q = a.xyz, dq = a.xyz;
+    HalD3 d = hd3(a.xyz);
     if (anchored) {
-        HalD3 d;
         halAnchorFrameD(W, hd3(a.xyz), d);
         dq = hd3Hi(d);
         q = normalize(W.anchor.xyz * rsqrt(1.f + W.anchor.w) + dq);
     }
-    float soft;
-    float3 g = halEroGrad(W, q, dq, anchored, a.w, soft);
-    float3 gt = g - q * dot(q, g);
-    float depthKm = halEroDepthAt(W, lakes, q);
-    // the delta as the heights take it: the difference the filter makes to the one field, so the land height the fade
-    // reads is the real one and not the gradient field's own
-    float on = halHeightKmF(W, lakes, q, dq, anchored, a.w, true, b.z > .5f);
-    float off = halHeightKmF(W, lakes, q, dq, anchored, a.w, false, true);
+    float3 g, gt;
+    float soft, delta;
+    if (precise) {
+        float2 softD;
+        HalD3 gD = halEroGradD(W, d, a.w, softD);
+        float2 la = dfSqrt(dfTwoSum(1.f, W.anchor.w));
+        float3 an = W.anchor.xyz;
+        HalD3 qD = HalD3{dfAdd(dfDiv(float2(an.x, 0.f), la), d.x), dfAdd(dfDiv(float2(an.y, 0.f), la), d.y),
+            dfAdd(dfDiv(float2(an.z, 0.f), la), d.z)};
+        g = hd3Hi(gD);
+        gt = hd3Hi(hd3Sub(gD, hd3Scale(qD, hd3Dot(qD, gD))));
+        soft = softD.x + softD.y;
+        // the delta as the heights take it: the difference the filter makes to the one field
+        float2 dd = dfSub(halHeightKmD(W, lakes, d, a.w, true), halHeightKmD(W, lakes, d, a.w, false));
+        delta = dd.x + dd.y;
+    } else {
+        g = halEroGrad(W, q, dq, anchored, a.w, soft);
+        gt = g - q * dot(q, g);
+        delta = halHeightKmF(W, lakes, q, dq, anchored, a.w, true) - halHeightKmF(W, lakes, q, dq, anchored, a.w, false);
+    }
     out[2 * i] = float4(g, soft);
-    out[2 * i + 1] = float4(length(gt), on - off, depthKm, length(g) / max(length(gt), 1e-30f));
+    out[2 * i + 1] = float4(length(gt), delta, precise ? halEroDepthAtD(W, lakes, d) : halEroDepthAt(W, lakes, q),
+        length(g) / max(length(gt), 1e-30f));
 }
 
 /// The march's step cap for each pixel size: in pix[i], out halMaxStepsFor(pix[i]).
