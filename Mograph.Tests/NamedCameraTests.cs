@@ -40,8 +40,16 @@ public class NamedCameraTests
         Assert.Equal((double)golden["animation"]!["duration"]!, load.End);
         var written = ProjectFile.Write(scene, anim, null, FilmClock.Fps, FilmClock.Duration);
         Assert.Null(written["cameras"]);
-        var (scene2, anim2, _) = Open(written.DeepClone());
-        Assert.Equal(Unsaved(written).ToJsonString(), Unsaved(ProjectFile.Write(scene2, anim2, null, FilmClock.Fps, FilmClock.Duration)).ToJsonString());
+        // the goldens are hand-written minimal forms (the layers there omit defaulted params), so the comparison is
+        // against the golden on everything it holds: the same top-level keys (no "cameras"), camera, scene, layers, curves, end
+        Assert.Equal(golden.AsObject().Select(kv => kv.Key).Order(), written.AsObject().Select(kv => kv.Key).Order());
+        foreach (var key in new[] { "camera", "scene" })
+            Assert.True(JsonNode.DeepEquals(golden[key], written[key]), $"{name}: {key}");
+        foreach (var (g, w) in golden["layers"]!.AsArray().Zip(written["layers"]!.AsArray()))
+            foreach (var key in new[] { "id", "name", "visible", "kind", "path", "motion", "target" })
+                Assert.True(JsonNode.DeepEquals(g![key], w![key]), $"{name}: layer {g["id"]} {key}");
+        Assert.Equal(golden["animation"]!["duration"]!.ToJsonString(), written["animation"]!["duration"]!.ToJsonString());
+        Assert.Equal(golden["animation"]!["curves"]!.AsArray().Select(c => (string?)c!["id"]), written["animation"]!["curves"]!.AsArray().Select(c => (string?)c!["id"]));
 
         var noEnd = golden.DeepClone();
         noEnd["animation"]!.AsObject().Remove("duration");

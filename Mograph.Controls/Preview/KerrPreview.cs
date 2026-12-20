@@ -382,7 +382,7 @@ public partial class KerrPreview : Control, IRenderScene
             var f = Math.Exp(-amount * .12 * Math.Clamp(Math.Abs(r - _k.Horizon) / r * 2, .15, 1));
             Edit(cam with { Position = _pivot + (cam.Position - _pivot) * f });
         }
-        else Edit(cam with { Fov = Math.Clamp(cam.Fov * Math.Exp(-amount * .1), 10, 110) });
+        else Edit(cam with { Fov = Math.Clamp(cam.Fov * Math.Exp(-amount * .1), KerrMath.MinFov, 110) });
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)

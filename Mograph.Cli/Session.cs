@@ -14,8 +14,8 @@ sealed class Session
     public required HeadlessScene Scene { get; init; }
     public required SceneAnimation Anim { get; init; }
     public required ProjectLoad Load { get; init; }
-    /// <summary>Layers the file holds that did not load (an unknown kind, a missing mesh or shader): writing the project
-    /// back would lose them.</summary>
+    /// <summary>Layers and cameras the file holds that did not load, or lost their attach (an unknown kind, a missing mesh or
+    /// shader, a bad camera, an attach to a missing layer): writing the project back would lose them.</summary>
     public required int Lost { get; init; }
 
     public static Session Open(string path)
@@ -29,7 +29,8 @@ sealed class Session
         var scene = new HeadlessScene(); var anim = new SceneAnimation();
         var load = ProjectFile.Read(root, scene, anim);
         var inFile = (root["layers"] as JsonArray)?.Count ?? 0;   // after a /1 file's built-in black hole became layers
-        return new Session { Path = path, Scene = scene, Anim = anim, Load = load, Lost = Math.Max(0, inFile - scene.Layers.Items.Count) };
+        var cameras = (root["cameras"] as JsonObject)?.Count(c => !anim.CameraIds.Contains(c.Key) || anim.AttachedTo(c.Key) != ((string?)c.Value?["attach"] is { Length: > 0 } a ? a : null)) ?? 0;
+        return new Session { Path = path, Scene = scene, Anim = anim, Load = load, Lost = Math.Max(0, inFile - scene.Layers.Items.Count) + cameras };
     }
 
     /// <summary>Rendering and solving take the project only as it is meant: anything that did not load stops them.</summary>
@@ -43,7 +44,7 @@ sealed class Session
     public void Save(string? output)
     {
         if (Lost > 0)
-            throw new CliException($"{Path} has {Lost} layer(s) this version could not load, so it was not changed (writing it back would lose them):\n  - "
+            throw new CliException($"{Path} has {Lost} layer(s) or camera(s) this version could not load, so it was not changed (writing it back would lose them):\n  - "
                 + string.Join("\n  - ", Load.Problems));
         var json = ProjectFile.Write(Scene, Anim, Load.MusicPath, FilmClock.Fps, Load.End ?? FilmClock.Duration).ToJsonString();
         var target = output ?? Path;

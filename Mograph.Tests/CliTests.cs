@@ -39,6 +39,25 @@ public class CliTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public void Save_RefusesAProjectWhoseCameraAttachDangles_AndLeavesTheFileAlone()
+    {
+        var p = Copy("hole-disk");
+        var root = JsonNode.Parse(File.ReadAllText(p))!;
+        root["cameras"] = new JsonObject { ["orbit"] = new JsonObject
+        {
+            ["pos"] = new JsonArray(1, 2, 3), ["yaw"] = 0, ["pitch"] = 0, ["roll"] = 0, ["fov"] = 40, ["attach"] = "ghost",
+        } };
+        File.WriteAllText(p, root.ToJsonString());
+        var before = File.ReadAllText(p);
+
+        var (code, _, err) = Run("project", "camera", p, "--fov", "30");
+
+        Assert.NotEqual(0, code);
+        Assert.Contains("ghost", err);
+        Assert.Equal(before, File.ReadAllText(p));
+    }
+
     /// <summary>Largest per-channel difference between two PNGs of the same size (both decoded the same way).</summary>
     static int MaxDiff(string a, string b)
     {
