@@ -167,15 +167,135 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
         Assert.InRange(kms, 9350, 12650);
     }
 
-    [Fact(Skip = "NEEDS_CONTEXT (task-5-report.md): the star's centre passes 0.36 units from the hole, inside its horizon, so the engine swallows the point star at 273.354 s and it rides on at the hole's 0.34c: |Δv| over ±60 s is 102,388 km/s, not ~480. Unskip once the controller rules.")]
-    public void Star_TakesTheHolesKick()
+    [Fact]
+    public void Star_IsNotCaptured_AndItsKickMatchesTheSoftenedTwoBodyProblem()
     {
-        // |Δv| between the star's in- and out-asymptotes, 60 s either side of the closest approach (Ruling CX)
+        // Ruling DB: the star (177 units, about 26 horizons wide) is never point-captured; the hole pulls it through a
+        // Plummer softening a = 0.6 R. Its centre-of-mass |Δv| between star − 60 s and star + 60 s must match an
+        // independent Dormand–Prince integration of the same softened two-body problem to 1%.
         Open();
-        var star = StarAt.Value.T;
-        var kms = (V("starbody", star + 60) - V("starbody", star - 60)).Length * UnitKm;
-        log.WriteLine($"the star's kick {kms:0} km/s (speed {V("starbody", star - 60).Length * UnitKm:0} km/s at star − 60 s, {V("starbody", star + 60).Length * UnitKm:0} km/s at star + 60 s)");
-        Assert.InRange(kms, 480 * .75, 480 * 1.25);
+        var star = StarAt.Value.T; var (t0, t1) = (star - 60, star + 60);
+        var after = X("starbody", t1) - X("bh", t1);
+        log.WriteLine($"star − hole at star + 60 s: {after.Length:0.0} units; the star's speed then {V("starbody", t1).Length * UnitKm:0.0} km/s");
+        Assert.True(after.Length > 10 * RStar, $"the star rides with the hole ({after.Length:0.0} units from it at star + 60 s)");
+        var dvSim = V("starbody", t1) - V("starbody", t0);
+        var mh = (double)Params("bh")["mass"]!; var ms = (double)Params("starbody")["mass"]!;
+        var R = (double)Params("starbody")["scale"]! * 1.0000001;
+        var dvRk = SoftenedTwoBody.Kick(X("starbody", t0), V("starbody", t0) * (1 / C), ms, R, X("bh", t0), V("bh", t0) * (1 / C), mh,
+            Dynamics.ExtendedSoftening * R, C * (t1 - t0)) * C;
+        var (a, b) = (dvSim.Length * UnitKm, dvRk.Length * UnitKm);
+        log.WriteLine($"the star's kick: {a:0.000} km/s in the film's simulation, {b:0.000} km/s by RK45 (ratio {a / b:0.00000}; the vectors differ by {(dvSim - dvRk).Length * UnitKm:0.000} km/s)");
+        Assert.InRange(a / b, .99, 1.01);
+    }
+
+    /// <summary>An independent integration of the star in the hole's field: its Kerr–Schild metric (non-spinning, f =
+    /// 2M/√(r² + a²)) built in the hole's rest frame and Lorentz-boosted to its velocity, the geodesic equation with the
+    /// Christoffels by central differences, and the hole pulled by the star as a uniform sphere. Dormand–Prince 5(4),
+    /// adaptive. Geometric units: time T = c·t, velocities in c.</summary>
+    static class SoftenedTwoBody
+    {
+        public static D3 Kick(D3 xs, D3 us, double ms, double R, D3 xh, D3 uh, double mh, double a, double span)
+        {
+            double[] y = [xs.X, xs.Y, xs.Z, us.X, us.Y, us.Z, xh.X, xh.Y, xh.Z, uh.X, uh.Y, uh.Z];
+            double T = 0, h = 1e-2;
+            double[][] A = [[], [1 / 5.0], [3 / 40.0, 9 / 40.0], [44 / 45.0, -56 / 15.0, 32 / 9.0],
+                [19372 / 6561.0, -25360 / 2187.0, 64448 / 6561.0, -212 / 729.0], [9017 / 3168.0, -355 / 33.0, 46732 / 5247.0, 49 / 176.0, -5103 / 18656.0],
+                [35 / 384.0, 0, 500 / 1113.0, 125 / 192.0, -2187 / 6784.0, 11 / 84.0]];
+            double[] b5 = [35 / 384.0, 0, 500 / 1113.0, 125 / 192.0, -2187 / 6784.0, 11 / 84.0, 0];
+            double[] b4 = [5179 / 57600.0, 0, 7571 / 16695.0, 393 / 640.0, -92097 / 339200.0, 187 / 2100.0, 1 / 40.0];
+            while (T < span)
+            {
+                h = Math.Min(h, span - T);
+                var k = new double[7][];
+                for (var st = 0; st < 7; st++)
+                {
+                    var z = (double[])y.Clone();
+                    for (var j = 0; j < st; j++) for (var n = 0; n < 12; n++) z[n] += h * A[st][j] * k[j][n];
+                    k[st] = F(z, ms, R, mh, a);
+                }
+                double err = 0; var y5 = new double[12];
+                for (var n = 0; n < 12; n++)
+                {
+                    double s5 = 0, s4 = 0; for (var j = 0; j < 7; j++) { s5 += b5[j] * k[j][n]; s4 += b4[j] * k[j][n]; }
+                    y5[n] = y[n] + h * s5;
+                    var scale = 1e-12 + 1e-11 * Math.Max(Math.Abs(y[n]), Math.Abs(y5[n])) + (n % 6 >= 3 ? 1e-14 : 0);
+                    err = Math.Max(err, Math.Abs(h * (s5 - s4)) / scale);
+                }
+                if (err <= 1) { y = y5; T += h; }
+                h *= Math.Clamp(.9 * Math.Pow(Math.Max(err, 1e-10), -.2), .2, 5);
+            }
+            return new D3(y[3], y[4], y[5]) - us;
+        }
+
+        static double[] F(double[] y, double ms, double R, double mh, double a)
+        {
+            D3 xs = new(y[0], y[1], y[2]), us = new(y[3], y[4], y[5]), xh = new(y[6], y[7], y[8]), uh = new(y[9], y[10], y[11]);
+            var acS = Geodesic(xs, us, xh, uh, mh, a);
+            var d = xh - xs; var r = d.Length;
+            var acH = d * (-ms / (r >= R ? r * r * r : R * R * R));          // the star's pull on the hole: a uniform sphere
+            return [us.X, us.Y, us.Z, acS.X, acS.Y, acS.Z, uh.X, uh.Y, uh.Z, acH.X, acH.Y, acH.Z];
+        }
+
+        /// <summary>g_μν = η + f l_μ l_ν of a hole at xh moving at uh, at x.</summary>
+        static double[,] Metric(D3 x, D3 xh, D3 uh, double m, double a)
+        {
+            // the boost from the lab to the hole's rest frame: t' = γ(t − u·x), x' = x + (γ−1)(n·x)n − γ u t
+            var w2 = D3.Dot(uh, uh); var g = 1 / Math.Sqrt(1 - w2); var n = w2 > 0 ? uh * (1 / Math.Sqrt(w2)) : default;
+            var d = x - xh; var dr = d + n * ((g - 1) * D3.Dot(n, d));    // rest-frame position (the rest-frame field is static)
+            var r = dr.Length; var kr = dr * (1 / r);
+            var f = 2 * m / Math.Sqrt(r * r + a * a);
+            // l_μ = ∂x'^ν/∂x^μ l'_ν with l' = (1, k'): the boost's Jacobian, by its rows
+            var J = new double[4, 4];                                   // J[ν', μ] = ∂x'^ν/∂x^μ
+            J[0, 0] = g; for (var i = 0; i < 3; i++) J[0, i + 1] = -g * uh[i];
+            for (var i = 0; i < 3; i++)
+            {
+                J[i + 1, 0] = -g * uh[i];
+                for (var j = 0; j < 3; j++) J[i + 1, j + 1] = (i == j ? 1 : 0) + (g - 1) * n[i] * n[j];
+            }
+            double[] lp = [1, kr.X, kr.Y, kr.Z], l = new double[4];
+            for (var mu = 0; mu < 4; mu++) for (var nu = 0; nu < 4; nu++) l[mu] += J[nu, mu] * lp[nu];
+            var G = new double[4, 4];
+            for (var p = 0; p < 4; p++) for (var q = 0; q < 4; q++) G[p, q] = (p == q ? (p == 0 ? -1 : 1) : 0) + f * l[p] * l[q];
+            return G;
+        }
+
+        static D3 Geodesic(D3 x, D3 u, D3 xh, D3 uh, double m, double a)
+        {
+            var dg = new double[4, 4, 4];
+            var hstep = 1e-4 * Math.Max(1, Math.Min((x - xh).Length, a));
+            for (var ax = 0; ax < 3; ax++)
+            {
+                var e = D3.Axis(ax) * hstep;
+                var gp = Metric(x + e, xh, uh, m, a); var gm = Metric(x - e, xh, uh, m, a);
+                for (var p = 0; p < 4; p++) for (var q = 0; q < 4; q++)
+                {
+                    var dk = (gp[p, q] - gm[p, q]) / (2 * hstep);
+                    dg[ax + 1, p, q] = dk; dg[0, p, q] -= uh[ax] * dk;    // the field moves with the hole
+                }
+            }
+            var G = Metric(x, xh, uh, m, a);
+            double[] U = [1, u.X, u.Y, u.Z]; var B = new double[4];
+            for (var nn = 0; nn < 4; nn++)
+                for (var al = 0; al < 4; al++) for (var be = 0; be < 4; be++) B[nn] += (dg[al, nn, be] - .5 * dg[nn, al, be]) * U[al] * U[be];
+            var Gi = Inverse(G); var Acc = new double[4];
+            for (var mu = 0; mu < 4; mu++) for (var nn = 0; nn < 4; nn++) Acc[mu] += Gi[mu, nn] * B[nn];
+            return new D3(-Acc[1] + Acc[0] * u.X, -Acc[2] + Acc[0] * u.Y, -Acc[3] + Acc[0] * u.Z);
+        }
+
+        static double[,] Inverse(double[,] m)
+        {
+            var a = new double[4, 8];
+            for (var i = 0; i < 4; i++) { for (var j = 0; j < 4; j++) a[i, j] = m[i, j]; a[i, 4 + i] = 1; }
+            for (var c = 0; c < 4; c++)
+            {
+                var p = c; for (var r = c + 1; r < 4; r++) if (Math.Abs(a[r, c]) > Math.Abs(a[p, c])) p = r;
+                for (var k = 0; k < 8; k++) (a[c, k], a[p, k]) = (a[p, k], a[c, k]);
+                var d = a[c, c]; for (var k = 0; k < 8; k++) a[c, k] /= d;
+                for (var r = 0; r < 4; r++) if (r != c) { var f = a[r, c]; for (var k = 0; k < 8; k++) a[r, k] -= f * a[c, k]; }
+            }
+            var o = new double[4, 4]; for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) o[i, j] = a[i, 4 + j];
+            return o;
+        }
     }
 
     [Fact]
