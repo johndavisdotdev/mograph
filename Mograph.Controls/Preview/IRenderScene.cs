@@ -45,6 +45,10 @@ public interface IRenderScene
     /// <summary>When the camera rides a body: that body's n-th wormhole crossing, given the film time the camera's path
     /// made its own n-th (see <see cref="Gravity.Track"/>); null when it rides nothing.</summary>
     Func<int, double, Crossing?>? CameraRides { get; set; }
+    /// <summary>Hold the motion's inputs as they are for a while (the simulation then skips checking them for a change at
+    /// every call): a frame holds them while it walks the camera's path, thousands of calls during which nothing is
+    /// edited. Dispose the result to let go. Null when nothing simulates the scene.</summary>
+    Func<IDisposable>? HoldMotion { get; set; }
     /// <summary>The wormholes as they were at an earlier film time; null: as they are now.</summary>
     Func<double, IReadOnlyList<WormholeState>, IReadOnlyList<WormholeState>>? WormholesThen { get; set; }
     /// <summary>The solved spacetime's light data at a film time, when a solve is current.</summary>

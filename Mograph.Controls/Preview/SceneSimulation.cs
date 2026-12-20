@@ -49,6 +49,7 @@ public sealed class SceneSimulation : IDisposable
         anim.Attach = CameraOn;
         scene.CameraRides = (n, t) => anim.AttachedTo(anim.ActiveCamera) is { } layer ? CrossingOf(layer, n, t) : null;
         scene.Prepare = Apply;
+        scene.HoldMotion = Hold;
         scene.CameraAt = t => anim.HasCameraKeys ? anim.CameraAt(anim.ActiveCamera, t, scene.Camera) : scene.Camera;
         scene.SolvedLight = t => SolvedCurrent ? _solved!.LightData(t, camera: scene.LightCamera, bodyIds: scene.LightBodyIds) : null;
         // past positions for light that left long ago: free meshes from the simulation, the others from their keys
@@ -76,6 +77,10 @@ public sealed class SceneSimulation : IDisposable
     public bool SolvedCurrent => _solved is not null && _solvedKey == _solveKeyNow;
     /// <summary>There is a solve, but the scene has changed since.</summary>
     public bool OutOfDate => _solved is not null && !SolvedCurrent;
+
+    /// <summary>How many times the simulation's inputs have been checked for a change (its key made from every simulated
+    /// layer's parameters and keys): a measure of the per-frame cost, for the tests.</summary>
+    public int InputChecks { get; private set; }
 
     /// <summary>Something the simulation saw happen (a merger, a mesh through a wormhole); also written to stderr.</summary>
     public event Action<string>? MotionEvent;
@@ -133,6 +138,7 @@ public sealed class SceneSimulation : IDisposable
 
     string DynamicsKey(List<MeshLayer> layers, List<WormholeLayer>? worms = null)
     {
+        InputChecks++; FrameProfile.Count("sim.inputChecks");
         var sb = new StringBuilder().Append(_scene.LightSpeed).Append('|');
         void Keys(Layer l)
         {
@@ -154,9 +160,28 @@ public sealed class SceneSimulation : IDisposable
         return sb.ToString();
     }
 
-    /// <summary>Rebuild the simulation if its inputs changed. Returns the visible meshes.</summary>
+    int _held;
+    List<MeshLayer> _heldMeshes = [];
+
+    /// <summary>The scene's <c>HoldMotion</c>: check the inputs once now, then take them as unchanged until the result is
+    /// disposed (holds nest).</summary>
+    public IDisposable Hold()
+    {
+        _heldMeshes = EnsureDynamics();
+        _held++;
+        return new Release(this);
+    }
+
+    sealed class Release(SceneSimulation sim) : IDisposable
+    {
+        bool _done;
+        public void Dispose() { if (!_done) { _done = true; sim._held--; } }
+    }
+
+    /// <summary>Rebuild the simulation if its inputs changed (unless they are held). Returns the visible meshes.</summary>
     List<MeshLayer> EnsureDynamics()
     {
+        if (_held > 0) return _heldMeshes;
         var meshes = _scene.Layers.Items.OfType<MeshLayer>().Where(m => m.Visible).ToList();
         // the free meshes, and the keyframed ones that pull on them
         var layers = meshes.Where(m => m.Motion == MeshMotion.Free).ToList();
@@ -166,6 +191,7 @@ public sealed class SceneSimulation : IDisposable
         var key = DynamicsKey(layers, worms);
         if (key != _dynamicsKey)
         {
+            FrameProfile.Count("sim.rebuild");
             _dynamicsKey = key; _shapes.Clear(); _dynLayers = layers; _dynWorms = worms; _eventsShown = 0;
             // a free mesh moves from its start velocity whether or not anything pulls on it (with nothing, it coasts)
             _dynamics = worms.Count > 0 || layers.Any(m => m.Motion == MeshMotion.Free) ? Build(layers, worms) : null;
@@ -235,6 +261,7 @@ public sealed class SceneSimulation : IDisposable
     /// mesh and wormhole mouth at film time t.</summary>
     public void Apply(double t)
     {
+        using var applySpan = FrameProfile.Span("sim.apply");
         var meshes = EnsureDynamics();
         _solveLayers = SolveLayers(meshes);
         _solveKeyNow = DynamicsKey(_solveLayers, SolveWormholes()) + "|" + SolveSpan;
@@ -258,22 +285,7 @@ public sealed class SceneSimulation : IDisposable
         // equations took them)
         var solvedNow = solved && _solved!.Wormholes > 0 ? _solved : null;
         _scene.WormholesThen = solvedNow is not null ? (then, now) => SolvedSpacetime.WithMouths(now, solvedNow.MouthsAt(then))
-            : dyn is null || _dynWorms.Count == 0 ? null : (then, now) =>
-        {
-            var c = Math.Max(_scene.LightSpeed, 1e-9);
-            return [.. now.Select(st =>
-            {
-                var wi = _dynWorms.FindIndex(l => l.Id == st.LayerId);
-                if (wi < 0 || dyn.IndexOf(st.LayerId + "/a") is not (var ia and >= 0) || dyn.IndexOf(st.LayerId + "/b") is not (var ib and >= 0)) return st;
-                MouthState M(MouthState m, int i)
-                {
-                    var s = dyn.At(i, then); var v = s.V * (1 / c); if (v.Length > .999) v *= .999 / v.Length;
-                    return m with { C = s.X, V = v };
-                }
-                var (b, l) = dyn.ThroatAt(wi, then);
-                return st with { B = b, L = l, A = M(st.A, ia), Bm = M(st.Bm, ib), Offset = dyn.OffsetAt(wi, then) };
-            })];
-        };
+            : dyn is null || _dynWorms.Count == 0 ? null : WormholesThen(dyn);
         foreach (var w in _scene.Layers.Items.OfType<WormholeLayer>())
         {
             var wi = dyn is null ? -1 : _dynWorms.IndexOf(w);
@@ -290,6 +302,39 @@ public sealed class SceneSimulation : IDisposable
             for (; _eventsShown < dyn.Events.Count; _eventsShown++) { Console.Error.WriteLine("[motion] " + dyn.Events[_eventsShown]); MotionEvent?.Invoke(dyn.Events[_eventsShown]); }
         var falling = _dynLayers.Count(m => m.Motion == MeshMotion.Free) + _dynWorms.Count(w => w.Motion == WormholeMotion.Free) * 2;
         _scene.MotionNote = solved ? "solved spacetime" : _dynamics is null ? "" : falling == 0 ? "" : $"{falling} in free fall{(_dynamics.Stalled ? " (stalled)" : "")}";
+    }
+
+    /// <summary>The scene's <c>WormholesThen</c> while the simulation moves the mouths: each wormhole as it was at an
+    /// earlier film time, its mouths where the simulation had them and its throat as keyed then. The camera's path asks
+    /// at every one of its steps, so each wormhole's place in the simulation is looked up once, here.</summary>
+    Func<double, IReadOnlyList<WormholeState>, IReadOnlyList<WormholeState>> WormholesThen(Dynamics dyn)
+    {
+        var at = new Dictionary<string, (int W, int A, int B)>();
+        for (var wi = 0; wi < _dynWorms.Count; wi++)
+        {
+            var id = _dynWorms[wi].Id;
+            if (at.ContainsKey(id)) continue;   // the first of a repeated id, as a search from the start finds
+            if (dyn.IndexOf(id + "/a") is var ia and >= 0 && dyn.IndexOf(id + "/b") is var ib and >= 0) at[id] = (wi, ia, ib);
+            else at[id] = (-1, -1, -1);
+        }
+        return (then, now) =>
+        {
+            var c = Math.Max(_scene.LightSpeed, 1e-9);
+            var o = new WormholeState[now.Count];
+            for (var k = 0; k < now.Count; k++)
+            {
+                var st = now[k];
+                if (!at.TryGetValue(st.LayerId, out var x) || x.W < 0) { o[k] = st; continue; }
+                MouthState M(MouthState m, int i)
+                {
+                    var s = dyn.At(i, then); var v = s.V * (1 / c); if (v.Length > .999) v *= .999 / v.Length;
+                    return m with { C = s.X, V = v };
+                }
+                var (b, l) = dyn.ThroatAt(x.W, then);
+                o[k] = st with { B = b, L = l, A = M(st.A, x.A), Bm = M(st.Bm, x.B), Offset = dyn.OffsetAt(x.W, then) };
+            }
+            return o;
+        };
     }
 
     /// <summary>What the field equations see: every visible mesh with mass, and the free massless ones (test bodies).</summary>

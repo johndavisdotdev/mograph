@@ -38,12 +38,17 @@ public sealed class FrameRenderer : IDisposable
     /// properties are read on the calling thread (the preview's are Avalonia properties).</summary>
     internal async Task<SceneData> CompileAsync(IRenderScene s, bool highQuality, bool numerical)
     {
-        s.Prepare?.Invoke(s.Time);
+        using (FrameProfile.Span("render.prepare")) s.Prepare?.Invoke(s.Time);
         var g = GravityFor(s, numerical);
         var (layers, camera, time) = (s.Layers, s.Camera, s.Time);
-        var scene = numerical ? await Task.Run(() => _compiler.Compile(layers, camera, time, highQuality, g)) : _compiler.Compile(layers, camera, time, highQuality, g);
+        SceneData scene;
+        using (FrameProfile.Span("render.compile"))
+            scene = numerical ? await Task.Run(() => _compiler.Compile(layers, camera, time, highQuality, g)) : _compiler.Compile(layers, camera, time, highQuality, g);
         s.Bodies = scene.BodyList;
         var at = s.CameraAt;
+        using var track = FrameProfile.Span("render.track");
+        // nothing is edited while the path is walked: the simulation need not check its inputs at each of its steps
+        using var held = s.HoldMotion?.Invoke();
         s.Place = Gravity.Track(scene.BodyList, t => (at is null ? s.Camera : at(t)).Position.ToVector3(), s.Time, g.LightSpeed, at is not null, scene.WormList,
             s.WormholesThen is { } then && scene.WormList.Count > 0 ? t => then(t, scene.WormList) : null, at is null ? null : s.CameraRides);
         return scene;
@@ -147,16 +152,20 @@ public sealed class FrameRenderer : IDisposable
         if (w < 2 || h < 2 || w > 16384 || h > 16384) throw new ArgumentException($"A frame is 2 to 16384 pixels a side, not {w}×{h}.");
         var sw = Stopwatch.StartNew();
         var numerical = settings.Final && settings.Numerical;
-        var data = await CompileAsync(scene, highQuality: true, numerical);
+        SceneData data;
+        using (FrameProfile.Span("render.compileAsync (prepare+compile+track)")) data = await CompileAsync(scene, highQuality: true, numerical);
         data.Nr = false;
         if (numerical) await FetchSolvedLightAsync(scene, data, sw);
         var compileMs = sw.Elapsed.TotalMilliseconds;
         var steps = settings.Steps ?? (settings.Final ? FinalSteps : SettledSteps) * (data.WormList.Count > 0 ? 2 : 1);
-        var u = Uniforms(scene, w, h, steps, data, settings.Guides);
+        KerrUniforms u;
+        using (FrameProfile.Span("render.uniforms")) u = Uniforms(scene, w, h, steps, data, settings.Guides);
 
+        var pipelineSpan = FrameProfile.Span("render.pipeline");
         var metal = _metal ??= await Task.Run(() => new MetalKerrRenderer());
         if (data.CustomKey != metal.CompiledKey)
         {
+            FrameProfile.Count("render.pipeline.build");
             var (source, key, order) = (data.CustomSource, data.CustomKey, data.CustomOrder.ToList());
             string? error;
             try { error = await Task.Run(() => metal.Build(source, key)); }
@@ -164,9 +173,15 @@ public sealed class FrameRenderer : IDisposable
             AssignShaderErrors(order, error);
             if (error is not null) throw new InvalidOperationException("A custom shader layer did not compile, so the frame was not rendered:\n" + error);
         }
-        var texture = Target(metal, w, h);
-        var gpuMs = await Task.Run(() => metal.Render(texture, w, h, u, data));
-        return (ReadBgra(_surface, w, h), w, h, FinalSummary(data, w, h, steps, compileMs, gpuMs));
+        pipelineSpan.Dispose();
+        nint texture;
+        using (FrameProfile.Span("render.target")) texture = Target(metal, w, h);
+        double gpuMs;
+        using (FrameProfile.Span("render.encode+dispatch+wait")) gpuMs = await Task.Run(() => metal.Render(texture, w, h, u, data));
+        if (FrameProfile.On) FrameProfile.Add("gpu.dispatch (GPUEnd-GPUStart)", gpuMs);
+        byte[] bgra;
+        using (FrameProfile.Span("render.readback")) bgra = ReadBgra(_surface, w, h);
+        return (bgra, w, h, FinalSummary(data, w, h, steps, compileMs, gpuMs));
     }
 
     [SupportedOSPlatform("macos")]

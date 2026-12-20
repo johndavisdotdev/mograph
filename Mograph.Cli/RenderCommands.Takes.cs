@@ -93,12 +93,24 @@ static partial class RenderCommands
                     continue;
                 }
                 // each camera starts from the scene as it was opened: what an earlier camera's keys left in it must not show
+                var frameSpan = FrameProfile.Span("frame"); var frameClock = Stopwatch.StartNew();
                 s.Scene.Camera = baseCamera; s.Scene.Exposure = baseExposure;
                 UseCamera(s, cameras[c]);
                 var (bgra, fw, fh, _) = await FrameAsync(renderer, s, o, n / (double)fps, w * ss, h * ss);
-                if (ss > 1) bgra = PngWriter.Downscale(bgra, fw, fh, ss);
-                WriteAtomically(file, PngWriter.Encode(bgra, w, h));
+                using (FrameProfile.Span("png.downscale")) if (ss > 1) bgra = PngWriter.Downscale(bgra, fw, fh, ss);
+                byte[] png;
+                using (FrameProfile.Span("png.encode")) png = PngWriter.Encode(bgra, w, h);
+                using (FrameProfile.Span("png.write+move")) WriteAtomically(file, png);
+                frameSpan.Dispose();
+                if (FrameProfile.On) Console.Error.WriteLine($"[profile] frame {n} {cameras[c]}: {frameClock.Elapsed.TotalMilliseconds:0} ms");
                 rendered[c]++;
+                if (FrameProfile.On && renders == 0)
+                {
+                    // the first frame carries the run's one-off costs (the simulation up to here, the lake maps): shown apart
+                    foreach (var (name, (ms, calls)) in FrameProfile.Report().OrderBy(kv => kv.Key))
+                        Console.Error.WriteLine($"[profile first frame] {name,-48} {ms,10:0.0} ms {calls,10} calls");
+                    FrameProfile.Reset();
+                }
                 if (++renders % 10 == 0)
                     Console.Error.WriteLine($"[takes] {renders} frames rendered ({clock.Elapsed.TotalSeconds / renders:0.00} s a frame); now frame {n} of {first}–{end - 1}, {cameras[c]}");
             }
@@ -124,6 +136,9 @@ static partial class RenderCommands
                 }
             }
         }
+        if (FrameProfile.On && renders > 1)
+            foreach (var (name, (ms, calls)) in FrameProfile.Report().OrderBy(kv => kv.Key))
+                Console.Error.WriteLine($"[profile after the first] {name,-48} {ms / (renders - 1),10:0.0} ms a frame {calls / (double)(renders - 1),10:0.#} calls a frame");
         for (var c = 0; c < cameras.Count; c++)
             Console.WriteLine($"{cameras[c]}: {rendered[c]} rendered, {reused[c]} reused, {onDisk[c]} on disk" + (films[c].Count > 0 ? "; " + string.Join(", ", films[c]) : ""));
         return 0;

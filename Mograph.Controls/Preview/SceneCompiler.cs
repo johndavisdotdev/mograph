@@ -209,6 +209,7 @@ internal sealed class SceneCompiler
         // ── massive bodies: every mesh with mass; one smaller than its horizon is a black hole (no instance: nothing it
         //    emits or reflects can leave) ──
         // wormholes are part of the same gravity; mouths that overlap another mouth cannot be charted and are left out
+        var spBodies = FrameProfile.Span("compile.bodies");
         var left = new List<string>();
         var worms = Wormholes.Usable([.. layers.OfType<WormholeLayer>().Select(l => l.State(gravity.LightSpeed))], left);
         var bodies = new List<GravityBody>(); var holeLayers = new HashSet<MeshLayer>();
@@ -240,6 +241,7 @@ internal sealed class SceneCompiler
         _data.WormList = worms; _data.Worms = [.. worms.Select(w => GpuWorm.From(w, time, gravity.LightSpeed))];
         _data.WormsLeftOut = [.. left.Select(id => stack.Find(id)?.Name ?? id)];
         _data.Stars = (float)layers.OfType<StarFieldLayer>().Sum(l => l.Brightness * l.Opacity);
+        spBodies.Dispose();
         var numerical = gravity.Numerical && bodies.Count > 0 && worms.Count == 0;   // the numerical field does not hold wormholes: superposed instead
         if (numerical)
         {
@@ -264,6 +266,7 @@ internal sealed class SceneCompiler
         var instIndex = new Dictionary<MeshLayer, int>();
 
         // ── instances and materials, every frame (cheap) ──
+        var spInst = FrameProfile.Span("compile.instances+history");
         var meshLights = layers.OfType<LightLayer>().Where(l => l.Type == LightType.MeshEmissive && l.TargetLayerId is not null).ToList();
         var instances = new List<GpuInst>(); var mats = new List<GpuMat>();
         Vector3 sceneLo = new(float.MaxValue), sceneHi = new(float.MinValue);
@@ -309,11 +312,15 @@ internal sealed class SceneCompiler
             instances.Add(new GpuInst { W2O = w2o, O2W = o2w, Lo = new Vector4(lo, (float)m.Opacity), Hi = new Vector4(hi, m.SimSheetBody is { } sb && bodies.FindIndex(b => b.LayerId == sb) is var bi and >= 0 ? -(bi + 1) : 1), Node = node, Tri = tri, Mat = matOffset, NMat = m.Asset.Submeshes.Count });
         }
         _data.Instances = [.. instances]; _data.Materials = [.. mats];
+        spInst.Dispose();
+        var spLooks = FrameProfile.Span("compile.looks");
         var looks = BodyLook.Pack(lookLayers, m => instIndex.TryGetValue(m, out var k) ? k : -1, meshLayers, ObjectSphere);
         _data.Looks = looks.Packed; _data.Worlds = looks.Worlds;
         // the lake maps are cached by (world, seed), so an unchanged scene hands back the same array and nothing re-uploads
         if (!ReferenceEquals(looks.Lakes, _data.Lakes)) { _data.Lakes = looks.Lakes; _data.LakesVersion++; }
         HalogenPack.AnchorAt(_data.Worlds, _data.Looks, _data.Instances, camera.Position);   // halogen planets: per frame, at the camera
+        spLooks.Dispose();
+        var spRest = FrameProfile.Span("compile.lights+env+custom");
         _data.Motion = [.. motion]; _data.HistK = histK; _data.HistW = histW; _data.HistLead = (float)lead;
 
         // ── lights ──
@@ -398,6 +405,7 @@ internal sealed class SceneCompiler
         su.Frame = _frame; su.AoDist = (float)aoDist; su.Time = (float)time;
         su.AreaSamples = highQuality ? 12 : 3; su.AoSamples = occlusion > 0 ? (highQuality ? 10 : 3) : 0;
         su.NVol = customs.Count(c => c.HasVolume); su.NScreen = customs.Count(c => c.HasScreen);
+        spRest.Dispose();
         return _data;
     }
 

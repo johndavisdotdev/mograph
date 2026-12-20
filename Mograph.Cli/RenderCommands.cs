@@ -82,7 +82,7 @@ static partial class RenderCommands
     static async Task<(byte[] Bgra, int W, int H, string Summary)> FrameAsync(FrameRenderer renderer, Session s, SceneOptions o, double t, int w, int h)
     {
         s.Scene.Time = t;
-        s.Anim.Apply(t, s.Scene);
+        using (FrameProfile.Span("anim.apply")) s.Anim.Apply(t, s.Scene);
         var f = await renderer.RenderAsync(s.Scene, new FrameSettings(w, h, Final: true, Numerical: s.Scene.RenderNumerical));
         // a frame asked to be solved and numerical is not rendered any other way
         if (o.Solve is not null && o.Numerical && !f.Summary.Contains("solved spacetime", StringComparison.Ordinal))

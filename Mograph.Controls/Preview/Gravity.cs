@@ -152,6 +152,7 @@ public static class Gravity
         if (moving && t > 0 && (lightSpeed > 0 || ws.Count > 0 || wormholesAt is not null))
         {
             var steps = (int)Math.Clamp(t * 240, 1, 20000); var dt = t / steps;
+            FrameProfile.Count("track.steps", steps);
             for (var s = 1; s <= steps; s++)
             {
                 if (wormholesAt is not null) { ws = wormholesAt(s * dt); far = null; }

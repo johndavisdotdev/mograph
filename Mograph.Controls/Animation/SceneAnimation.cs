@@ -30,6 +30,31 @@ public sealed class SceneAnimation
     public List<AnimatedProperty> Properties { get; }
     public IReadOnlyList<AnimationCurve> Curves => _curves ??= Properties.Select(p => p.Curve).ToList();
     List<AnimationCurve>? _curves;
+    // the properties by curve id (the first of a duplicated id, as a search from the start finds): a frame's camera path
+    // looks up a dozen curves at each of its thousands of steps. Remade after every change to Properties made here, and
+    // whenever the list's length shows a change made elsewhere.
+    Dictionary<string, AnimatedProperty>? _byId;
+    int _byIdCount = -1;
+    // and the same lookups by what asks for them, so that no id string is made per call: a layer's parameter, and a
+    // camera's seven components in order
+    readonly Dictionary<(Layer Layer, string Param), AnimatedProperty?> _byParam = [];
+    readonly Dictionary<string, AnimationCurve[]> _byCamera = [];
+
+    /// <summary>Properties changed: the curve list and the indexes are made again when next asked for.</summary>
+    void Changed() { _curves = null; _byId = null; }
+
+    /// <summary>The index by id, remade when Properties has changed.</summary>
+    Dictionary<string, AnimatedProperty> ById()
+    {
+        if (_byId is null || _byIdCount != Properties.Count)
+        {
+            _byId = new Dictionary<string, AnimatedProperty>(Properties.Count, StringComparer.Ordinal);
+            foreach (var p in Properties) _byId.TryAdd(p.Id, p);
+            _byIdCount = Properties.Count;
+            _byParam.Clear(); _byCamera.Clear();
+        }
+        return _byId;
+    }
 
     /// <summary>The camera every project has; its curves are <c>cam.*</c> and the global <c>exposure</c>.</summary>
     public const string MainCamera = "main";
@@ -98,7 +123,7 @@ public sealed class SceneAnimation
         foreach (var c in Components)
             Properties.Add(P(CameraCurveId(id, c.Part), $"{id} · {c.Name}", c.Unit, c.Color, c.Get, angle: c.Angle, camera: id));
         Properties.Add(P(CameraCurveId(id, "exposure"), $"{id} · Exposure", "EV", "#f2f2f4", p => p.Exposure, (p, v) => p.Exposure = v, camera: id));
-        _curves = null;
+        Changed();
         _named.Add(id);
         _rest[id] = (rest, attach);
         if (_named.Count == 1) _active = id;
@@ -108,7 +133,7 @@ public sealed class SceneAnimation
     public void ClearCameras()
     {
         Properties.RemoveAll(p => p.CameraId is { } c && c != MainCamera);
-        _named.Clear(); _rest.Clear(); _active = null; _curves = null;
+        _named.Clear(); _rest.Clear(); _active = null; Changed();
     }
 
     /// <summary>A named camera's pose as the file holds it: the fallback for its unkeyed components.</summary>
@@ -118,8 +143,8 @@ public sealed class SceneAnimation
     /// <summary>The layer a camera rides, or null.</summary>
     public string? AttachedTo(string id) => _rest.TryGetValue(id, out var r) ? r.Attach : null;
 
-    public AnimatedProperty this[string id] => Properties.First(p => p.Id == id);
-    public AnimatedProperty? Find(string id) => Properties.FirstOrDefault(p => p.Id == id);
+    public AnimatedProperty this[string id] => Find(id) ?? throw new InvalidOperationException($"no curve “{id}”");
+    public AnimatedProperty? Find(string id) => ById().GetValueOrDefault(id);
     public static string CurveId(Layer l, LayerParam p) => $"layer.{l.Id}.{p.Id}";
 
     static readonly string[] Palette = ["#ff6b5e", "#6fd36f", "#5ea8ff", "#ffb347", "#e58cff", "#9ad0d0", "#f2e36b", "#c3b0ff", "#86d9e8", "#ff9f0a", "#8fe3bd", "#ff8fb1"];
@@ -143,7 +168,7 @@ public sealed class SceneAnimation
             Properties.Add(new AnimatedProperty { Curve = curve, Get = _ => param.Get(), Set = (_, v) => param.Set(v), Angle = lp.Angle, LayerId = layer.Id });
             i++;
         }
-        _curves = null;
+        Changed();
     }
 
     /// <summary>Key a mesh layer's joints from an imported clip, starting at <paramref name="start"/> seconds. Returns the curves keyed.</summary>
@@ -160,8 +185,8 @@ public sealed class SceneAnimation
         return n;
     }
 
-    public void RemoveLayer(Layer layer) { Properties.RemoveAll(p => p.LayerId == layer.Id); _curves = null; }
-    public void ClearLayers() { Properties.RemoveAll(p => p.LayerId is not null); _curves = null; }
+    public void RemoveLayer(Layer layer) { Properties.RemoveAll(p => p.LayerId == layer.Id); Changed(); }
+    public void ClearLayers() { Properties.RemoveAll(p => p.LayerId is not null); Changed(); }
 
     public bool IsKeyed(Layer layer, LayerParam p) => Find(CurveId(layer, p)) is { Curve.Keys.Count: > 0 };
     public bool HasKeys => Curves.Any(c => c.Keys.Count > 0);
@@ -195,9 +220,13 @@ public sealed class SceneAnimation
         if (camera != MainCamera && !_named.Contains(camera))
             throw new ArgumentException($"no camera “{camera}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(camera));
         var f = camera == MainCamera ? now : RestOf(camera);
-        double V(string part, double fallback) { var c = this[CameraCurveId(camera, part)].Curve; return c.Keys.Count > 0 ? c.Evaluate(time) : fallback; }
-        var keyed = new KerrCamera(new Vec3(V("x", f.Position.X), V("y", f.Position.Y), V("z", f.Position.Z)),
-            V("yaw", f.Yaw), Math.Clamp(V("pitch", f.Pitch), -89.5, 89.5), V("roll", f.Roll), Math.Clamp(V("fov", f.Fov), KerrMath.MinFov, 110));
+        var byId = ById();
+        if (!_byCamera.TryGetValue(camera, out var cs))
+            _byCamera[camera] = cs = [.. Components.Select(c => (byId.GetValueOrDefault(CameraCurveId(camera, c.Part)) ?? throw new InvalidOperationException($"no curve “{CameraCurveId(camera, c.Part)}”")).Curve)];
+        // in Components' order: x, y, z, yaw, pitch, roll, fov
+        static double V(AnimationCurve c, double time, double fallback) => c.Keys.Count > 0 ? c.Evaluate(time) : fallback;
+        var keyed = new KerrCamera(new Vec3(V(cs[0], time, f.Position.X), V(cs[1], time, f.Position.Y), V(cs[2], time, f.Position.Z)),
+            V(cs[3], time, f.Yaw), Math.Clamp(V(cs[4], time, f.Pitch), -89.5, 89.5), V(cs[5], time, f.Roll), Math.Clamp(V(cs[6], time, f.Fov), KerrMath.MinFov, 110));
         return AttachedTo(camera) is { } layer && Attach?.Invoke(layer, keyed, time) is { } world ? world : keyed;
     }
 
@@ -209,8 +238,12 @@ public sealed class SceneAnimation
     }
 
     /// <summary>A layer parameter's keyed value at a film time, or null when it has no keys.</summary>
-    public double? LayerValue(Layer layer, string paramId, double time) =>
-        Find($"layer.{layer.Id}.{paramId}") is { Curve.Keys.Count: > 0 } p ? p.Curve.Evaluate(time) : null;
+    public double? LayerValue(Layer layer, string paramId, double time)
+    {
+        var byId = ById();
+        if (!_byParam.TryGetValue((layer, paramId), out var p)) _byParam[(layer, paramId)] = p = byId.GetValueOrDefault($"layer.{layer.Id}.{paramId}");
+        return p is { Curve.Keys.Count: > 0 } ? p.Curve.Evaluate(time) : null;
+    }
 
     /// <summary>Drive the scene from the curves at a time; properties without keys keep their current values.</summary>
     public void Apply(double time, IRenderScene preview)
