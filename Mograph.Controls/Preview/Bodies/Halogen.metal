@@ -1366,13 +1366,15 @@ static bool halMarchN(constant World& W, device const float* lakes, float3 o, fl
         if (gb > 0.f && tp < ta) {
             // the parabola through (tp, gp), (ta, ga), (tb, gb): gp + (t − tp)(s1 + c(t − ta)), lowest at tv when c > 0
             float s1 = (ga - gp) / (ta - tp), c = ((gb - ga) / (tb - ta) - s1) / (tb - tp);
-            float tv = .5f * (tp + ta) - .5f * s1 / c;
-            if (c > 0.f && tv > tp && tv < tb && gp + (tv - tp) * (s1 + c * (tv - ta)) <= 0.f) {
-                float gv = halClear(W, lakes, o, d, tv, anchored, pix * tv);
-                steps++;
-                if (gv <= 0.f) {
-                    if (tv < ta) { ta = tp; ga = gp; }
-                    tb = tv; gb = gv;
+            if (c > 0.f) {
+                float tv = .5f * (tp + ta) - .5f * s1 / c;
+                if (tv > tp && tv < tb && gp + (tv - tp) * (s1 + c * (tv - ta)) <= 0.f) {
+                    float gv = halClear(W, lakes, o, d, tv, anchored, pix * tv);
+                    steps++;
+                    if (gv <= 0.f) {
+                        if (tv < ta) { ta = tp; ga = gp; }
+                        tb = tv; gb = gv;
+                    }
                 }
             }
         }
