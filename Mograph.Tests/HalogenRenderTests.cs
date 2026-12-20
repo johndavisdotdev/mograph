@@ -212,7 +212,7 @@ public class HalogenRenderTests(ITestOutputHelper log)
         // ray leaves the water climbing at about the shallow angle it went in at, and a shore a km high would take it
         // 200 km to reach. The map's own heights are Spill − Depth, so finding this costs no terrain at all.
         float Coarse(int c) => m.Spill[c] - m.Depth[c];
-        int c0 = -1, wall = -1; double runKm = 0, cellKm = 0, shoreKm = 0, best = 0;
+        var candidates = new List<(double ShoreKm, int Cell, int Wall, double RunKm, double CellKm)>();
         for (var j = 1; j < m.Height - 1; j++)
         {
             double wide = 2 * Math.PI * R * Math.Cos(-Math.PI / 2 + (j + .5) * Math.PI / m.Height) / m.Width;
@@ -228,13 +228,10 @@ public class HalogenRenderTests(ITestOutputHelper log)
                 double over = Coarse(n) - m.Level[c];
                 double up2 = Coarse(j * m.Width + (i + d + 2) % m.Width) - m.Level[c];
                 if (over < .02 || up2 < .6) continue;              // and the bank past it has to be steep, not a ramp
-                if (up2 > best) { best = up2; runKm = d * wide; cellKm = wide; c0 = c; wall = n; shoreKm = up2; }
+                candidates.Add((up2, c, n, d * wide, wide));
             }
         }
-        Assert.True(c0 >= 0, "no pool on this world has a short reach of water running east into ground just over it");
-        var qc = HalogenLakes.Direction(m.Width, m.Height, c0 % m.Width, c0 / m.Width);
-        var qw = HalogenLakes.Direction(m.Width, m.Height, wall % m.Width, wall / m.Width);
-        double level = m.Level[c0], depth = m.Depth[c0];
+        Assert.True(candidates.Count > 0, "no pool on this world has a short reach of water running east into ground just over it");
         // Ten metres up. The chord is then the sweep's to choose — it is 2R√(θ²−θmin²), which runs from nothing to past
         // the whole lake over the dips swept — and what the sweep is looking for is the dip whose chord puts the ray
         // back through the surface right at the far bank. Out there the bank climbs far faster than the ray does
@@ -242,10 +239,9 @@ public class HalogenRenderTests(ITestOutputHelper log)
         // inside one step of the integrator. That is what this test needs: `twOut` is already `min(w1, sb)`, so a
         // crossing whose ground lies in the NEXT step is clipped to the step's end and there is nothing to cap.
         double camUpKm = .01, dipMin = Math.Sqrt(2 * camUpKm / R);
-        var camQ = qc * (1 + (level + camUpKm) / R);
-        log.WriteLine($"the pool at cell {c0}: surface {level:0.000} km, {depth:0.000} km deep, {cellKm:0.00} km a cell; " +
-            $"{runKm:0.0} km of water east of it into a bank {shoreKm:0.000} km over the level. The camera is " +
-            $"{camUpKm * 1000:0.0} m up (dips from {dipMin * 180 / Math.PI:0.000}°).");
+        int c0 = -1;
+        double level = 0;
+        D3 camQ = default, up = default, fwd0 = default, right = default;
 
         // the twin's own march, in km along the ray, at the footprint the shader's march would use
         double? Hit(D3 dir, double pix)
@@ -281,15 +277,33 @@ public class HalogenRenderTests(ITestOutputHelper log)
             return HalogenTerrain.HeightKm(w, pt * (1 / pt.Length), Math.Max(pix * t / R, 1e-9)) > level + .05 ? 2 : 0;
         }
 
-        var up = qc;
-        var fwd0 = (qw - qc * D3.Dot(qw, qc)).Normalized;              // along the water, level with the surface
-        var right = D3.Cross(fwd0, up).Normalized;
         D3 Dir(double dip, double yaw) => (fwd0 * Math.Cos(dip) - up * Math.Sin(dip) + right * Math.Tan(yaw)).Normalized;
         var dips = Enumerable.Range(0, 600).Select(k => k * 1.4 * Math.PI / 180 / 600).ToArray();
         var sweep = new int[dips.Length];
-        Parallel.For(0, dips.Length, k => sweep[k] = Classify(Dir(dips[k], 0), 1e-6));
-        int lo = Array.IndexOf(sweep, 2), hi = Array.LastIndexOf(sweep, 2);
-        log.WriteLine($"the dip sweep, 0° to 1.400°: " + string.Join("", sweep.Select(v => (char)('0' + v))));
+        int lo = -1, hi = -1, tried = 0;
+        // The steepest bank first. On a rough field that bank can be a wall the ray meets the pool's bed before it
+        // clears the water at any dip (Task 5c's highlands put a 12 km bank first), so the reaches are tried in that order
+        // until a sweep finds rays that leave the pool — the first is the steepest bank's, as it always was.
+        foreach (var (shoreKm, cell, wall, runKm, cellKm) in candidates.OrderByDescending(x => x.ShoreKm).Take(32))
+        {
+            tried++;
+            c0 = cell;
+            var qc = HalogenLakes.Direction(m.Width, m.Height, c0 % m.Width, c0 / m.Width);
+            var qw = HalogenLakes.Direction(m.Width, m.Height, wall % m.Width, wall / m.Width);
+            level = m.Level[c0];
+            camQ = qc * (1 + (level + camUpKm) / R);
+            up = qc;
+            fwd0 = (qw - qc * D3.Dot(qw, qc)).Normalized;               // along the water, level with the surface
+            right = D3.Cross(fwd0, up).Normalized;
+            log.WriteLine($"the pool at cell {c0}: surface {level:0.000} km, {m.Depth[c0]:0.000} km deep, {cellKm:0.00} km a cell; " +
+                $"{runKm:0.0} km of water east of it into a bank {shoreKm:0.000} km over the level. The camera is " +
+                $"{camUpKm * 1000:0.0} m up (dips from {dipMin * 180 / Math.PI:0.000}°).");
+            Parallel.For(0, dips.Length, k => sweep[k] = Classify(Dir(dips[k], 0), 1e-6));
+            lo = Array.IndexOf(sweep, 2); hi = Array.LastIndexOf(sweep, 2);
+            log.WriteLine($"the dip sweep, 0° to 1.400°: " + string.Join("", sweep.Select(v => (char)('0' + v))));
+            if (lo >= 0 && hi > lo) break;
+        }
+        log.WriteLine($"{tried} of {candidates.Count} reaches swept, steepest bank first");
         Assert.True(lo >= 0 && hi > lo, "no ray in the sweep leaves the pool before it hits ground: there is nothing here to test");
         double mid = (dips[lo] + dips[hi]) / 2, width = dips[hi] - dips[lo];
         double fovRad = Math.Max(width * 2.5, 2e-3);
@@ -568,198 +582,5 @@ public class HalogenRenderTests(ITestOutputHelper log)
             for (var c = 0; c < 3; c++) max = Math.Max(max, Math.Abs(f.Bgra[4 * i + 2 - c] - before.Rgba[4 * i + c]));
         log.WriteLine($"largest difference from the frame before {max}/255");
         Assert.True(max <= 2, $"the earth-like frame changed by up to {max}/255");
-    }
-
-    // TEMP-T5C: Task 5b's still harness (HalogenRenderTests.cs.withstills), restored for Task 5c's re-baseline. T5B_ERO = 0
-    // turns the planet layer's erosion switch off (Ruling BO). T5B_VIEW for the lake still =
-    // depthKm,offKm,altKm,fovDeg,starAzDeg,starElDeg,rimKm: the pool is the wet shore cell whose depth is nearest depthKm;
-    // the camera goes out along the tangent from offKm until the ground stands rimKm over the pool, sits altKm above it
-    // and aims back at that cell.
-    [Fact]
-    public async Task T5bStill()
-    {
-        if (!OperatingSystem.IsMacOS() || Environment.GetEnvironmentVariable("T5B_STILL") is not { } dir) return;
-        var v = (Environment.GetEnvironmentVariable("T5B_VIEW") ?? "0.05,2,1.2,50,70,20,0.4").Split(',').Select(double.Parse).ToArray();
-        var centre = Vector3.Zero;
-        var (scene, p, _) = Scene(centre, Peak, default);
-        if (Environment.GetEnvironmentVariable("T5B_ERO") is { } ero) p.Params().First(x => x.Id == "erosion").Set(double.Parse(ero));
-        var w = HalogenPack.WorldOf(p); double R = w.RadiusKm;
-        var m = HalogenLakes.Of(w);
-        bool Wet(int i, int j) => !float.IsNaN(m.Level[((j % m.Height) + m.Height) % m.Height * m.Width + (((i % m.Width) + m.Width) % m.Width)]);
-        double LevelAt(D3 d)
-        {
-            var lat = Math.Asin(Math.Clamp(d.Z, -1, 1)); var lon = Math.Atan2(d.Y, d.X); if (lon < 0) lon += 2 * Math.PI;
-            int i = Math.Clamp((int)(lon / (2 * Math.PI) * m.Width), 0, m.Width - 1), j = Math.Clamp((int)((lat + Math.PI / 2) / Math.PI * m.Height), 0, m.Height - 1);
-            return m.Level[j * m.Width + i];
-        }
-        if (Environment.GetEnvironmentVariable("T5B_POSE") is { } poseS)
-        {
-            // a camera pose given whole (q, height km, aim direction, aim height km, the tangent it was laid out along):
-            // Task 5b's own camera, recovered on the field it was set on, put over this field
-            var a = poseS.Split(',').Select(double.Parse).ToArray();
-            var pq = new D3(a[0], a[1], a[2]).Normalized; var pqc = new D3(a[4], a[5], a[6]).Normalized; var pe1 = new D3(a[8], a[9], a[10]);
-            var phg = HalogenTerrain.HeightKm(w, pq, 1e-6); var plv = LevelAt(pq);
-            var pcam = World(centre, pq * (1 + a[3] / R));
-            var paim = World(centre, pqc * (1 + a[7] / R));
-            var pfwd = new D3(paim.X - pcam.X, paim.Y - pcam.Y, paim.Z - pcam.Z).Normalized;
-            D3 pE = (pe1 - pq * D3.Dot(pe1, pq)).Normalized; var pN = D3.Cross(pq, pE).Normalized;
-            double PRad(double d) => d * Math.PI / 180;
-            var ptoStar = (pE * Math.Cos(PRad(v[4])) + pN * Math.Sin(PRad(v[4]))) * Math.Cos(PRad(v[5])) + pq * Math.Sin(PRad(v[5]));
-            scene.Camera = Camera(pcam, pfwd, pq, v[3]);
-            var pstar = scene.Layers.Items.OfType<MeshLayer>().First(x => x.Name == "Star");
-            pstar.SetTranslate(new Vector3((float)(pcam.X + ptoStar.X * StarDistance), (float)(pcam.Y + ptoStar.Y * StarDistance), (float)(pcam.Z + ptoStar.Z * StarDistance)));
-            scene.Layers.Items.OfType<StarLayer>().First().Params().First(x => x.Id == "temperature").Set(6500);
-            double phigh = double.IsNaN(plv) ? phg : Math.Max(phg, plv);
-            var pe2 = D3.Cross(pq, pE);
-            for (var k = 0; k < 64; k++)
-            {
-                double rr = 2.0 * (k / 8 + 1) / 8, th = 2 * Math.PI * (k % 8) / 8;
-                var qq = (pq + (pE * Math.Cos(th) + pe2 * Math.Sin(th)) * (rr / R)).Normalized;
-                var lq = LevelAt(qq);
-                phigh = Math.Max(phigh, Math.Max(HalogenTerrain.HeightKm(w, qq, 1e-6), double.IsNaN(lq) ? double.MinValue : lq));
-            }
-            log.WriteLine($"given pose: camera at {a[3]:0.000} km, ground under it {phg:0.000} km, pool there {(double.IsNaN(plv) ? "none" : $"{plv:0.000} km")}, aim level {a[7]:0.000} km (pool at the aim now {(double.IsNaN(LevelAt(pqc)) ? "none" : $"{LevelAt(pqc):0.000} km")}): clearance {a[3] - (double.IsNaN(plv) ? phg : Math.Max(phg, plv)):0.000} km at the nadir, {a[3] - phigh:0.000} km over the highest ground or pool within 2 km");
-            using var pr = new FrameRenderer();
-            await pr.RenderAsync(scene, new FrameSettings(1920, 1080, Final: true, Numerical: false));
-            var pf = await pr.RenderAsync(scene, new FrameSettings(1920, 1080, Final: true, Numerical: false));
-            var pname = Environment.GetEnvironmentVariable("T5B_NAME") ?? "task5b-pose.png";
-            File.WriteAllBytes(Path.Combine(dir, pname), Mograph.Controls.Imaging.PngWriter.Encode(pf.Bgra, 1920, 1080));
-            log.WriteLine($"{pname}: {pf.Summary}");
-            return;
-        }
-        bool Shore(int c)
-        {
-            int ci = c % m.Width, cj = c / m.Width;
-            for (var dj = -3; dj <= 3; dj++)
-                for (var di = -3; di <= 3; di++)
-                    if (cj + dj >= 0 && cj + dj < m.Height && !Wet(ci + di, cj + dj)) return true;
-            return false;
-        }
-        var at = Enumerable.Range(0, m.Width * m.Height).Where(i => !float.IsNaN(m.Level[i]) && Shore(i))
-            .OrderBy(i => Math.Abs(m.Depth[i] - v[0])).First();
-        var qc = HalogenLakes.Direction(m.Width, m.Height, at % m.Width, at / m.Width);
-        double level = m.Level[at], depth = m.Depth[at], bed = level - depth;
-        int ai = at % m.Width, aj = at / m.Width, bi = ai, bj = aj;
-        for (var rad = 1; rad <= 12 && bi == ai && bj == aj; rad++)
-            for (var dj = -rad; dj <= rad && bi == ai && bj == aj; dj++)
-                for (var di = -rad; di <= rad && bi == ai && bj == aj; di++)
-                    if (aj + dj >= 0 && aj + dj < m.Height && !Wet(ai + di, aj + dj)) { bi = ai + di; bj = aj + dj; }
-        var qd = HalogenLakes.Direction(m.Width, m.Height, ((bi % m.Width) + m.Width) % m.Width, Math.Clamp(bj, 0, m.Height - 1));
-        var e1 = (qd - qc * D3.Dot(qd, qc)).Normalized;
-        D3 Away(double km) => (qc * Math.Cos(km / R) + e1 * Math.Sin(km / R)).Normalized;
-        var off = v[1];
-        if (v[6] > 0)
-            for (; off < 400; off += .5)
-                if (HalogenTerrain.HeightKm(w, Away(off), 1e-6) > level + v[6]) break;
-        var q = Away(off);
-        var hg = HalogenTerrain.HeightKm(w, q, 1e-6);
-        var cam = World(centre, q * (1 + (Math.Max(hg, level) + v[2]) / R));
-        var aim = World(centre, qc * (1 + level / R));
-        var fwd = new D3(aim.X - cam.X, aim.Y - cam.Y, aim.Z - cam.Z).Normalized;
-        D3 E = (e1 - q * D3.Dot(e1, q)).Normalized; var N = D3.Cross(q, E).Normalized;
-        double Rad(double d) => d * Math.PI / 180;
-        var toStar = (E * Math.Cos(Rad(v[4])) + N * Math.Sin(Rad(v[4]))) * Math.Cos(Rad(v[5])) + q * Math.Sin(Rad(v[5]));
-        scene.Camera = Camera(cam, fwd, q, v[3]);
-        var star = scene.Layers.Items.OfType<MeshLayer>().First(x => x.Name == "Star");
-        star.SetTranslate(new Vector3((float)(cam.X + toStar.X * StarDistance), (float)(cam.Y + toStar.Y * StarDistance), (float)(cam.Z + toStar.Z * StarDistance)));
-        scene.Layers.Items.OfType<StarLayer>().First().Params().First(x => x.Id == "temperature").Set(6500);
-        // the camera's clearance: its height over the highest ground or pool within 2 km of it, on the twin
-        double highest = Math.Max(hg, level);
-        for (var k = 0; k < 64; k++)
-        {
-            var e2 = D3.Cross(q, E);
-            double rr = 2.0 * (k / 8 + 1) / 8, th = 2 * Math.PI * (k % 8) / 8;
-            var qq = (q + (E * Math.Cos(th) + e2 * Math.Sin(th)) * (rr / R)).Normalized;
-            highest = Math.Max(highest, HalogenTerrain.HeightKm(w, qq, 1e-6));
-        }
-        log.WriteLine($"lake cell {at % m.Width},{at / m.Width}: level {level:0.000} km, depth {depth:0.000} km, bed {bed:0.000} km; camera {off:0.0} km away, ground there {hg:0.000} km, {v[2]} km up: clearance {Math.Max(hg, level) + v[2] - hg:0.000} km at the nadir, {Math.Max(hg, level) + v[2] - highest:0.000} km over the highest ground within 2 km; fov {v[3]}°");
-        using var r = new FrameRenderer();
-        var sizes = (Environment.GetEnvironmentVariable("T5B_SIZES") ?? "1920x1080").Split(',').Select(t => t.Split('x').Select(int.Parse).ToArray());
-        foreach (var sz in sizes)
-        {
-            int wd = sz[0], ht = sz[1];
-            await r.RenderAsync(scene, new FrameSettings(wd, ht, Final: true, Numerical: false));
-            var f = await r.RenderAsync(scene, new FrameSettings(wd, ht, Final: true, Numerical: false));
-            var name = wd == 1920 ? $"task5b-{string.Join("_", v)}.png" : $"t5b-{wd}-{string.Join("_", v)}.png";
-            File.WriteAllBytes(Path.Combine(dir, name), Mograph.Controls.Imaging.PngWriter.Encode(f.Bgra, wd, ht));
-            log.WriteLine($"{name}: {f.Summary}");
-        }
-    }
-
-    // TEMP-T5C: the wide view down a steep flank (Task 5b's T5bDrainage). T5B_VIEW = altKm,fovDeg,starAzDeg,starElDeg,pitchDeg:
-    // the place is the steepest dry mid-latitude cell of a coarse scan; the camera sits altKm over it and looks down the
-    // slope, pitched pitchDeg below the horizon. T5B_ERO = 0 turns erosion off; T5B_AT = x,y,z holds the place fixed.
-    [Fact]
-    public async Task T5bDrainage()
-    {
-        if (!OperatingSystem.IsMacOS() || Environment.GetEnvironmentVariable("T5B_WIDE") is not { } dir) return;
-        var v = (Environment.GetEnvironmentVariable("T5B_VIEW") ?? "4,55,130,35,22").Split(',').Select(double.Parse).ToArray();
-        var centre = Vector3.Zero;
-        var (scene, p, _) = Scene(centre, Peak, default);
-        if (Environment.GetEnvironmentVariable("T5B_ERO") is { } ero) p.Params().First(x => x.Id == "erosion").Set(double.Parse(ero));
-        var w = HalogenPack.WorldOf(p); double R = w.RadiusKm;
-        D3 qc; double bestS = -1;
-        if (Environment.GetEnvironmentVariable("T5B_AT") is { } atS)
-        {
-            var a = atS.Split(',').Select(double.Parse).ToArray(); qc = new D3(a[0], a[1], a[2]).Normalized;
-        }
-        else
-        {
-            const int W = 720, H = 360;
-            var hs = new double[W * H];
-            Parallel.For(0, H, j =>
-            {
-                for (var i = 0; i < W; i++)
-                    hs[j * W + i] = HalogenTerrain.HeightKm(w, HalogenLakes.Direction(W, H, i, j), 1e-4);
-            });
-            var m = HalogenLakes.Of(w);
-            bool Wet(int i, int j)
-            {
-                for (var dj = -14; dj <= 14; dj++)
-                    for (var di = -14; di <= 14; di++)
-                    {
-                        int jj = Math.Clamp(j * m.Height / H + dj, 0, m.Height - 1);
-                        int ii = (((i * m.Width / W + di) % m.Width) + m.Width) % m.Width;
-                        if (!float.IsNaN(m.Level[jj * m.Width + ii])) return true;
-                    }
-                return false;
-            }
-            int best = -1;
-            for (var j = 1; j < H - 1; j++)
-                for (var i = 0; i < W; i++)
-                {
-                    double dx = hs[j * W + (i + 1) % W] - hs[j * W + (i + W - 1) % W], dy = hs[(j + 1) * W + i] - hs[(j - 1) * W + i];
-                    var s = Math.Sqrt(dx * dx + dy * dy);
-                    if (s > bestS && hs[j * W + i] > 3 && Math.Abs(HalogenLakes.Direction(W, H, i, j).Z) < .55 && !Wet(i, j)) { bestS = s; best = j * W + i; }
-                }
-            qc = HalogenLakes.Direction(W, H, best % W, best / W);
-            bestS /= 2 * Math.PI * R / W;
-        }
-        var g = HalogenTerrain.LandGradient(w, qc, 1e-4, out _);
-        var down = -(g - qc * D3.Dot(g, qc)).Normalized;
-        var hc = HalogenTerrain.HeightKm(w, qc, 1e-6);
-        var cam = World(centre, qc * (1 + (hc + v[0]) / R));
-        double Rad(double d) => d * Math.PI / 180;
-        var fwd = (down * Math.Cos(Rad(v[4])) - qc * Math.Sin(Rad(v[4]))).Normalized;
-        var E = down; var N = D3.Cross(qc, E).Normalized;
-        var toStar = (E * Math.Cos(Rad(v[2])) + N * Math.Sin(Rad(v[2]))) * Math.Cos(Rad(v[3])) + qc * Math.Sin(Rad(v[3]));
-        scene.Camera = Camera(cam, fwd, qc, v[1]);
-        var star = scene.Layers.Items.OfType<MeshLayer>().First(x => x.Name == "Star");
-        star.SetTranslate(new Vector3((float)(cam.X + toStar.X * StarDistance), (float)(cam.Y + toStar.Y * StarDistance), (float)(cam.Z + toStar.Z * StarDistance)));
-        scene.Layers.Items.OfType<StarLayer>().First().Params().First(x => x.Id == "temperature").Set(6500);
-        log.WriteLine($"place q = ({qc.X:R}, {qc.Y:R}, {qc.Z:R}): ground {hc:0.000} km, scan slope {bestS:0.0000}, analytic |grad|/R {g.Length / R:0.0000}; camera {v[0]} km up, fov {v[1]}°, pitch {v[4]}°");
-        using var r = new FrameRenderer();
-        var sizes = (Environment.GetEnvironmentVariable("T5B_SIZES") ?? "1920x1080").Split(',').Select(t => t.Split('x').Select(int.Parse).ToArray());
-        foreach (var sz in sizes)
-        {
-            int wd = sz[0], ht = sz[1];
-            if (Environment.GetEnvironmentVariable("T5B_ONCE") is null) await r.RenderAsync(scene, new FrameSettings(wd, ht, Final: true, Numerical: false));
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var f = await r.RenderAsync(scene, new FrameSettings(wd, ht, Final: true, Numerical: false));
-            var ms = sw.Elapsed.TotalMilliseconds;
-            var name = (Environment.GetEnvironmentVariable("T5B_NAME") is { } nm ? nm + "-" : "") + $"t5b-drainage-{wd}-{string.Join("_", v)}.png";
-            File.WriteAllBytes(Path.Combine(dir, name), Mograph.Controls.Imaging.PngWriter.Encode(f.Bgra, wd, ht));
-            log.WriteLine($"{name}: {f.Summary}; wall {ms:0} ms");
-        }
     }
 }
