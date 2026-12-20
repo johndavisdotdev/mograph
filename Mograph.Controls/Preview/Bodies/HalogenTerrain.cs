@@ -18,8 +18,10 @@ namespace Mograph.Controls.Preview.Bodies;
 /// The height (km above the datum), as layers: provinces (−2 to +4 km); massifs, a ridged multifractal at ~200 km in
 /// mountain belts, peaks to <see cref="HalogenWorld.PeakKm"/>; rifts, canyons ~100 km wide along the warped zero lines of
 /// a noise, floors to −<see cref="HalogenWorld.RiftKm"/>, their walls eroded into alcoves and terraced into strata in
-/// steps of 300–600 m; and detail down to the pixel footprint. Every octave fades to its mean as its cells near the
-/// footprint, as lkFbm's do. The height stays within [−RiftKm − 1, PeakKm + 1] by construction.
+/// steps of 300–600 m; the highland roughness, the cratered south's relief from 199 km down, on the highland side of the
+/// province midline; and detail down to the pixel footprint. The detail and the highland roughness follow Mars' two
+/// measured spectral regimes (<see cref="ShortGain"/>). Every octave fades to its mean as its cells near the footprint,
+/// as lkFbm's do. The height stays within [−RiftKm − 1, PeakKm + 1] by construction.
 /// </para>
 /// </summary>
 public static class HalogenTerrain
@@ -77,7 +79,28 @@ public static class HalogenTerrain
     const double FloorEdge = .3f;                    // a canyon's flat floor reaches .3 of the way to its rim
     const double Alcove = 2;                         // alcoves cut back into the walls, in units of the rim distance
     const double Branch = .65f;                      // tributaries' depth, of the main canyons'
-    const double DetailAmp = .3f, DetailGain = .55f; // detail: amplitude at octave 6 (48 km), and per octave after
+    const double DetailAmp = .3f;                    // detail: amplitude at octave 6 (48 km)
+    // Mars' two spectral regimes. Aharonson, Zuber and Rothman, JGR 106 (E10) (2001) 23723, doi:10.1029/2000JE001403, §8:
+    // MOLA's profiles fall as k^−β with β ≈ 2.1 at 20–200 km in the cratered southern highlands and β ≈ 3.4 at 0.7–7 km
+    // in both the highlands and the northern plains. An fBm whose amplitude falls by g an octave, at the ladder's
+    // lacunarity 2.03, has the 1-D spectrum k^−β, β = 1 + 2H, H = −ln g / ln 2.03; so g = 2.03^−(β−1)/2. Pinned to the
+    // shader's by ProbeStructs_AreKerrs_AndTheTurnsAreLkTurns.
+    /// <summary>The detail's gain from octave 6 to <see cref="ShortFrom"/> (as it was before the regimes were measured).</summary>
+    public const float DetailGain = .55f;
+    /// <summary>The gain into every octave from <see cref="ShortFrom"/> on, the detail's and the highland roughness's:
+    /// 2.03^−1.2, β = 3.4.</summary>
+    public const float ShortGain = .4276f;
+    /// <summary>The first octave of the short regime: octave 9, 5.8 km, the coarsest in the 0.7–7 km band (octaves 9–12).</summary>
+    public const int ShortFrom = 9;
+    /// <summary>The highland roughness's gain from <see cref="HighlandFrom"/> up to <see cref="ShortFrom"/>: 2.03^−0.55,
+    /// β = 2.1.</summary>
+    public const float HighlandGain = .6774f;
+    /// <summary>The highland roughness's first octave, 4 (199 km, the long band's top), and its amplitude there (km): the
+    /// amplitude puts the median highland window's RMS slope at MOLA's spacing near 4°, inside Aharonson's 3–10° for the
+    /// southern highlands (SlopeClasses_ByRegion_AreMars).</summary>
+    public const int HighlandFrom = 4;
+    /// <summary>See <see cref="HighlandFrom"/>.</summary>
+    public const float HighlandAmp = 4f;
     /// <summary>The highland weight's ramp in province height P (km): 0 under HighlandLo, 1 over HighlandHi. It straddles
     /// the province midline, P = 1 km (the province noise's zero, the middle of its −2…+4 km range), so the two sides of
     /// the dichotomy are the plains and the highlands.</summary>
@@ -94,8 +117,11 @@ public static class HalogenTerrain
     public const float StrataGateLo = .25f, StrataGateHi = .6f;   // the slope gate, on 4c(1−c) and m·ridge
 
     // the layers' seeds (offsets of the integer lattice)
+    // (the warp takes 8, 9 and 10; the erosion's gullies 14, HalogenErosion.LGully)
     const int LProv = 0, LBelt = 1, LRiftBelt = 2, LRift = 3, LStep = 4, LDip = 5, LRidge = 6, LDetail = 7, LWarp = 8, LErode = 11,
         LDome = 12, LBranch = 13;
+    /// <summary>The highland roughness's layer (halLHighland).</summary>
+    public const int LHighland = 15;
 
     /// <summary>lkTurn's entries, row-major, as the float the shader has: Bodies.metal's float3x3 of columns
     /// (0, 1.6, 1.2), (−1.6, .72, −.96), (−1.2, −.96, 1.28), times 2.03/2 (halTurn in Halogen.metal is the same).</summary>
@@ -365,7 +391,8 @@ public static class HalogenTerrain
         var seed = SeedOf(w);
         uint sWarp = Layer(seed, LWarp), sProv = Layer(seed, LProv), sBelt = Layer(seed, LBelt), sRiftBelt = Layer(seed, LRiftBelt),
             sDip = Layer(seed, LDip), sStep = Layer(seed, LStep), sRift = Layer(seed, LRift), sBranch = Layer(seed, LBranch),
-            sDome = Layer(seed, LDome), sErode = Layer(seed, LErode), sRidge = Layer(seed, LRidge), sDetail = Layer(seed, LDetail);
+            sDome = Layer(seed, LDome), sErode = Layer(seed, LErode), sRidge = Layer(seed, LRidge), sDetail = Layer(seed, LDetail),
+            sHigh = Layer(seed, LHighland);
         double yx, yy, yz, t0, t1, f, wk;
 
         // the warp: three noises over octaves 1–2, a displacement (planet radii) of the land layers that are warped
@@ -386,7 +413,7 @@ public static class HalogenTerrain
 
         // the octaves; each layer's sum is normalized by its amplitudes' total, so a faded octave leaves its mean
         double prov = 0, belt = 0, riftBelt = 0, rift = 0, branch = 0, dome = 0, step = 0, dip = 0, erodeN = 0, detail = 0;
-        double ridge = 0, ridgeW = 1, ridgeA = 1, ridgeN = 0, detailA = DetailAmp;
+        double ridge = 0, ridgeW = 1, ridgeA = 1, ridgeN = 0, detailA = DetailAmp, high = 0, highA = HighlandAmp;
         yx = q.X; yy = q.Y; yz = q.Z; f = 1;
         for (var k = 0; k < Octaves; k++)
         {
@@ -411,13 +438,14 @@ public static class HalogenTerrain
                 ridge += ridgeA * r; ridgeN += ridgeA;
                 ridgeW = 2 * r > 1 ? 1 : 2 * r; ridgeA *= .5;
             }
-            if (k >= 6) { detail += detailA * wk * N(yx, yy, yz, sDetail); detailA *= DetailGain; }
+            if (k >= 6) { detail += detailA * wk * N(yx, yy, yz, sDetail); detailA *= k + 1 >= ShortFrom ? ShortGain : DetailGain; }
+            if (k >= HighlandFrom) { high += highA * wk * N(yx, yy, yz, sHigh); highA *= k + 1 >= ShortFrom ? ShortGain : HighlandGain; }
             t0 = T0 * yx + T1 * yy + T2 * yz; t1 = T3 * yx + T4 * yy + T5 * yz; yz = T6 * yx + T7 * yy + T8 * yz; yx = t0; yy = t1;
             t0 = T0 * wx + T1 * wy + T2 * wz; t1 = T3 * wx + T4 * wy + T5 * wz; wz = T6 * wx + T7 * wy + T8 * wz; wx = t0; wy = t1;
             f *= Lacunarity;
         }
-        return Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erodeN, ridge / ridgeN, detail, out landKm,
-            out masks);
+        return Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erodeN, ridge / ridgeN, detail, high,
+            out landKm, out masks);
     }
 
     /// <summary>
@@ -588,7 +616,8 @@ public static class HalogenTerrain
 
     /// <summary>The layers made into a height (km), with the land height under the detail beside it (halCompose).</summary>
     static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch,
-        double dome, double step, double dip, double erode, double ridge, double detail, out double landKm, out Masks masks)
+        double dome, double step, double dip, double erode, double ridge, double detail, double high, out double landKm,
+        out Masks masks)
     {
         double peak = (float)w.PeakKm, depth = (float)w.RiftKm;    // as the shader has them
         // provinces: −2 to +4 km
@@ -614,7 +643,9 @@ public static class HalogenTerrain
         var rough = .6f + .6f * Math.Clamp(m * ridge + 4 * c * (1 - c), 0, 1);
         landKm = h;
         masks = new Masks(P, Smoothstep(HighlandLo, HighlandHi, P), m, c);
-        return h + rough * detail;
+        // the highland roughness: the cratered south's relief, on the highland side of the province midline, off the
+        // massifs and the canyon floors. Not land, as the detail is not: the erosion's gradient does not see it.
+        return h + rough * detail + masks.Highland * (1 - m) * (1 - c) * high;
     }
 
     /// <summary>

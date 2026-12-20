@@ -536,11 +536,15 @@ public class HalogenErosionTests(ITestOutputHelper log)
     public void SlopeAngles_StayUnderTheMarchBound()
     {
         // A guard for the march, not a terrain statistic (the statistic against Mars is SlopeAngles_SpanMarsRange): the
-        // eroded field's steepest slope over a 100 m baseline must stay under the slope bound the march's step assumes.
+        // field's steepest slope over a 100 m baseline, with the filter off and on, must stay under the slope bound the
+        // march's step assumes (Ruling X). The steepest places are rare, so the sample must find the real maximum (Ruling
+        // BT). 200,000 points do not: on this seed the eroded maximum is 60.8° at 200,000 and 400,000 points and 73.0° from
+        // 600,000 on, at one place. So a million, with the maximum of each further 200,000 logged to show where it settles.
+        const int points = 1_000_000;
         foreach (var erode in (bool[])[false, true])
         {
             var r2 = new Random(8181);
-            var qs = Enumerable.Range(0, 6000).Select(_ => RandomDir(r2)).ToArray();
+            var qs = Enumerable.Range(0, points).Select(_ => RandomDir(r2)).ToArray();
             var degs = new double[qs.Length];
             Parallel.For(0, qs.Length, i =>
             {
@@ -551,9 +555,11 @@ public class HalogenErosionTests(ITestOutputHelper log)
                     gy = (H(Step(q, e2, d / R), 0, erode) - H(Step(q, e2, -d / R), 0, erode)) / (2 * d);
                 degs[i] = Math.Atan(Math.Sqrt(gx * gx + gy * gy)) * 180 / Math.PI;
             });
+            var settles = string.Join(", ", Enumerable.Range(1, points / 200_000).Select(k => $"{degs.Take(k * 200_000).Max():0.0}°"));
             Array.Sort(degs);
             log.WriteLine($" {(erode ? "eroded" : "before")}: slope over 100 m — median {degs[degs.Length / 2]:0.00}°, "
-                + $"90th {degs[degs.Length * 9 / 10]:0.0}°, 99th {degs[degs.Length * 99 / 100]:0.0}°, max {degs[^1]:0.0}°, "
+                + $"90th {degs[degs.Length * 9 / 10]:0.0}°, 99th {degs[degs.Length * 99 / 100]:0.0}°, 99.99th "
+                + $"{degs[degs.Length * 9999 / 10000]:0.0}°, max {degs[^1]:0.0}° (of the first 200,000, 400,000, …: {settles}), "
                 + $"against the march's bound of {Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI:0.0}°");
             Assert.True(degs[^1] < Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI,
                 $"the steepest slope {degs[^1]:0.0}° is past the march's bound");
@@ -758,12 +764,12 @@ public class HalogenErosionTests(ITestOutputHelper log)
             var which = erode ? "eroded" : "before";
             double bS = SpectralSlope(Periodogram(shortSegs, 500, erode), 500, .7, 7);
             double bL = SpectralSlope(Periodogram(longSegs, 1000, erode), 1000, 20, 200);
-            log.WriteLine($" {name}, {which}: β = {bS:0.00} at 0.7–7 km (Mars {ShortBeta} ± {BetaTol}), {bL:0.00} at 20–200 km "
-                + $"({region} {longRef} ± {BetaTol})");
+            log.WriteLine($" {name}, {which}: β = {bS:0.00} at 0.7–7 km (Mars {ShortBeta} ± {BetaTol:0.00}), {bL:0.00} at 20–200 km "
+                + $"({region} {longRef} ± {BetaTol:0.00})");
             if (Math.Abs(bL - longRef) > BetaTol)
-                misses.Add($"{name}, {which}: β at 20–200 km is {bL:0.00}, outside {region}'s {longRef} ± {BetaTol} (Aharonson et al. 2001)");
+                misses.Add($"{name}, {which}: β at 20–200 km is {bL:0.00}, outside {region}'s {longRef} ± {BetaTol:0.00} (Aharonson et al. 2001)");
             if (Math.Abs(bS - ShortBeta) > BetaTol)
-                misses.Add($"{name}, {which}: β at 0.7–7 km is {bS:0.00}, outside Mars' {ShortBeta} ± {BetaTol} (Aharonson et al. 2001)");
+                misses.Add($"{name}, {which}: β at 0.7–7 km is {bS:0.00}, outside Mars' {ShortBeta} ± {BetaTol:0.00} (Aharonson et al. 2001)");
         }
         return misses;
     }

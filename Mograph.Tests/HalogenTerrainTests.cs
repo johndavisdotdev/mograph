@@ -223,10 +223,11 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         /// (22 × 9); the table's rest for the land octaves, halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
         /// halPreciseFp, halBasePix and halMaxStepsCeil; then the strata's eight (halStrataKm, halStrataDip,
         /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi); halNoLake; the
-        /// erosion filter's sixteen; and halPreciseGradFp.</summary>
+        /// erosion filter's sixteen; halPreciseGradFp; and Mars' two spectral regimes' nine (halDetailGain, halShortGain,
+        /// halShortFrom, halHighGain, halHighFrom, halHighAmp, halHighLo, halHighHi, halLHighland).</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16 + 1;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16 + 1 + 9;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
@@ -332,6 +333,10 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         Assert.Equal(HalogenErosion.LGully, turn[335]);
         // and the footprint under which the erosion's gradient is taken in df64 (Ruling BN)
         Assert.Equal(HalogenErosion.PreciseGradFp, turn[336]);
+        // and the spectral regimes' gains and the highland roughness (Ruling BS)
+        Assert.Equal([HalogenTerrain.DetailGain, HalogenTerrain.ShortGain, HalogenTerrain.ShortFrom, HalogenTerrain.HighlandGain,
+            HalogenTerrain.HighlandFrom, HalogenTerrain.HighlandAmp, HalogenTerrain.HighlandLo, HalogenTerrain.HighlandHi,
+            HalogenTerrain.LHighland], turn[337..346]);
     }
 
     [Fact]

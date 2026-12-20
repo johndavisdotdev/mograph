@@ -113,10 +113,24 @@ constant float halStrataFade = 2.5f;       // the footprint fade's slope, as eve
 constant float halStrataGateLo = .25f;     // the slope gate: 4c(1−c) on the canyon walls, m·ridge on the massif crests
 constant float halStrataGateHi = .6f;
 
-// the layers' seeds (offsets of the integer lattice)
+// Mars' two spectral regimes (HalogenTerrain.ShortGain and its neighbours carry the reasoning): the gains an octave, from
+// Aharonson, Zuber and Rothman 2001's exponents by g = 2.03^−(β−1)/2 — β ≈ 2.1 at 20–200 km in the cratered southern
+// highlands, β ≈ 3.4 at 0.7–7 km in both the highlands and the northern plains — and the highland roughness, the
+// cratered south's relief, on the highland side of the province midline. Pinned to the twin's by the turn probe.
+constant float halDetailGain = .55f;       // the detail's gain from octave 6 up to halShortFrom
+constant float halShortGain = .4276f;      // 2.03^−1.2, β = 3.4: the gain into every octave from halShortFrom on
+constant int halShortFrom = 9;             // 5.8 km, the coarsest octave of the 0.7–7 km band
+constant float halHighGain = .6774f;       // 2.03^−0.55, β = 2.1: the highland roughness's gain up to halShortFrom
+constant int halHighFrom = 4;              // the highland roughness's first octave (199 km, the long band's top) ...
+constant float halHighAmp = 4.f;           // ... and its amplitude there (km)
+constant float halHighLo = .85f;           // the highland weight's ramp in province height (km), across the midline P = 1
+constant float halHighHi = 1.15f;
+
+// the layers' seeds (offsets of the integer lattice; the warp takes 8, 9 and 10)
 constant int halLProv = 0, halLBelt = 1, halLRiftBelt = 2, halLRift = 3, halLStep = 4, halLDip = 5, halLRidge = 6,
     halLDetail = 7, halLWarp = 8, halLErode = 11, halLDome = 12, halLBranch = 13;
 constant int halLGully = 14;               // the erosion filter's own lattice offset
+constant int halLHighland = 15;            // the highland roughness's
 
 // ── the erosion filter (Task 5b), reimplemented from the published description of Johansen's Advanced Terrain Erosion
 // Filter (March 2026) and the lineage behind it: IQ's derivative-damped fBm, guil's Gavoronoise, Clay John's eroded
@@ -442,7 +456,7 @@ static float2 halStrataD(constant World& W, float fp, float2 h, float2 sigma, fl
 }
 
 static float halCompose(constant World& W, float fp, float prov, float belt, float riftBelt, float rift, float branch, float dome,
-    float step, float dip, float erode, float ridge, float detail, thread float& landKm) {
+    float step, float dip, float erode, float ridge, float detail, float high, thread float& landKm) {
     float peak = W.phys[2].x, depth = W.phys[2].y;
     // provinces: −2 to +4 km
     float pv = prov / .15f;
@@ -467,12 +481,14 @@ static float halCompose(constant World& W, float fp, float prov, float belt, flo
     // detail: rougher on the massifs and the canyon walls
     float rough = .6f + .6f * clamp(m * ridge + 4.f * c * (1.f - c), 0.f, 1.f);
     landKm = h;
-    return h + rough * detail;
+    // the highland roughness: on the highland side of the province midline, off the massifs and the canyon floors. Not
+    // land, as the detail is not: the erosion's gradient does not see it.
+    return h + rough * detail + smoothstep(halHighLo, halHighHi, P) * (1.f - m) * (1.f - c) * high;
 }
 
 /// halCompose in df64 (the detail sum in float), line for line.
 static float2 halComposeD(constant World& W, float fp, float2 prov, float2 belt, float2 riftBelt, float2 rift, float2 branch,
-    float2 dome, float2 step, float2 dip, float2 erode, float2 ridge, float detail, thread float& landKm) {
+    float2 dome, float2 step, float2 dip, float2 erode, float2 ridge, float detail, float2 high, thread float& landKm) {
     HAL_PRECISE
     float peak = W.phys[2].x, depth = W.phys[2].y;
     float2 one = float2(1.f, 0.f);
@@ -493,7 +509,8 @@ static float2 halComposeD(constant World& W, float fp, float2 prov, float2 belt,
             dfMulF(dip, halStrataDip))));
     float2 rough = dfAddF(dfMulF(dfClamp01(dfAdd(dfMul(m, ridge), dfMulF(dfMul(c, dfSub(one, c)), 4.f))), .6f), .6f);
     landKm = h.x + h.y;
-    return dfAdd(h, dfMulF(rough, detail));
+    float2 hg = dfMul(dfMul(dfSmooth(halHighLo, halHighHi, P), dfSub(one, m)), dfSub(one, c));
+    return dfAdd(dfAdd(h, dfMulF(rough, detail)), dfMul(hg, high));
 }
 
 /// halCompose for the erosion filter's gradient: the land's height and, beside it, its analytic gradient with respect to
@@ -1096,7 +1113,8 @@ __attribute__((noinline)) static float halHeightKmF(constant World& W, device co
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
         sRiftBelt = halLayer(seed, halLRiftBelt), sDip = halLayer(seed, halLDip), sStep = halLayer(seed, halLStep),
         sRift = halLayer(seed, halLRift), sBranch = halLayer(seed, halLBranch), sDome = halLayer(seed, halLDome),
-        sErode = halLayer(seed, halLErode), sRidge = halLayer(seed, halLRidge), sDetail = halLayer(seed, halLDetail);
+        sErode = halLayer(seed, halLErode), sRidge = halLayer(seed, halLRidge), sDetail = halLayer(seed, halLDetail),
+        sHigh = halLayer(seed, halLHighland);
     float3 v = anchored ? dq : q;          // turned to octave k: Tᵏ·v
     float f, wk;
 
@@ -1119,7 +1137,7 @@ __attribute__((noinline)) static float halHeightKmF(constant World& W, device co
 
     // the octaves; each layer's sum is normalized by its amplitudes' total, so a faded octave leaves its mean
     float prov = 0.f, belt = 0.f, riftBelt = 0.f, rift = 0.f, branch = 0.f, dome = 0.f, step = 0.f, dip = 0.f, eroN = 0.f, detail = 0.f;
-    float ridge = 0.f, ridgeW = 1.f, ridgeA = 1.f, ridgeN = 0.f, detailA = .3f;
+    float ridge = 0.f, ridgeW = 1.f, ridgeA = 1.f, ridgeN = 0.f, detailA = .3f, high = 0.f, highA = halHighAmp;
     f = 1.f;
     for (int k = 0; k < halOctaves; k++) {
         wk = clamp(2.f - f * fp * 2.5f, 0.f, 1.f);
@@ -1145,11 +1163,13 @@ __attribute__((noinline)) static float halHeightKmF(constant World& W, device co
             ridge += ridgeA * r; ridgeN += ridgeA;
             ridgeW = 2.f * r > 1.f ? 1.f : 2.f * r; ridgeA *= .5f;
         }
-        if (k >= 6) { detail += detailA * wk * halN(c, o, sDetail); detailA *= .55f; }
+        if (k >= 6) { detail += detailA * wk * halN(c, o, sDetail); detailA *= k + 1 >= halShortFrom ? halShortGain : halDetailGain; }
+        if (k >= halHighFrom) { high += highA * wk * halN(c, o, sHigh); highA *= k + 1 >= halShortFrom ? halShortGain : halHighGain; }
         f *= 2.03f;
     }
     float landKm;
-    float km = halCompose(W, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, eroN, ridge / ridgeN, detail, landKm);
+    float km = halCompose(W, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, eroN, ridge / ridgeN, detail, high,
+        landKm);
     if (!erode) return km;
     return km + halEroDelta(W, lakes, anchored ? normalize(W.anchor.xyz * rsqrt(1.f + W.anchor.w) + dq) : q, dq, anchored,
         fp, landKm);
@@ -1165,7 +1185,8 @@ __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device c
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
         sRiftBelt = halLayer(seed, halLRiftBelt), sDip = halLayer(seed, halLDip), sStep = halLayer(seed, halLStep),
         sRift = halLayer(seed, halLRift), sBranch = halLayer(seed, halLBranch), sDome = halLayer(seed, halLDome),
-        sErode = halLayer(seed, halLErode), sRidge = halLayer(seed, halLRidge), sDetail = halLayer(seed, halLDetail);
+        sErode = halLayer(seed, halLErode), sRidge = halLayer(seed, halLRidge), sDetail = halLayer(seed, halLDetail),
+        sHigh = halLayer(seed, halLHighland);
     float f, wk;
 
     // the warp
@@ -1189,7 +1210,8 @@ __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device c
     // the octaves
     float2 prov = 0.f, belt = 0.f, riftBelt = 0.f, rift = 0.f, branch = 0.f, dome = 0.f, step = 0.f, dip = 0.f, eroN = 0.f;
     float2 ridge = 0.f, ridgeW = float2(1.f, 0.f);
-    float ridgeA = 1.f, ridgeN = 0.f, detailA = .3f, detail = 0.f;
+    float ridgeA = 1.f, ridgeN = 0.f, detailA = .3f, detail = 0.f, highA = halHighAmp;
+    float2 high = 0.f;
     float3 dqHi = hd3Hi(dq);
     f = 1.f;
     for (int k = 0; k < halOctaves; k++) {
@@ -1216,15 +1238,22 @@ __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device c
                 float2 r2 = dfMulF(r, 2.f);
                 ridgeW = dfLess(float2(1.f, 0.f), r2) ? float2(1.f, 0.f) : r2; ridgeA *= .5f;
             }
-            if (k >= 6) { detail += detailA * wk * halN(c, hd3Hi(o), sDetail); detailA *= .55f; }
+            if (k >= 6) { detail += detailA * wk * halN(c, hd3Hi(o), sDetail); detailA *= k + 1 >= halShortFrom ? halShortGain : halDetailGain; }
+            // the highland roughness's land octaves in df64: at 4 km of amplitude a float octave would cost a millimetre
+            if (k >= halHighFrom) {
+                high = dfAdd(high, dfMulF(dfMulF(halND(c, o, sHigh), wk), highA));
+                highA *= k + 1 >= halShortFrom ? halShortGain : halHighGain;
+            }
         } else {
-            detail += detailA * wk * halN(c, W.oct[k].frac.xyz + halTurned(k, dqHi), sDetail); detailA *= .55f;
+            float3 of = W.oct[k].frac.xyz + halTurned(k, dqHi);
+            detail += detailA * wk * halN(c, of, sDetail); detailA *= k + 1 >= halShortFrom ? halShortGain : halDetailGain;
+            high = dfAddF(high, highA * wk * halN(c, of, sHigh)); highA *= k + 1 >= halShortFrom ? halShortGain : halHighGain;
         }
         f *= 2.03f;
     }
     float landKm;
     float2 km = halComposeD(W, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, eroN,
-        dfDiv(ridge, float2(ridgeN, 0.f)), detail, landKm);
+        dfDiv(ridge, float2(ridgeN, 0.f)), detail, high, landKm);
     if (!erode) return km;
     // the delta itself in float, as the detail is — it is a change of height, not a position — but read off a gradient
     // taken in df64 (halEroDeltaD)
@@ -1381,7 +1410,8 @@ static void halStrataBands(constant World& W, HalD3 dq, bool anchored, float fp,
 /// The slope the detail octaves the footprint has faded out would have carried, root mean square. Folded into the
 /// shading's roughness, so relief that is too fine to draw is still seen as roughness instead of turning glassy — and so
 /// nothing shimmers at the footprint where it fades. The detail's own roughness multiplier (.6 to 1.2 in halCompose) is
-/// taken as 1 here: the shading does not recompute the massif and canyon masks for it.
+/// taken as 1 here: the shading does not recompute the massif and canyon masks for it — nor the province, so the
+/// highland roughness's faded octaves are not in it.
 static float halDroppedSlope(constant World& W, float fp) {
     float R = W.phys[0].x, f = 1.f, a = .3f, s2 = 0.f;
     for (int k = 0; k < halOctaves; k++) {
@@ -1389,7 +1419,7 @@ static float halDroppedSlope(constant World& W, float fp) {
             float wk = clamp(2.f - f * fp * 2.5f, 0.f, 1.f);
             float g = a * f / R;                                  // the octave's own slope (km per km)
             s2 += (1.f - wk) * (1.f - wk) * g * g;
-            a *= .55f;
+            a *= k + 1 >= halShortFrom ? halShortGain : halDetailGain;
         }
         f *= 2.03f;
     }
@@ -1494,7 +1524,10 @@ kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out 
         : i == 324 ? halEroPhase : i == 325 ? halEroDepth : i == 326 ? halEroSlopeFull : i == 327 ? halEroBasinKm
         : i == 328 ? halEroFloorKm : i == 329 ? halEroAmpLoKm : i == 330 ? halEroAmpHiKm : i == 331 ? float(halEroDepthStep)
         : i == 332 ? halEroGradFp : i == 333 ? halEroRidgeSoft : i == 334 ? halEroPowFrom : i == 335 ? float(halLGully)
-        : halPreciseGradFp;
+        : i == 336 ? halPreciseGradFp
+        : i == 337 ? halDetailGain : i == 338 ? halShortGain : i == 339 ? float(halShortFrom) : i == 340 ? halHighGain
+        : i == 341 ? float(halHighFrom) : i == 342 ? halHighAmp : i == 343 ? halHighLo : i == 344 ? halHighHi
+        : float(halLHighland);
 }
 
 /// The lake map as the shader reads it. Per point two float4s: (x, y, z, ground km), (world, ground given, 0, 0); xyz is
