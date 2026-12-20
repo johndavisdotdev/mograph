@@ -10,9 +10,11 @@ const string Usage = """
                     [--solve draft|normal|high] [--solve-span S] [--solver julia|metal] [--load-solve F] [--save-solve F]
       film P.json --out F.mp4|.mov [--camera ID] [--from S] [--to S] [--fps N] [--size WxH] [--codec h264|prores] [--ffmpeg PATH]
                     and render's scene options (--to is the project's end by default)
-      takes P.json --out DIR [--cameras ID,ID] [--from S] [--to S] [--fps N] [--size WxH] [--supersample N] [--ffmpeg PATH] [--no-encode]
+      takes P.json --out DIR [--cameras ID,ID] [--from S] [--to S] [--fps N] [--size WxH] [--supersample N] [--ffmpeg PATH] [--no-encode|--encode-only]
                     and render's scene options: every camera's frames in DIR/ID/frames, resumable (frame n is film time n/fps; frames two
-                    cameras share are rendered once), then DIR/ID.mov (ProRes) and DIR/ID.mp4 (H.264) with a timecode track
+                    cameras share are rendered once), then DIR/ID.mov (ProRes) and DIR/ID.mp4 (H.264) with a timecode track. A frame
+                    made from another project file, build or options is stale and rendered again; --encode-only renders nothing
+                    and encodes the frames on disk as they are
       solve P.json --quality draft|normal|high --save F [--span S] [--light-speed U]
       paths P.json --layers ID,ID --out F.json [--fps N] [--to S]
                     where the simulation takes those layers' bodies, every 1/fps s to --to (default 30 fps, to the project's end), as

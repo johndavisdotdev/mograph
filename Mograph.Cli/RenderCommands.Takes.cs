@@ -15,7 +15,7 @@ static partial class RenderCommands
     public static async Task<int> Takes(IReadOnlyList<string> words)
     {
         RequireMetal();
-        var a = Args.Parse("takes", words, [.. SceneValued.Where(v => v != "--camera"), "--cameras", "--from", "--to", "--fps", "--ffmpeg"], [.. SceneFlags, "--no-encode"]);
+        var a = Args.Parse("takes", words, [.. SceneValued.Where(v => v != "--camera"), "--cameras", "--from", "--to", "--fps", "--ffmpeg"], [.. SceneFlags, "--no-encode", "--encode-only"]);
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var outDir = a.Require("--out", "DIR");
         var (fromText, toText) = (a.Get("--from"), a.Get("--to"));
@@ -26,7 +26,8 @@ static partial class RenderCommands
         var (w, h) = Args.Size(a.Get("--size") ?? "1920x1080", "--size");
         var ss = Args.Integer(a.Get("--supersample") ?? "1", "--supersample", 1, 8);
         if ((long)w * ss > 16384 || (long)h * ss > 16384) throw new UsageException($"--size {w}x{h} with --supersample {ss} is more than 16384 pixels a side");
-        var encode = !a.Has("--no-encode");
+        var encode = !a.Has("--no-encode"); var encodeOnly = a.Has("--encode-only");
+        if (encodeOnly && !encode) throw new UsageException("--encode-only and --no-encode leave nothing to do together");
         string? ffmpeg = null;
         if (encode)
         {
@@ -42,6 +43,8 @@ static partial class RenderCommands
         }
         var o = SceneOptions.From(a);
         var manifest = new TakesManifest(fps, w, h, ss);
+        // what every frame of this run is made from (Final review I-1): a frame on disk made from anything else is stale
+        var fingerprint = TakeFingerprint.Of(ReadProjectBytes(path), Fingerprinted(o, fps, w, h, ss), typeof(RenderCommands).Assembly);
 
         List<string> cameras = [];
         var to = 0.0;
@@ -66,9 +69,20 @@ static partial class RenderCommands
         using var renderer = new FrameRenderer();
         var (first, end) = TakeFiles.FrameRange(from, to, fps);
 
+        var records = cameras.Select(c => TakeRecord.Read(outDir, c, fingerprint)).ToArray();
+        var stale = new int[cameras.Count];
+        for (var c = 0; c < cameras.Count; c++)
+            for (var n = first; n < end; n++)
+                if (!records[c].Has(n) && TakeFiles.IsComplete(TakeFiles.FramePath(outDir, cameras[c], n))) stale[c]++;
+        for (var c = 0; c < cameras.Count; c++)
+            if (stale[c] > 0)
+                Console.Error.WriteLine(encodeOnly
+                    ? $"[takes] {cameras[c]}: {stale[c]} frames on disk are not known to be from this project, build and options; encoded as they are"
+                    : $"[takes] {cameras[c]}: {stale[c]} stale, re-rendered");
+
         // which earlier camera shows what a later one does, and through which frame (the cameras' poses are a matter of the animation alone)
         var shared = new int[cameras.Count, cameras.Count];
-        for (var j = 1; j < cameras.Count; j++)
+        for (var j = 1; j < cameras.Count && !encodeOnly; j++)
             for (var i = 0; i < j; i++)
             {
                 shared[i, j] = TakeFiles.SharedThrough(s.Anim, s.Scene, cameras[i], cameras[j], fps, end);
@@ -82,13 +96,15 @@ static partial class RenderCommands
             for (var c = 0; c < cameras.Count; c++)
             {
                 var file = TakeFiles.FramePath(outDir, cameras[c], n);
-                if (TakeFiles.IsComplete(file)) { onDisk[c]++; continue; }
-                var source = Enumerable.Range(0, c).Where(i => shared[i, c] >= n && TakeFiles.IsComplete(TakeFiles.FramePath(outDir, cameras[i], n))).Select(i => (int?)i).FirstOrDefault();
+                if (TakeFiles.IsComplete(file) && (encodeOnly || records[c].Has(n))) { onDisk[c]++; continue; }
+                if (encodeOnly) continue;   // the encode below names the missing frame
+                var source = Enumerable.Range(0, c).Where(i => shared[i, c] >= n && records[i].Has(n) && TakeFiles.IsComplete(TakeFiles.FramePath(outDir, cameras[i], n))).Select(i => (int?)i).FirstOrDefault();
                 if (source is { } i0)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                     File.Copy(TakeFiles.FramePath(outDir, cameras[i0], n), file + ".tmp", overwrite: true);
                     File.Move(file + ".tmp", file, overwrite: true);
+                    records[c].Add(n); records[c].Write(outDir, cameras[c]);
                     reused[c]++;
                     continue;
                 }
@@ -101,6 +117,7 @@ static partial class RenderCommands
                 byte[] png;
                 using (FrameProfile.Span("png.encode")) png = PngWriter.Encode(bgra, w, h);
                 using (FrameProfile.Span("png.write+move")) WriteAtomically(file, png);
+                records[c].Add(n); records[c].Write(outDir, cameras[c]);
                 frameSpan.Dispose();
                 if (FrameProfile.On) Console.Error.WriteLine($"[profile] frame {n} {cameras[c]}: {frameClock.Elapsed.TotalMilliseconds:0} ms");
                 rendered[c]++;
@@ -142,5 +159,24 @@ static partial class RenderCommands
         for (var c = 0; c < cameras.Count; c++)
             Console.WriteLine($"{cameras[c]}: {rendered[c]} rendered, {reused[c]} reused, {onDisk[c]} on disk" + (films[c].Count > 0 ? "; " + string.Join(", ", films[c]) : ""));
         return 0;
+    }
+
+    /// <summary>The project file's bytes, for the fingerprint.</summary>
+    static byte[] ReadProjectBytes(string path)
+    {
+        try { return File.ReadAllBytes(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new CliException($"{path} could not be read: {e.Message}"); }
+    }
+
+    /// <summary>The render options a frame depends on, in a fixed form: size, rate, supersample and the scene's options (a
+    /// loaded solve by its path, length and time, not its bytes).</summary>
+    static string Fingerprinted(SceneOptions o, int fps, int w, int h, int ss)
+    {
+        static string N(double? v) => v is { } x ? x.ToString("R", CultureInfo.InvariantCulture) : "-";
+        var solve = o.LoadSolve is { } f && new FileInfo(f) is { Exists: true } fi
+            ? $"{Path.GetFullPath(f)}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}" : "-";
+        return string.Join(";", $"size={w}x{h}", $"fps={fps}", $"supersample={ss}", $"light-speed={N(o.LightSpeed)}", $"no-grid={o.NoGrid}",
+            $"numerical={o.Numerical}", $"solve={o.Solve?.ToString() ?? "-"}", $"solve-span={N(o.SolveSpan)}", $"solver={o.Solver?.ToString() ?? "-"}",
+            $"load-solve={solve}");
     }
 }

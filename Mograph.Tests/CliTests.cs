@@ -476,6 +476,105 @@ public class CliTests : IDisposable
         Assert.False(File.Exists(Path.Combine(d, "near.mov")));   // --no-encode
     }
 
+    // ── Final review I-1: a re-run never keeps a frame made from another project, build or scene options ──────────
+
+    [Fact]
+    public void Takes_AfterTheProjectChanges_RendersTheStaleFramesAgain_AndStillShares()
+    {
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        string[] args = ["takes", p, "--out", d, "--cameras", "near,twin", "--from", "0.1", "--to", "0.3", "--fps", "10", "--size", "64x48", "--no-encode"];
+        Assert.Equal(0, Run(args).Code);
+        var before = File.ReadAllBytes(Path.Combine(d, "near", "frames", "000002.png"));
+        // move near and twin together: their frames change, and they still show the same thing
+        var root = JsonNode.Parse(File.ReadAllText(p))!;
+        foreach (var curve in root["animation"]!["curves"]!.AsArray())
+            if ((string?)curve!["id"] is "cam.near.x" or "cam.twin.x")
+                foreach (var key in curve["keys"]!.AsArray()) key!["v"] = (double)key["v"]! + 0.4;
+        File.WriteAllText(p, root.ToJsonString());
+
+        var (code, stdout, stderr) = Run(args);
+
+        Assert.True(code == 0, stderr);
+        Assert.Contains("near: 2 stale, re-rendered", stderr);
+        Assert.Contains("twin: 2 stale, re-rendered", stderr);
+        Assert.Contains("near: 2 rendered, 0 reused, 0 on disk", stdout);
+        Assert.Contains("twin: 0 rendered, 2 reused, 0 on disk", stdout);
+        Assert.NotEqual(before, File.ReadAllBytes(Path.Combine(d, "near", "frames", "000002.png")));
+        Assert.True(MaxDiff(Path.Combine(d, "twin", "frames", "000002.png"), Path.Combine(d, "near", "frames", "000002.png")) == 0);
+
+        // the same project again: every frame is fresh
+        var again = Run(args);
+        Assert.True(again.Code == 0, again.Err);
+        Assert.DoesNotContain("stale", again.Err);
+        Assert.Contains("near: 0 rendered, 0 reused, 2 on disk", again.Out);
+
+        // another scene option: stale again
+        var grid = Run([.. args, "--no-grid"]);
+        Assert.True(grid.Code == 0, grid.Err);
+        Assert.Contains("near: 2 stale, re-rendered", grid.Err);
+    }
+
+    [Fact]
+    public void Takes_AChunkedRun_KeepsTheOtherChunksFresh()
+    {
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        string[] common = ["takes", p, "--out", d, "--cameras", "near", "--fps", "10", "--size", "64x48", "--no-encode"];
+        Assert.Equal(0, Run([.. common, "--from", "0.1", "--to", "0.3"]).Code);
+
+        var (code, stdout, stderr) = Run([.. common, "--from", "0.3", "--to", "0.5"]);
+        var whole = Run([.. common, "--from", "0.1", "--to", "0.5"]);
+
+        Assert.True(code == 0, stderr);
+        Assert.Contains("near: 2 rendered, 0 reused, 0 on disk", stdout);
+        Assert.True(whole.Code == 0, whole.Err);
+        Assert.DoesNotContain("stale", whole.Err);
+        Assert.Contains("near: 0 rendered, 0 reused, 4 on disk", whole.Out);
+    }
+
+    [Fact]
+    public void Takes_AnOldFolderWithNoFingerprint_IsStaleForARender_ButEncodesWithEncodeOnly()
+    {
+        string ffmpeg;
+        try { ffmpeg = Mograph.Controls.Preview.FilmEncoder.FindFfmpeg(); }
+        catch (FileNotFoundException) { return; }
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        string[] args = ["takes", p, "--out", d, "--cameras", "near", "--from", "0.1", "--to", "0.3", "--fps", "10", "--size", "64x48"];
+        Assert.Equal(0, Run([.. args, "--no-encode"]).Code);
+        // a folder from before fingerprints: takes.json as it was, no record of what each camera's frames were made from
+        foreach (var f in Directory.GetFiles(d, "*.json", SearchOption.AllDirectories)) if (Path.GetFileName(f) != "takes.json") File.Delete(f);
+        var times = Directory.GetFiles(d, "*.png", SearchOption.AllDirectories).ToDictionary(f => f, File.GetLastWriteTimeUtc);
+
+        var encodeOnly = Run([.. args, "--encode-only"]);
+
+        Assert.True(encodeOnly.Code == 0, encodeOnly.Err);
+        Assert.Contains("near: 0 rendered, 0 reused, 2 on disk; near.mov, near.mp4", encodeOnly.Out);
+        Assert.Contains("near: 2 frames on disk are not known to be from this project, build and options; encoded as they are", encodeOnly.Err);
+        Assert.True(File.Exists(Path.Combine(d, "near.mp4")));
+        foreach (var (f, t) in times) Assert.Equal(t, File.GetLastWriteTimeUtc(f));
+
+        var render = Run([.. args, "--no-encode"]);
+
+        Assert.True(render.Code == 0, render.Err);
+        Assert.Contains("near: 2 stale, re-rendered", render.Err);
+        Assert.Contains("near: 2 rendered, 0 reused, 0 on disk", render.Out);
+    }
+
+    [Fact]
+    public void Takes_EncodeOnly_WithAFrameMissing_EncodesNothing()
+    {
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        string[] args = ["takes", p, "--out", d, "--cameras", "near", "--from", "0.1", "--to", "0.3", "--fps", "10", "--size", "64x48"];
+        Assert.Equal(0, Run("takes", p, "--out", d, "--cameras", "near", "--from", "0.1", "--to", "0.2", "--fps", "10", "--size", "64x48", "--no-encode").Code);
+
+        var (code, _, stderr) = Run([.. args, "--encode-only"]);
+        var both = Run([.. args, "--encode-only", "--no-encode"]);
+
+        Assert.Equal(1, code);
+        Assert.Contains("the take near is missing frame 2", stderr);
+        Assert.False(File.Exists(Path.Combine(d, "near.mov")));
+        Assert.Equal(2, both.Code);
+    }
+
     [Fact]
     public void Takes_IntoAFolderOfAnotherSize_Refuses()
     {

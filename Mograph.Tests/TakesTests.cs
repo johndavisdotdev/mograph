@@ -76,6 +76,31 @@ public class TakesTests : IDisposable
     }
 
     [Fact]
+    public void Fingerprint_ChangesWithTheProjectAndTheOptions_Only()
+    {
+        byte[] p = [1, 2, 3], q = [1, 2, 4];
+        var f = TakeFingerprint.Of(p, "size=64x48");
+        Assert.Equal(f, TakeFingerprint.Of([1, 2, 3], "size=64x48"));
+        Assert.NotEqual(f, TakeFingerprint.Of(q, "size=64x48"));
+        Assert.NotEqual(f, TakeFingerprint.Of(p, "size=32x24"));
+    }
+
+    [Fact]
+    public void Record_RoundTripsUnderItsFingerprint_AndIsEmptyUnderAnother()
+    {
+        var r = TakeRecord.Read(_dir, "cam", "f1");
+        foreach (var n in new[] { 3, 4, 5, 9 }) r.Add(n);
+        r.Write(_dir, "cam");
+
+        var same = TakeRecord.Read(_dir, "cam", "f1"); var other = TakeRecord.Read(_dir, "cam", "f2");
+
+        Assert.Equal([3, 4, 5, 9], Enumerable.Range(0, 12).Where(same.Has));
+        Assert.DoesNotContain(Enumerable.Range(0, 12), other.Has);
+        File.WriteAllText(TakeRecord.PathIn(_dir, "cam"), "{ cut short");
+        Assert.DoesNotContain(Enumerable.Range(0, 12), TakeRecord.Read(_dir, "cam", "f1").Has);
+    }
+
+    [Fact]
     public void Manifest_RoundTrips()
     {
         var dir = Path.Combine(_dir, "nested", "out");

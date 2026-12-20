@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mograph.Controls.Animation;
@@ -98,6 +101,95 @@ public sealed record TakesManifest(int Fps, int Width, int Height, int Supersamp
         var json = new JsonObject { ["format"] = FormatName, ["fps"] = Fps, ["width"] = Width, ["height"] = Height, ["supersample"] = Supersample };
         var path = PathIn(outDir);
         File.WriteAllText(path + ".tmp", json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(path + ".tmp", path, overwrite: true);
+    }
+}
+
+/// <summary>
+/// What a frame is made from: the project file's bytes, the renderer's build (each assembly's MVID, which a deterministic build
+/// changes with its code, and every embedded resource's bytes, the Metal shader sources among them) and the render options.
+/// Two frames with one fingerprint are the same picture; a frame made under another is stale.
+/// </summary>
+public static class TakeFingerprint
+{
+    /// <param name="project">The project file's bytes.</param>
+    /// <param name="options">The render options, in any fixed form (size, rate, supersample and the scene's options).</param>
+    /// <param name="build">Assemblies beyond Mograph.Controls whose code makes the picture (the CLI's own).</param>
+    public static string Of(ReadOnlySpan<byte> project, string options, params Assembly[] build)
+    {
+        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Add(string line) => h.AppendData(Encoding.UTF8.GetBytes(line + "\n"));
+        Add("project " + Convert.ToHexString(SHA256.HashData(project)));
+        foreach (var a in build.Prepend(typeof(TakeFingerprint).Assembly).Distinct().OrderBy(a => a.FullName, StringComparer.Ordinal))
+        {
+            Add("build " + a.GetName().Name + " " + a.ManifestModule.ModuleVersionId.ToString("N"));
+            foreach (var name in a.GetManifestResourceNames().Order(StringComparer.Ordinal))
+            {
+                using var r = a.GetManifestResourceStream(name);
+                if (r is not null) Add("resource " + name + " " + Convert.ToHexString(SHA256.HashData(r)));
+            }
+        }
+        Add("options " + options);
+        return Convert.ToHexString(h.GetHashAndReset()).ToLowerInvariant();
+    }
+}
+
+/// <summary>
+/// Which of a camera's frames were made under a fingerprint, kept in <c>&lt;out&gt;/&lt;camera&gt;/take.json</c>. A frame on disk
+/// that the record does not list (a folder from before fingerprints, or a run of another project, build or options) is stale.
+/// </summary>
+public sealed class TakeRecord
+{
+    const string FormatName = "mograph-take/1";
+    readonly SortedSet<int> _frames;
+
+    TakeRecord(string fingerprint, SortedSet<int> frames) { Fingerprint = fingerprint; _frames = frames; }
+
+    public string Fingerprint { get; }
+
+    public static string PathIn(string outDir, string camera) => Path.Combine(outDir, camera, "take.json");
+
+    /// <summary>The camera's record for <paramref name="fingerprint"/>: the frames its file lists when it was written under
+    /// the same fingerprint, none otherwise (no file, another fingerprint, or a file that can't be read).</summary>
+    public static TakeRecord Read(string outDir, string camera, string fingerprint)
+    {
+        var frames = new SortedSet<int>();
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(PathIn(outDir, camera))) is JsonObject root && (string?)root["format"] == FormatName
+                && (string?)root["fingerprint"] == fingerprint && root["frames"] is JsonArray ranges)
+                foreach (var r in ranges)
+                    for (int n = (int)r![0]!, e = (int)r[1]!; n <= e; n++) frames.Add(n);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException
+                                       or FormatException or NullReferenceException or IndexOutOfRangeException or ArgumentOutOfRangeException)
+        {
+            frames.Clear();   // unreadable: every frame is stale, which costs a render and never a wrong frame
+        }
+        return new TakeRecord(fingerprint, frames);
+    }
+
+    /// <summary>Frame n is on the record: made under this fingerprint.</summary>
+    public bool Has(int n) => _frames.Contains(n);
+
+    public void Add(int n) => _frames.Add(n);
+
+    /// <summary>Write it beside the camera's frames, whole or not at all, the frames as inclusive ranges.</summary>
+    public void Write(string outDir, string camera)
+    {
+        var ranges = new JsonArray();
+        int? start = null, last = null;
+        foreach (var n in _frames)
+        {
+            if (last is { } l && n == l + 1) { last = n; continue; }
+            if (start is { } s0) ranges.Add(new JsonArray(s0, last!.Value));
+            start = last = n;
+        }
+        if (start is { } s1) ranges.Add(new JsonArray(s1, last!.Value));
+        var json = new JsonObject { ["format"] = FormatName, ["fingerprint"] = Fingerprint, ["frames"] = ranges };
+        var path = PathIn(outDir, camera);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path + ".tmp", json.ToJsonString());
         File.Move(path + ".tmp", path, overwrite: true);
     }
 }
