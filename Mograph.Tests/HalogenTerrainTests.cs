@@ -224,10 +224,11 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         /// halPreciseFp, halBasePix and halMaxStepsCeil; then the strata's eight (halStrataKm, halStrataDip,
         /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi); halNoLake; the
         /// erosion filter's sixteen; halPreciseGradFp; and Mars' two spectral regimes' nine (halDetailGain, halShortGain,
-        /// halShortFrom, halHighGain, halHighFrom, halHighAmp, halHighLo, halHighHi, halLHighland).</summary>
+        /// halShortFrom, halHighGain, halHighFrom, halHighAmp, halHighLo, halHighHi, halLHighland); and the plains
+        /// roughness's two (halPlainGain, halPlainAmp).</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16 + 1 + 9;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16 + 1 + 9 + 2;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
@@ -337,6 +338,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         Assert.Equal([HalogenTerrain.DetailGain, HalogenTerrain.ShortGain, HalogenTerrain.ShortFrom, HalogenTerrain.HighlandGain,
             HalogenTerrain.HighlandFrom, HalogenTerrain.HighlandAmp, HalogenTerrain.HighlandLo, HalogenTerrain.HighlandHi,
             HalogenTerrain.LHighland], turn[337..346]);
+        // and the plains roughness's (Ruling BV)
+        Assert.Equal([HalogenTerrain.PlainsGain, HalogenTerrain.PlainsAmp], turn[346..348]);
     }
 
     [Fact]
@@ -947,6 +950,112 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 Assert.True(worstRel < .01, $"{probe}: hit distances differ by up to {worstRel:P3}");
                 Assert.Equal(0, capped);
             }
+    }
+
+    /// <summary>Halogen.metal's probe library (HalogenProbe.metal's structs, then Halogen.metal, as <see cref="Probe"/>
+    /// compiles them) with one line of the march changed: a reference to march the same rays against.</summary>
+    static Probe ProbeWith(string label, string line, string with)
+    {
+        static string Read(string name)
+        {
+            using var stream = typeof(MetalCompute).Assembly.GetManifestResourceStream(name)!;
+            return new StreamReader(stream).ReadToEnd();
+        }
+        var source = Read("Mograph.Controls.HalogenProbe.metal") + "\n" + Read("Mograph.Controls.Halogen.metal");
+        Assert.True(source.Split(line).Length == 2, $"the probe source has no single line \"{line}\" to change");
+        return new Probe(MetalCompute.FromSource(source.Replace(line, with), kernelOptions: true), label);
+    }
+
+    const string BoundLine = "constant float halSlopeBound = 3.f;";
+
+    [Fact]
+    public void SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // Ruling BX: the march's slope bound (3, 71.6°) is judged by what it does to the render. A step is the clearance
+        // over the bound, so on a wall steeper than the bound a step can end inside the ground; the march then bisects
+        // from the last sample above it, so it still finds the wall. What it can lose is a feature thinner than a step,
+        // stepped clean over, and that is what this looks for, where it is likeliest: at the steepest places of two
+        // million random ones (SlopeAngles_StayUnderTheMarchBound's sample, Random(8181), and Random(9191)), eroded, the
+        // eight steepest of each. Each is looked at from 1 km away, from eight directions round it, by rays coming down at
+        // 0.5°, 1°, 2° and 5° onto a point 2, 10 and 30 m over its ground — grazing the walls and skimming the crests — at
+        // 8K's pixel (60° over 7680 px), with the production march (Kerr's compile options, bound 3) and with the same
+        // march at bound 6, which steps half as far and refines the same way (8 bisections and a secant). They must agree
+        // on every ray: hit or miss alike, and the hits within 1 m or half a pixel at 8K there, whichever is smaller.
+        const double Pix8K = Math.PI / 3 / 7680, RangeKm = 1;
+        const int perSeed = 8;
+        double[] elevations = [.5, 1, 2, 5], overKm = [.002, .01, .03];
+        var places = new[] { 8181, 9191 }.SelectMany(seed => HalogenErosionTests.Slopes(seed, 1_000_000, true)
+            .OrderByDescending(x => x.Deg).Take(perSeed).Select(x => (Seed: seed, x.Q, x.Deg, x.Up))).ToArray();
+        var worlds = new List<GpuWorld>(); var input = new List<Vector4>(); var owner = new List<int>();
+        for (var pi = 0; pi < places.Length; pi++)
+        {
+            var (_, q, _, up) = places[pi];
+            var side = D3.Cross(q, up);
+            var h = HalogenTerrain.HeightKm(W, q, Pix8K * RangeKm / R);
+            for (var az = 0; az < 8; az++)
+            {
+                var horiz = up * Math.Cos(az * Math.PI / 4) + side * Math.Sin(az * Math.PI / 4);
+                foreach (var el in elevations)
+                    foreach (var z in overKm)
+                    {
+                        var target = q * (1 + (h + z) / R);
+                        var d = (horiz * -Math.Cos(el * Math.PI / 180) - q * Math.Sin(el * Math.PI / 180)).Normalized;
+                        var cam = target - d * (RangeKm / R);
+                        if ((cam.Length - 1) * R - HalogenTerrain.HeightKm(W, cam.Normalized, 0) < .002) continue;   // in the open air
+                        var world = World(cam);
+                        var df = F(d);
+                        worlds.Add(world);
+                        input.Add(world.CamRel with { W = 0 }); input.Add(V(df, ShellEnd(cam, df))); input.Add(new Vector4((float)Pix8K, 1, worlds.Count - 1, 0));
+                        owner.Add(pi);
+                    }
+            }
+        }
+        var ws = worlds.ToArray();
+        int n = ws.Length;
+        using var production = new Probe(true);
+        using var reference = ProbeWith("bound 6", BoundLine, "constant float halSlopeBound = 6.f;");
+        Assert.Equal(3f, production.Turn()[306]);
+        Assert.Equal(6f, reference.Turn()[306]);
+        var a = production.March(ws, Plane(ws), [.. input]);
+        var b = reference.March(ws, Plane(ws), [.. input]);
+        int disagree = 0, misplaced = 0, hits = 0;
+        double worst = 0, worstTol = 0;
+        for (var pi = 0; pi < places.Length; pi++)
+        {
+            int pHits = 0, pRays = 0; double pWorst = 0; float pSteps = 0, pRefSteps = 0;
+            for (var i = 0; i < n; i++)
+            {
+                if (owner[i] != pi) continue;
+                pRays++;
+                bool ha = a[i].Y > .5f, hb = b[i].Y > .5f;
+                pSteps = Math.Max(pSteps, a[i].Z); pRefSteps = Math.Max(pRefSteps, b[i].Z);
+                if (ha != hb)
+                {
+                    disagree++;
+                    log.WriteLine($"  place {pi}, ray {i}: production {(ha ? "hit" : "miss")} at {a[i].X * R * 1000:0.000} m, bound 6 {(hb ? "hit" : "miss")} at {b[i].X * R * 1000:0.000} m");
+                    continue;
+                }
+                if (!ha) continue;
+                pHits++; hits++;
+                double diffM = Math.Abs((double)a[i].X - b[i].X) * R * 1000, tolM = Math.Min(1, .5 * Pix8K * b[i].X * R * 1000);
+                pWorst = Math.Max(pWorst, diffM);
+                if (diffM / tolM > worst / Math.Max(worstTol, 1e-12)) { worst = diffM; worstTol = tolM; }
+                if (diffM > tolM)
+                {
+                    misplaced++;
+                    log.WriteLine($"  place {pi}, ray {i}: production hit at {a[i].X * R * 1000:0.000} m, bound 6 at {b[i].X * R * 1000:0.000} m: {diffM:0.000} m apart, over {tolM:0.000} m");
+                }
+            }
+            var pl = places[pi];
+            log.WriteLine($"place {pi} (Random({pl.Seed})): {pl.Deg:0.0}°, height {HalogenTerrain.HeightKm(W, pl.Q, 0):0.000} km; {pRays} rays, {pHits} hit; "
+                + $"worst |production − bound 6| {pWorst * 1000:0.000} mm; most steps {pSteps} (bound 6: {pRefSteps})");
+        }
+        log.WriteLine($"{n} rays at {places.Length} places, {hits} hit in both; {disagree} disagree on hit or miss, {misplaced} hits apart by more than "
+            + $"min(1 m, half an 8K pixel); the worst is {worst * 1000:0.000} mm against {worstTol * 1000:0.0} mm");
+        Assert.True(hits >= n * 3 / 4, $"only {hits} of {n} rays hit: the rays do not reach the steep places");
+        Assert.True(disagree == 0, $"{disagree} of {n} rays disagree with the march at bound 6 on hit or miss");
+        Assert.True(misplaced == 0, $"{misplaced} of {hits} hits are further from the march at bound 6's than min(1 m, half an 8K pixel)");
     }
 
     [Fact]

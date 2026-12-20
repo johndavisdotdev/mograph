@@ -532,37 +532,54 @@ public class HalogenErosionTests(ITestOutputHelper log)
         return h;
     }
 
+    /// <summary>The slope over a 100 m baseline at the given number of random places (<c>Random(seed)</c>), with the filter
+    /// off or on, as <see cref="SlopeAngles_StayUnderTheMarchBound"/> measures it: per place, the direction, the slope in
+    /// degrees, and the uphill tangent. The march's own guard (HalogenTerrainTests.SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits)
+    /// takes its places from here.</summary>
+    internal static (D3 Q, double Deg, D3 Up)[] Slopes(int seed, int points, bool erode)
+    {
+        var r2 = new Random(seed);
+        var qs = Enumerable.Range(0, points).Select(_ => RandomDir(r2)).ToArray();
+        var res = new (D3, double, D3)[qs.Length];
+        Parallel.For(0, qs.Length, i =>
+        {
+            var q = qs[i];
+            var (e1, e2) = Frame(q);
+            const double d = .1;                                     // a 100 m baseline
+            double gx = (H(Step(q, e1, d / R), 0, erode) - H(Step(q, e1, -d / R), 0, erode)) / (2 * d),
+                gy = (H(Step(q, e2, d / R), 0, erode) - H(Step(q, e2, -d / R), 0, erode)) / (2 * d);
+            var g = Math.Sqrt(gx * gx + gy * gy);
+            res[i] = (q, Math.Atan(g) * 180 / Math.PI, g > 0 ? (e1 * gx + e2 * gy) * (1 / g) : e1);
+        });
+        return res;
+    }
+
     [Fact]
     public void SlopeAngles_StayUnderTheMarchBound()
     {
         // A guard for the march, not a terrain statistic (the statistic against Mars is SlopeAngles_SpanMarsRange): the
-        // field's steepest slope over a 100 m baseline, with the filter off and on, must stay under the slope bound the
-        // march's step assumes (Ruling X). The steepest places are rare, so the sample must find the real maximum (Ruling
-        // BT). 200,000 points do not: on this seed the eroded maximum is 60.8° at 200,000 points, 62.8° at 400,000 and 73.0°
-        // from 600,000 on, at one place. So a million, with the maximum of each further 200,000 logged to show where it settles.
+        // field's slope over a 100 m baseline, with the filter off and on, against the slope bound the march's step assumes
+        // (Ruling X). Ruling BX: the bound is judged by its effect on the render, so what is asserted is the 99.99th
+        // percentile, under the bound; the maximum is logged, not asserted. The maximum is a single place in a million —
+        // on this seed the eroded maximum is 60.8° at 200,000 points, 62.8° at 400,000 and over the bound from 600,000 on,
+        // and on another seed it is somewhere else — and a wall steeper than the bound costs the march nothing it cannot
+        // recover: the step overshoots into the wall, and the first sample under the ground is bisected back. That the
+        // march's hits at the steepest places are where a march at twice the bound puts them is
+        // HalogenTerrainTests.SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits.
         const int points = 1_000_000;
+        var bound = Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI;
         foreach (var erode in (bool[])[false, true])
         {
-            var r2 = new Random(8181);
-            var qs = Enumerable.Range(0, points).Select(_ => RandomDir(r2)).ToArray();
-            var degs = new double[qs.Length];
-            Parallel.For(0, qs.Length, i =>
-            {
-                var q = qs[i];
-                var (e1, e2) = Frame(q);
-                const double d = .1;                                 // a 100 m baseline
-                double gx = (H(Step(q, e1, d / R), 0, erode) - H(Step(q, e1, -d / R), 0, erode)) / (2 * d),
-                    gy = (H(Step(q, e2, d / R), 0, erode) - H(Step(q, e2, -d / R), 0, erode)) / (2 * d);
-                degs[i] = Math.Atan(Math.Sqrt(gx * gx + gy * gy)) * 180 / Math.PI;
-            });
+            var slopes = Slopes(8181, points, erode);
+            var degs = slopes.Select(x => x.Deg).ToArray();
             var settles = string.Join(", ", Enumerable.Range(1, points / 200_000).Select(k => $"{degs.Take(k * 200_000).Max():0.0}°"));
             Array.Sort(degs);
+            var p9999 = degs[(int)(degs.Length * 9999L / 10000)];
             log.WriteLine($" {(erode ? "eroded" : "before")}: slope over 100 m — median {degs[degs.Length / 2]:0.00}°, "
-                + $"90th {degs[degs.Length * 9 / 10]:0.0}°, 99th {degs[degs.Length * 99 / 100]:0.0}°, 99.99th "
-                + $"{degs[(int)(degs.Length * 9999L / 10000)]:0.0}°, max {degs[^1]:0.0}° (of the first 200,000, 400,000, …: {settles}), "
-                + $"against the march's bound of {Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI:0.0}°");
-            Assert.True(degs[^1] < Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI,
-                $"the steepest slope {degs[^1]:0.0}° is past the march's bound");
+                + $"90th {degs[degs.Length * 9 / 10]:0.0}°, 99th {degs[degs.Length * 99 / 100]:0.0}°, 99.99th {p9999:0.0}°, "
+                + $"max {degs[^1]:0.0}° (of the first 200,000, 400,000, …: {settles}; {degs.Count(x => x >= bound)} places at or over "
+                + $"the bound), against the march's bound of {bound:0.0}°");
+            Assert.True(p9999 < bound, $"{(erode ? "eroded" : "before")}: the 99.99th percentile slope {p9999:0.0}° is past the march's bound {bound:0.0}°");
         }
     }
 
