@@ -9,6 +9,9 @@ numerical solution that Mograph's own Julia solver evolves on the GPU.
 <sub>A spinning black hole at 3840×2160. The far side of the disk is lensed over the shadow and under it, and the
 approaching side is brightened by Doppler beaming.</sub>
 
+▶ **Watch the one-minute showcase [on YouTube](https://youtu.be/bNV29ULi3TM):** the planet, the red dwarf rising with its
+lens flare, the wormhole and a black hole's crossing.
+
 > [!NOTE]
 > Mograph is a research-grade project under active development. Every claim below is tied to code in this repository,
 > and the [limitations](#known-limitations) section lists what does not work yet. Issue numbers (RHI-…) refer to
@@ -301,8 +304,8 @@ The passage below is 30 seconds of the crossing (film time 24–54 s), rendered 
 No solving happened during the render: every ray read the stored metric. The 450 frames took 33 min 39 s
 (4.5 s a frame).
 
-[![The passage: a black hole crossing a wormhole (click to play)](docs/media/passage-poster.jpg)](docs/media/passage.mp4)
-<sub>Click to play [`passage.mp4`](docs/media/passage.mp4) (5 MB). The hole's shadow and its lensed disk sit inside
+[![The passage: a black hole crossing a wormhole (click to play on YouTube)](docs/media/passage-poster.jpg)](https://youtu.be/YxyGMGroEQA)
+<sub>Click to play the passage [on YouTube](https://youtu.be/YxyGMGroEQA) (30 s, 640×480, 15 fps). The hole's shadow and its lensed disk sit inside
 the mouth's rings of lensed sky.</sub>
 
 As the camera closes in, the lensing stacks image inside image: each ring is the sky, or the disk, seen through one
@@ -395,18 +398,14 @@ frozen chlorine lake, with the camera's lens flare.
 ![A red dwarf over a frozen chlorine lake](docs/imgs/planet-full-t38.png)
 <sub>Film time 38 s of the goal-film preview, 640×480.</sub>
 
-[![The full 72.8 s goal-film preview (click to play)](docs/media/gargantua-poster.jpg)](docs/media/gargantua-full-640x480-15fps.mp4)
-<sub>Click to play the whole preview, [`gargantua-full-640x480-15fps.mp4`](docs/media/gargantua-full-640x480-15fps.mp4)
-(72.8 s, 640×480, 15 fps, 11 MB): the low pass over the planet, the star rise, and the trip to the wormhole.</sub>
+[![The goal-film showcase (click to play on YouTube)](docs/media/gargantua-poster.jpg)](https://youtu.be/bNV29ULi3TM)
+<sub>Click to play the showcase [on YouTube](https://youtu.be/bNV29ULi3TM): a little of everything, from the low pass
+over the planet and the red dwarf rising with its lens flare to the wormhole and the black hole's crossing.</sub>
 
 From orbit, the same shader draws the limb, the thin band of air on the horizon and the storm systems:
 
-[![A 4K flyover above the planet's limb (click to play)](docs/media/flyover-4k-poster.jpg)](docs/media/flyover-4k.mp4)
-<sub>Click to play [`flyover-4k.mp4`](docs/media/flyover-4k.mp4) (10 s, 3840×2160, 30 fps, 15 MB).</sub>
-
-> [!TIP]
-> GitHub does not play repository video files inline, so the posters above link to the MP4s. Clone the repository,
-> or open a file's page on GitHub and choose **View raw**, to watch them.
+[![A 4K flyover above the planet's limb (click to play on YouTube)](docs/media/flyover-4k-poster.jpg)](https://youtu.be/BZ7-9IbX6Ek)
+<sub>Click to play the flyover [on YouTube](https://youtu.be/BZ7-9IbX6Ek) (10 s, 3840×2160, 30 fps).</sub>
 
 ## Beyond the event horizon: the Cauchy horizon
 
@@ -449,10 +448,10 @@ flowchart LR
   up by one. Every universe past ours has its own sky, turned and tinted its own way, and the viewport reports where
   the camera is (`inside the Cauchy horizon`, `inside a white hole`).
 
-[![Escaping through the Cauchy horizon (click to play)](docs/media/cauchy-horizon-poster.jpg)](docs/media/cauchy-horizon.mp4)
-<sub>Click to play [`cauchy-horizon.mp4`](docs/media/cauchy-horizon.mp4) (2 min 30 s, 640×480, 24 fps, 7 MB). A loose
-depiction of the trip: a ship plunges past the disk and through the event horizon. Inside the Cauchy horizon it fires its engines, rides out through
-the white hole and into a new universe.</sub>
+[![Escaping through the Cauchy horizon (click to play on YouTube)](docs/media/cauchy-horizon-poster.jpg)](https://youtu.be/eCdaQsGLSyU)
+<sub>Click to play [on YouTube](https://youtu.be/eCdaQsGLSyU) (2 min 30 s). A loose depiction of the trip: a ship plunges
+past the disk and through the event horizon. Inside the Cauchy horizon it fires its engines, rides out through the
+white hole and into a new universe.</sub>
 
 > [!CAUTION]
 > This is the textbook geometry of an **eternal, isolated** Kerr hole, and Mograph renders it as such. In a real hole
