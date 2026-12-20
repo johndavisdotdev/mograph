@@ -128,7 +128,7 @@ constant int halLGully = 14;               // the erosion filter's own lattice o
 // blend serving as the smooth neighbour weighting; the octaves are the base ladder's own, so the anchor is reused; and
 // the basin depth replaces the published altitude fade, Ruling BH) and for why each number below is what it is.
 constant int halEroFrom = 9;               // the base ladder octave the gullies start at: 5.8 km cells
-constant int halEroOctaves = 5;            // the published default, over 48 → 2.8 km
+constant int halEroOctaves = 5;            // the published default, over 5.8 → 0.34 km
 constant float halEroGain = .5f;           // the published gain, with the ladder's own lacunarity 2.03
 constant float halEroLift = -.65f;         // the lift/carve magnitude; negative carves, read as an offset (see the twin)
 constant float halEroPhase = 6.2831855f;   // one stripe per cell
@@ -1503,7 +1503,8 @@ kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out 
 /// surface of a 3390 km world, coarser than a pool's shore needs. Out (level km, frozen, wet, the cell read). Frozen where the air at the lake's own level is below chlorine's
 /// triple point — that is, where the level is above the world's frost line, phys[1].w.
 /// Its own kernel rather than an output on halogen_height_probe: that one's float2 stride and its buffer arguments are
-/// read by six of HalogenTerrainTests' tests, and the lakes buffer is nothing to do with a height.
+/// read by six of HalogenTerrainTests' tests. (Every height reads the lakes buffer now — the erosion fade's basin depth is
+/// in it — but this kernel's output is the lake's, not a height.)
 kernel void halogen_lake_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
     device const float* lakes [[buffer(2)]], device const float4* in [[buffer(3)]], device float4* out [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {

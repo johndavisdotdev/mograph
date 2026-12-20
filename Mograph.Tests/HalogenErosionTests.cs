@@ -910,7 +910,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
                     worstSoft = Math.Max(worstSoft, Math.Abs(gr[i].SoftKm - soft));
                     worstDepth = Math.Max(worstDepth, Math.Abs(gr[i].DepthKm - plane.At(qs[i])));
                     if (t.GradKm.Length > 0) relG.Add(Math.Abs(gr[i].SlopeLen - t.GradKm.Length) / t.GradKm.Length);
-                    if (t.ErosionKm != 0) relD.Add(Math.Abs(gr[i].DeltaKm - t.ErosionKm) * 1e6);      // mm
+                    if (t.ErosionKm != 0 || gr[i].DeltaKm != 0) relD.Add(Math.Abs(gr[i].DeltaKm - t.ErosionKm) * 1e6);      // mm (Minor 6: where either side carves)
                 }
                 relG.Sort(); relD.Sort();
                 log.WriteLine($"{probe}, fp {fp:0e+0}, mode {mode}: |∇h| relative to the twin — median "

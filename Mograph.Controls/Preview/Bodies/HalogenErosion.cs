@@ -30,20 +30,22 @@ namespace Mograph.Controls.Preview.Bodies;
 /// <c>(added slope)·(cell size)·δθ</c> — the lever arm is a whole cell, kilometres. The land composition's chain rule
 /// cancels its layers' contributions by up to 24 times, so a float gradient pass agrees with this double one to 4e-5 of
 /// direction at worst, whatever the grouping: tens of millimetres of carve against a 1 mm parity bound. On the shader's
-/// precise path (anchored, under <see cref="HalogenTerrain.PreciseFootprint"/>) the gradient pass, its tangential
-/// projection and the basin-depth lookup are df64 (halEroGradD, halEroDepthAtD) and agree with this to 6e-7; the
-/// float pass serves everywhere else, where the bound is a tenth of the footprint. The cells' coordinate on both sides
+/// precise path the height is df64 under <see cref="HalogenTerrain.PreciseFootprint"/>, but the gradient pass, its
+/// tangential projection and the basin-depth lookup are df64 (halEroGradD, halEroDepthAtD, agreeing with this to 6e-7)
+/// only under <see cref="PreciseGradFp"/>, a quarter of it (Ruling BN); from there up, and everywhere off the precise
+/// path, the float pass serves, and the bound is a tenth of the footprint. The cells' coordinate on both sides
 /// is the base ladder's own Tᵏ·q, iterated in double. Measured numbers are in the task report.</item>
 /// </list></para>
 /// </summary>
 public static class HalogenErosion
 {
-    /// <summary>The base ladder's octave the gully ladder starts at: 2.03⁶ = 70.5 cells to the planet radius, a
-    /// wavelength of 48 km. See adaptation 4 — this is set by the shader-against-twin precision, not by taste.</summary>
+    /// <summary>The base ladder's octave the gully ladder starts at: 2.03⁹ = 585 cells to the planet radius, a
+    /// wavelength of 5.8 km — Ruling BL's retune (from 6, 48 km), a ladder of side canyons at the brief's Grand Canyon
+    /// scale. See adaptation 4 for why the octaves are the base ladder's own.</summary>
     public const int From = 9;
     /// <summary>Octaves of gullies, the reference's default (its range is 1–8; the octave count is its main cost
-    /// control). Five: 48 km down to 3.0 km, and all of them inside <see cref="HalogenTerrain.Land"/>, so the
-    /// double-float path has their anchored coordinates already.</summary>
+    /// control). Five: 5.8 km down to 0.34 km (octaves 9–13), and all of them inside <see cref="HalogenTerrain.Land"/>,
+    /// so the double-float path has their anchored coordinates already.</summary>
     public const int Octaves = 5;
     /// <summary>Amplitude ratio between one octave and the next (the reference's gain).</summary>
     public const float Gain = .5f;
@@ -100,9 +102,11 @@ public static class HalogenErosion
     public const int LGully = 14;
 
     /// <summary>
-    /// The coarsest footprint the gradient is ever taken at (planet radii, 38.8 km): <c>0.8 / 2.03^From</c>, the
-    /// footprint at which octave <see cref="From"/> has faded to nothing, so the gradient is the slope of the ground at
-    /// scales at or above the gully ladder's own coarsest cell and no finer.
+    /// The coarsest footprint the gradient is ever taken at (planet radii, 38.9 km): <c>0.8 / 2.03⁶</c>, the footprint
+    /// at which base octave 6 (48 km cells) has faded to nothing, so the gradient is the slope of the ground at the
+    /// 98 km cells of octave 5 and coarser — three octaves above the gully ladder's coarsest cell since Ruling BL moved
+    /// <see cref="From"/> from 6 to 9 and left this where it was. (<c>0.8 / 2.03⁹</c>, the ladder's own edge, would be
+    /// 1.4e-3.)
     /// <para><b>This is not a taste, it is a measured bound.</b> A gully's amplitude is proportional to the slope, so an
     /// amplitude read from the slope at every scale inherits that slope's discontinuities — and the slope of a ridged
     /// multifractal is discontinuous at every crestline, where abs() flips the sign of that octave's contribution. At a
@@ -110,8 +114,7 @@ public static class HalogenErosion
     /// it: the march's slope bound of 3 was broken at <b>18.6</b>, and at 32.7 once the detail octaves were in the fade
     /// as well. The jump is worst at the finest octave, whose crestlines are 2.8 km apart; band-limited to this
     /// footprint the crestlines are 98 km apart and <see cref="RidgeSoft"/> can round them.</para>
-    /// <para>The value, 0.0115 planet radii (38.9 km), is a hair past the band edge of octave <see cref="From"/> rather
-    /// than on it: at exactly <c>.8/2.03⁶</c> that octave's weight <c>clamp(2 − 2.03ᵏ·fp·2.5, 0, 1)</c> is zero to within
+    /// <para>The value, 0.0115 planet radii (38.9 km), is a hair past the band edge of octave 6 rather than on it: at exactly <c>.8/2.03⁶</c> that octave's weight <c>clamp(2 − 2.03ᵏ·fp·2.5, 0, 1)</c> is zero to within
     /// rounding, and the shader in float and the twin in double would disagree about whether the loop breaks there. A
     /// hundredth of a per cent coarser and both sides break at the same octave whatever the rounding.</para>
     /// </summary>
@@ -120,7 +123,8 @@ public static class HalogenErosion
     /// <summary>How far the ridged crests are rounded, in units of the ridge noise, for the gradient alone: the sign in
     /// the chain rule becomes <c>x/√(x² + δ²)</c>, which makes the gradient the exact gradient of the field with
     /// <c>√(x² + δ²) − δ</c> in place of abs(). The height field keeps its sharp crestlines. 0.1 of the noise is about
-    /// 9.8 km of ground at octave <see cref="From"/> − 1, over which the gully amplitude turns instead of jumping.</summary>
+    /// 9.8 km of ground at octave 5, the gradient field's finest, over which the gully amplitude turns instead of
+    /// jumping.</summary>
     public const float RidgeSoft = .1f;
 
     /// <summary>The ladder's coarsest wavelength, in km: one lattice cell of octave <see cref="From"/>.</summary>
