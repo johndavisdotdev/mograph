@@ -97,8 +97,14 @@ public sealed class DynamicWormhole
 
 /// <summary>A body at a film time: centre, velocity (scene units per second), its mass now, proper time so far. Sheet
 /// is 1 normally, or −(j + 1) when it is on the r &lt; 0 side of body j. Absent: it has gone into a wormhole whose far
-/// side is later, and has not come out yet. Turn: how going through wormholes has turned it (null: not at all).</summary>
-public readonly record struct BodySample(D3 X, D3 V, double Mass, double ProperTime, bool Swallowed, int Sheet = 1, bool Absent = false, Rigid? Turn = null);
+/// side is later, and has not come out yet. Turn: how going through wormholes has turned it (null: not at all). Carry:
+/// every crossing so far composed, translation included, so that Carry⁻¹ takes it back to the chart it started in
+/// (null: it has not crossed).</summary>
+public readonly record struct BodySample(D3 X, D3 V, double Mass, double ProperTime, bool Swallowed, int Sheet = 1, bool Absent = false, Rigid? Turn = null, Rigid? Carry = null);
+
+/// <summary>A body through a wormhole's mid-throat: which body, wormhole and mouth (0: in at A), the film time, the point
+/// on the mid-throat sphere it met, and the wormhole as it was then.</summary>
+public readonly record struct Crossing(int Body, int Wormhole, int Side, double Time, D3 At, WormholeState Throat);
 
 public sealed class Dynamics : Relativity.IMotion
 {
@@ -119,6 +125,9 @@ public sealed class Dynamics : Relativity.IMotion
     readonly double[] _absentUntil;                     // per body: the coordinate time it comes out of a later mouth (0: it is here)
     readonly (int Mouth, double M)[] _pending;          // the mass the exit mouth gives up when it does
     readonly Rigid[] _turn;                             // per body: how going through has turned it
+    readonly Rigid[] _carry;                            // per body: every crossing so far, translation included
+    readonly List<Crossing> _crossings = [];
+    readonly List<int> _crossedAt = [];                 // per crossing: the first sample that holds it
     (D3 A, D3 B)[]? _dips;                              // the mouths' dipoles, for the step in hand
     uint _off;                                          // the mouths of wormholes that are not there now (their mouths overlap): as the renderer's rule
     readonly HashSet<int> _offSaid = [];
@@ -145,6 +154,7 @@ public sealed class Dynamics : Relativity.IMotion
         _x = new D3[n]; _u = new D3[n]; _tau = new double[n]; _extra = new double[n]; _swallowed = new bool[n]; _stopped = new bool[n]; _sheet = Enumerable.Repeat(1, n).ToArray();
         _ball = Enumerable.Repeat(-1, n).ToArray(); _ride = Enumerable.Repeat(-1, n).ToArray(); _rideAt = new D3[n]; _heldU = new D3[n];
         _absentUntil = new double[n]; _pending = new (int, double)[n]; _turn = Enumerable.Repeat(Rigid.Identity, n).ToArray();
+        _carry = Enumerable.Repeat(Rigid.Identity, n).ToArray();
         for (var i = 0; i < n; i++)
         {
             if (_b[i].Free) { _x[i] = _b[i].X0; _u[i] = _b[i].V0 * (1 / _c); }
@@ -173,6 +183,39 @@ public sealed class Dynamics : Relativity.IMotion
     public int Count => _b.Length;
     public int IndexOf(string id) => Array.FindIndex(_b, b => b.Id == id);
 
+    /// <summary>The crossings of wormholes the simulation has made so far, in order (it extends as later times are asked for).</summary>
+    public IReadOnlyList<Crossing> Crossings => _crossings;
+
+    /// <summary>A body's latest crossing as <see cref="At"/> sees it at film time t (the one its sample's Carry holds
+    /// last), or null.</summary>
+    public Crossing? LastCrossing(int body, double t)
+    {
+        t = Math.Max(0, t);
+        var k = (int)Math.Floor(t * Rate);
+        Extend(k + 1);
+        // At gives the nearer sample across a crossing: the one it reads from
+        var sample = k + 1 >= _samples.Count ? _samples.Count - 1 : t * Rate - k < .5 ? k : k + 1;
+        for (var j = _crossings.Count - 1; j >= 0; j--)
+            if (_crossings[j].Body == body && _crossedAt[j] <= sample) return _crossings[j];
+        return null;
+    }
+
+    /// <summary>A body's n-th crossing (counted from 0), simulating on as far as film time <paramref name="until"/> to
+    /// find it; null when it makes no such crossing by then.</summary>
+    public Crossing? CrossingOf(int body, int n, double until)
+    {
+        while (true)
+        {
+            var seen = 0;
+            foreach (var x in _crossings) if (x.Body == body && seen++ == n) return x;
+            if (Stalled || _samples.Count > until * Rate) return null;
+            Extend(_samples.Count + Rate / 10 - 1);
+        }
+    }
+
+    /// <summary>What a body is (mass, spin, size, axes) at a film time, as it was given.</summary>
+    public BodyState StateOf(int body, double t) => _b[body].At(t);
+
     /// <summary>How much later (film seconds) a wormhole's mouth B side is than its mouth A side at a film time: the
     /// offset it was given, plus how far mouth A's clock has got ahead of mouth B's.</summary>
     public double OffsetAt(int wormhole, double t) => _w[wormhole].OffsetOf(t) + At(_nb + 2 * wormhole, t).ProperTime - At(_nb + 2 * wormhole + 1, t).ProperTime;
@@ -192,15 +235,16 @@ public sealed class Dynamics : Relativity.IMotion
         var x = a.X * h00 + a.V * (h10 * h) + b.X * h01 + b.V * (h11 * h);
         var near = s < .5 ? a : b;
         // across a wormhole the two samples are in different places: no curve joins them
-        if (a.Absent != b.Absent || a.Turn != b.Turn || _w.Length > 0 && (b.X - a.X).Length > 4 * h * (a.V.Length + b.V.Length + 1e-9)) return near;
-        return new BodySample(x, a.V * (1 - s) + b.V * s, near.Mass, a.ProperTime + (b.ProperTime - a.ProperTime) * s, near.Swallowed, near.Sheet, near.Absent, near.Turn);
+        if (a.Absent != b.Absent || a.Turn != b.Turn || a.Carry != b.Carry || _w.Length > 0 && (b.X - a.X).Length > 4 * h * (a.V.Length + b.V.Length + 1e-9)) return near;
+        return new BodySample(x, a.V * (1 - s) + b.V * s, near.Mass, a.ProperTime + (b.ProperTime - a.ProperTime) * s, near.Swallowed, near.Sheet, near.Absent, near.Turn, near.Carry);
     }
 
     void Record()
     {
         var row = new BodySample[_b.Length];
         for (var i = 0; i < _b.Length; i++)
-            row[i] = new BodySample(_x[i], _u[i] * _c, Mass(i, _T / _c), _tau[i] / _c, _swallowed[i], _sheet[i], _absentUntil[i] > 0, _turn[i].IsIdentity ? null : _turn[i]);
+            row[i] = new BodySample(_x[i], _u[i] * _c, Mass(i, _T / _c), _tau[i] / _c, _swallowed[i], _sheet[i], _absentUntil[i] > 0, _turn[i].IsIdentity ? null : _turn[i],
+                _carry[i].IsIdentity ? null : _carry[i]);
         _samples.Add(row);
     }
 
@@ -647,6 +691,9 @@ public sealed class Dynamics : Relativity.IMotion
             // leaves by gives it up
             _extra[min] += M;
             _turn[i] = (Rigid.Through(wh, side, xc) with { T = default }).After(_turn[i]);
+            _carry[i] = Rigid.Through(wh, side, xc).After(_carry[i]);
+            // (the next sample recorded is the first to hold it)
+            _crossings.Add(new Crossing(i, wi, side, (T + done * h) / _c, xc, wh)); _crossedAt.Add(_samples.Count);
             _ball[i] = wh.Shell > 0 ? 2 * wi + (1 - side) : -1;
             var msg = $"{_b[i].Name} went through {_w[wi].Name} at film time {t:0.###} s, in at {_b[min].Name} and out at {_b[mout].Name}";
             if (later > 1.0 / Rate)

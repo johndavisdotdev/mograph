@@ -114,6 +114,7 @@ public partial class KerrPreview : Control, IRenderScene
     /// <summary>The wormholes of the picture as they were at an earlier film time (mouths that fall move): the camera's
     /// path is followed against these. Null: as they are now.</summary>
     public Func<double, IReadOnlyList<WormholeState>, IReadOnlyList<WormholeState>>? WormholesThen { get; set; }
+    public Func<int, double, Crossing?>? CameraRides { get; set; }
     /// <summary>Called on the UI thread before each frame is built, with its film time (the simulation places the free meshes).</summary>
     public Action<double>? Prepare { get; set; }
     /// <summary>The solved spacetime's light data at a film time, when a solve is current; final renders with the

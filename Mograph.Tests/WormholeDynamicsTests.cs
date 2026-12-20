@@ -51,6 +51,26 @@ public class WormholeDynamicsTests
     }
 
     [Fact]
+    public void CarryInverse_ContinuesTheIncomingLine()
+    {
+        // mapped back by every crossing so far, the body runs on along the line it came in on
+        var d = new Dynamics([Body("ball", new D3(-5, .2, .1), new D3(2, 0, 0))], C, [Worm(Mouth(default), Mouth(new D3(100, 0, 0)), length: 0)]);
+        d.At(0, 8);
+        var x = Assert.Single(d.Crossings);
+        Assert.Equal(0, x.Body); Assert.Equal(0, x.Wormhole); Assert.Equal(0, x.Side);
+        Assert.Equal(x.Throat.RhoIn, (x.At - x.Throat.A.C).Length, 9);
+        const double h = 1.0 / Dynamics.Rate;
+        var (a, b) = (d.At(0, x.Time - h), d.At(0, x.Time + h));
+        Assert.Null(a.Carry); Assert.NotNull(b.Carry);
+        var back = b.Carry!.Value.Inverse();
+        var jump = (back.Point(b.X) - a.X).Length;
+        Assert.True(jump <= 2 * a.V.Length * h + 1e-6, $"Carry⁻¹(X) jumps {jump}");
+        var vb = back.Vector(b.V);
+        var angle = Math.Acos(Math.Clamp(D3.Dot(vb.Normalized, a.V.Normalized), -1, 1));
+        Assert.True(angle < 1e-3, $"Carry⁻¹(V) turns {angle} rad");
+    }
+
+    [Fact]
     public void PassingBy_LeavesTheMouthMassesAlone()
     {
         var d = new Dynamics([Body("ball", new D3(-5, 3, 0), new D3(2, 0, 0), mass: .05)], C, [Worm(Mouth(default, .1), Mouth(new D3(100, 0, 0), .2))]);

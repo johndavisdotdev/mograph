@@ -14,6 +14,11 @@ public sealed record SolveResult(bool Ok, string Message, ISolvedSpacetime? Solv
 public sealed record SolveJob(IReadOnlyList<DynamicBody> Bodies, IReadOnlyList<DynamicWormhole> Wormholes, double LightSpeed, double FilmSeconds,
     SolveQuality Quality, IProgress<(double Fraction, string Note)>? Progress, CancellationToken Cancel, string? LoadFrom);
 
+/// <summary>A simulated body at a film time, in the chart it started in: centre, velocity (units per film second) and its
+/// axes, all mapped back by <c>Carry⁻¹</c>, so they run on continuously through a wormhole crossing. Carry is every
+/// crossing so far (null: none); the body is drawn at <c>Carry?.Point(X) ?? X</c>. Through is its latest crossing.</summary>
+public readonly record struct BodyFrame(D3 X, D3 V, D3 Ex, D3 Ey, D3 Ez, Rigid? Carry, Crossing? Through);
+
 /// <summary>
 /// The scene's motion, with no window. Free meshes move from their initial conditions through the gravitational field
 /// (<see cref="Dynamics"/>); keyframed meshes follow their keys but, when they have mass, still pull on the free ones.
@@ -21,7 +26,7 @@ public sealed record SolveJob(IReadOnlyList<DynamicBody> Bodies, IReadOnlyList<D
 /// motion mode or the light speed) and extended in time as frames ask for later times. A spacetime solved from the
 /// field equations, while it is current (made from the scene as it is now), takes over the motion and the light.
 /// Made once per scene: it puts itself in the scene's <c>Prepare</c>, <c>SolvedLight</c>, <c>JumpedBetween</c>,
-/// <c>TransformAt</c> and <c>CameraAt</c>.
+/// <c>TransformAt</c> and <c>CameraAt</c>, and is the animation's <c>Attach</c>: a camera attached to a layer rides its body.
 /// </summary>
 public sealed class SceneSimulation : IDisposable
 {
@@ -41,6 +46,8 @@ public sealed class SceneSimulation : IDisposable
     public SceneSimulation(IRenderScene scene, SceneAnimation anim)
     {
         _scene = scene; _anim = anim;
+        anim.Attach = CameraOn;
+        scene.CameraRides = (n, t) => anim.AttachedTo(anim.ActiveCamera) is { } layer ? CrossingOf(layer, n, t) : null;
         scene.Prepare = Apply;
         scene.CameraAt = t => anim.HasCameraKeys ? anim.CameraAt(anim.ActiveCamera, t, scene.Camera) : scene.Camera;
         scene.SolvedLight = t => SolvedCurrent ? _solved!.LightData(t, camera: scene.LightCamera, bodyIds: scene.LightBodyIds) : null;
@@ -147,9 +154,8 @@ public sealed class SceneSimulation : IDisposable
         return sb.ToString();
     }
 
-    /// <summary>The scene's <c>Prepare</c>: rebuild the simulation if its inputs changed, then place every simulated
-    /// mesh and wormhole mouth at film time t.</summary>
-    public void Apply(double t)
+    /// <summary>Rebuild the simulation if its inputs changed. Returns the visible meshes.</summary>
+    List<MeshLayer> EnsureDynamics()
     {
         var meshes = _scene.Layers.Items.OfType<MeshLayer>().Where(m => m.Visible).ToList();
         // the free meshes, and the keyframed ones that pull on them
@@ -161,8 +167,75 @@ public sealed class SceneSimulation : IDisposable
         if (key != _dynamicsKey)
         {
             _dynamicsKey = key; _shapes.Clear(); _dynLayers = layers; _dynWorms = worms; _eventsShown = 0;
-            _dynamics = worms.Count > 0 || (layers.Any(m => m.Motion == MeshMotion.Free) && layers.Any(m => m.Mass > 0)) ? Build(layers, worms) : null;
+            // a free mesh moves from its start velocity whether or not anything pulls on it (with nothing, it coasts)
+            _dynamics = worms.Count > 0 || layers.Any(m => m.Motion == MeshMotion.Free) ? Build(layers, worms) : null;
         }
+        return meshes;
+    }
+
+    /// <summary>A layer's body at film time t, in the chart it started in (see <see cref="BodyFrame"/>); null when the
+    /// layer is not in the motion. The axes are the body's own (its keyed rotation); going through a wormhole turns
+    /// them by Carry, which this frame leaves out.</summary>
+    public BodyFrame? BodyAt(string layerId, double t)
+    {
+        EnsureDynamics();
+        if (Motion is not { } mo || mo.IndexOf(layerId) is not (var i and >= 0)) return null;
+        var s = mo.At(i, t);
+        var (ez, ex) = mo is Dynamics d ? (d.StateOf(i, t).Ez, d.StateOf(i, t).Ex)
+            : _scene.Layers.Items.OfType<MeshLayer>().FirstOrDefault(m => m.Id == layerId) is { } m ? Axes(KeyedTransform(m, t)) : (D3.Axis(2), D3.Axis(0));
+        var through = mo is Dynamics dd && s.Carry is not null ? dd.LastCrossing(i, t) : null;
+        if (s.Carry is not { } carry) return new BodyFrame(s.X, s.V, ex, D3.Cross(ez, ex), ez, null, through);
+        var back = carry.Inverse();
+        return new BodyFrame(back.Point(s.X), back.Vector(s.V), ex, D3.Cross(ez, ex), ez, carry, through);
+    }
+
+    /// <summary>
+    /// The pose of a camera attached to a layer, in the chart the body started in: <paramref name="rest"/>'s position is
+    /// an offset in the body's axes, contracted along its motion as the body's own length is, and its yaw, pitch and
+    /// roll are taken in those axes. The path this makes is unbroken through a crossing; <see cref="Gravity.Track"/>
+    /// carries it, where it reaches mid-throat, by the body's own map (<see cref="CrossingOf"/>), so the offset stays
+    /// rigid in the body's frame on the far side. Null when the layer is not in the motion.
+    /// </summary>
+    public KerrCamera? CameraOn(string layerId, KerrCamera rest, double t)
+    {
+        if (BodyAt(layerId, t) is not { } f) return null;
+        var p = rest.Position;
+        var o = f.Ex * p.X + f.Ey * p.Y + f.Ez * p.Z;
+        // the offset is contracted along the body's motion, γ from its speed in the chart
+        var speed = f.V.Length; var c = Math.Max(_scene.LightSpeed, 1e-9);
+        if (speed > 0)
+        {
+            var bh = f.V * (1 / speed); var beta = Math.Min(speed / c, 1 - 1e-12);
+            o += bh * ((Math.Sqrt(1 - beta * beta) - 1) * D3.Dot(o, bh));
+        }
+        var q = f.X + o;
+        var (bf, _, bu) = KerrMath.Basis(rest);
+        D3 InBody(Vec3 v) => f.Ex * v.X + f.Ey * v.Y + f.Ez * v.Z;
+        D3 F = InBody(bf), Up = InBody(bu);
+        static Vec3 V(D3 v) => new(v.X, v.Y, v.Z);
+        return KerrMath.FromBasis(V(q), V(F), V(Up), rest.Fov);
+    }
+
+    /// <summary>How far past the camera's own crossing a body it rides is looked for at the same mouth (film seconds):
+    /// a camera keyed ahead of its body reaches the throat first.</summary>
+    const double RideLookahead = 10;
+
+    /// <summary>A layer's body's n-th wormhole crossing (counted from 0), looked for up to <see cref="RideLookahead"/>
+    /// past film time t; null when there is none, or the motion is a solve (which keeps no crossings).</summary>
+    public Crossing? CrossingOf(string layerId, int n, double t)
+    {
+        EnsureDynamics();
+        return Motion is Dynamics d && d.IndexOf(layerId) is var i and >= 0 ? d.CrossingOf(i, n, t + RideLookahead) : null;
+    }
+
+    static (D3 Ez, D3 Ex) Axes(Matrix4x4 o2w) =>
+        (D3.From(Vector3.Normalize(new Vector3(o2w.M31, o2w.M32, o2w.M33))), D3.From(Vector3.Normalize(new Vector3(o2w.M11, o2w.M12, o2w.M13))));
+
+    /// <summary>The scene's <c>Prepare</c>: rebuild the simulation if its inputs changed, then place every simulated
+    /// mesh and wormhole mouth at film time t.</summary>
+    public void Apply(double t)
+    {
+        var meshes = EnsureDynamics();
         _solveLayers = SolveLayers(meshes);
         _solveKeyNow = DynamicsKey(_solveLayers, SolveWormholes()) + "|" + SolveSpan;
         var solved = SolvedCurrent;
@@ -328,10 +401,9 @@ public sealed class SceneSimulation : IDisposable
             {
                 var o2w = KeyedTransform(m, t);
                 var scale = Param(m, "scale", t) ?? m.Scale;
-                var ez = Vector3.Normalize(new Vector3(o2w.M31, o2w.M32, o2w.M33));
-                var ex = Vector3.Normalize(new Vector3(o2w.M11, o2w.M12, o2w.M13));
+                var (ez, ex) = Axes(o2w);
                 var thrust = m.Motion == MeshMotion.Free ? new D3(Param(m, "ax", t) ?? m.Acceleration.X, Param(m, "ay", t) ?? m.Acceleration.Y, Param(m, "az", t) ?? m.Acceleration.Z) : default;
-                return new BodyState(Param(m, "mass", t) ?? m.Mass, Param(m, "spin", t) ?? m.Spin, shape.R0 * scale / Math.Max(shape.Scale0, 1e-9), D3.From(ez), D3.From(ex), thrust);
+                return new BodyState(Param(m, "mass", t) ?? m.Mass, Param(m, "spin", t) ?? m.Spin, shape.R0 * scale / Math.Max(shape.Scale0, 1e-9), ez, ex, thrust);
             }
             return new DynamicBody
             {

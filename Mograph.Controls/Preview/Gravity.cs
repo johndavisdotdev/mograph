@@ -112,9 +112,15 @@ public static class Gravity
     /// white hole and a new universe), and add up its proper time dτ = √(−g(V, V)) dt with V = (1, dx/dT). Where the
     /// path reaches a wormhole's mid-throat sphere it goes on from the other mouth's: from then on the keyed pose is
     /// carried by the rigid motion that takes the crossing point and directions to the ones they are joined to.
+    /// <para>A camera that rides a body (<paramref name="rides"/>: the body's n-th crossing, counted from 0, given the
+    /// film time the camera's own path made its n-th) is carried instead by the body's own map when it goes through the
+    /// same mouth: it is rigidly fixed to the body, so it crosses with it and its offset stays rigid in the body's frame.
+    /// Its crossing is still found on its own path, which is unbroken in the chart it started in, so it changes charts
+    /// where it reaches mid-throat itself. A crossing the body does not make is taken by the path's own map.</para>
     /// </summary>
     public static CameraPlace Track(IReadOnlyList<GravityBody> bodies, Func<double, Vector3> path, double t, double lightSpeed, bool moving,
-        IReadOnlyList<WormholeState>? wormholes = null, Func<double, IReadOnlyList<WormholeState>>? wormholesAt = null)
+        IReadOnlyList<WormholeState>? wormholes = null, Func<double, IReadOnlyList<WormholeState>>? wormholesAt = null,
+        Func<int, double, Crossing?>? rides = null)
     {
         // the wormholes as they are now, or (given wormholesAt) as they were at each moment of the path: a mouth that has
         // since moved on was still where the path met it
@@ -123,6 +129,7 @@ public static class Gravity
         int chart = 1, chartBody = -1, universe = 0, sheet = 1; double tau = 0; var fast = false;
         var inside = new Dictionary<int, bool>();           // r < r₋ on the positive sheet, per hole
         var carry = Rigid.Identity; double shift = 0; var through = new List<int>();   // mouths entered (2 × wormhole + side), net
+        var crossings = 0;                                  // the path's crossings so far (for rides)
         var a0 = path(0); var p0 = a0;                      // the keyed position, and where that really is
         // far from every mouth (50 throat radii) a wormhole is a point mass at most: the cheap norm, with the mouths' masses
         bool Near(Vector3 x)
@@ -152,7 +159,10 @@ public static class Gravity
                 var crossed = false;
                 if (ws.Count > 0 && Wormholes.Enters(ws, D3.From(p0), D3.From(p1), out var wi, out var side, out var xc))
                 {
-                    carry = Rigid.Through(ws[wi], side, xc).After(carry);
+                    // riding a body that went (or will go) through this same mouth: carried by the body's map
+                    carry = (rides?.Invoke(crossings, s * dt) is { } bc && bc.Side == side && bc.Throat.LayerId == ws[wi].LayerId
+                        ? Rigid.Through(bc.Throat, bc.Side, bc.At) : Rigid.Through(ws[wi], side, xc)).After(carry);
+                    crossings++;
                     shift += side == 0 ? ws[wi].Offset : -ws[wi].Offset;
                     var m = 2 * wi + side;
                     if (through.Count > 0 && through[^1] == (m ^ 1)) through.RemoveAt(through.Count - 1); else through.Add(m);

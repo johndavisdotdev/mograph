@@ -42,6 +42,9 @@ public interface IRenderScene
     Func<MeshLayer, double, Matrix4x4>? TransformAt { get; set; }
     /// <summary>Whether a mesh went through a wormhole between two film times.</summary>
     Func<MeshLayer, double, double, bool>? JumpedBetween { get; set; }
+    /// <summary>When the camera rides a body: that body's n-th wormhole crossing, given the film time the camera's path
+    /// made its own n-th (see <see cref="Gravity.Track"/>); null when it rides nothing.</summary>
+    Func<int, double, Crossing?>? CameraRides { get; set; }
     /// <summary>The wormholes as they were at an earlier film time; null: as they are now.</summary>
     Func<double, IReadOnlyList<WormholeState>, IReadOnlyList<WormholeState>>? WormholesThen { get; set; }
     /// <summary>The solved spacetime's light data at a film time, when a solve is current.</summary>

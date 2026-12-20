@@ -45,7 +45,7 @@ public sealed class FrameRenderer : IDisposable
         s.Bodies = scene.BodyList;
         var at = s.CameraAt;
         s.Place = Gravity.Track(scene.BodyList, t => (at is null ? s.Camera : at(t)).Position.ToVector3(), s.Time, g.LightSpeed, at is not null, scene.WormList,
-            s.WormholesThen is { } then && scene.WormList.Count > 0 ? t => then(t, scene.WormList) : null);
+            s.WormholesThen is { } then && scene.WormList.Count > 0 ? t => then(t, scene.WormList) : null, at is null ? null : s.CameraRides);
         return scene;
     }
 

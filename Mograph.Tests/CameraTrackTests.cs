@@ -22,6 +22,24 @@ public class CameraTrackTests
     }
 
     [Fact]
+    public void UnattachedCamera_IsCarriedByItsOwnPathsMap()
+    {
+        // no body to ride, or a body that went through another mouth: the path's own crossing map, as before
+        var w = WormholeMathTests.Worm(1, 0); WormholeState[] ws = [w];
+        Func<double, Vector3> path = t => new Vector3((float)(-5 + t), .2f, .1f);
+        var own = Gravity.Track(NoBodies, path, 8, 1, true, ws);
+        Assert.False(own.Carry.IsIdentity);
+        var xc = new D3(-Math.Sqrt(.25 - .05), .2, .1);
+        Assert.True((Carried(own, path(8)) - Rigid.Through(w, 0, xc).Point(D3.From(path(8)))).Length < 1e-4);
+        var elsewhere = new Crossing(0, 0, 1, 4, w.Bm.C + new D3(.5, 0, 0), w);
+        foreach (var rides in new Func<int, double, Crossing?>[] { (_, _) => null, (_, _) => elsewhere })
+        {
+            var pl = Gravity.Track(NoBodies, path, 8, 1, true, ws, rides: rides);
+            Assert.Equal(own.Carry, pl.Carry); Assert.Equal(own.TimeShift, pl.TimeShift); Assert.Equal(own.Where, pl.Where);
+        }
+    }
+
+    [Fact]
     public void FarFromEveryMouth_CostsLittleMoreThanNoWormhole()
     {
         var hole = new GravityBody("h", new Vector3(0, 30, 0), Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1, 0, .1);

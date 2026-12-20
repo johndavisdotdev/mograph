@@ -108,6 +108,18 @@ public static class KerrMath
         return (f, rt * Math.Cos(r) + up * Math.Sin(r), up * Math.Cos(r) - rt * Math.Sin(r));
     }
 
+    /// <summary>The camera at <paramref name="position"/> whose <see cref="Basis"/> gives this forward and up (up is
+    /// taken perpendicular to forward): the inverse of <see cref="Basis"/> away from the poles, where yaw and roll merge.</summary>
+    public static KerrCamera FromBasis(Vec3 position, Vec3 forward, Vec3 up, double fov)
+    {
+        var f = forward.Normalized;
+        var yaw = Math.Atan2(f.Y, f.X); var pitch = Math.Asin(Math.Clamp(f.Z, -1, 1));
+        // Basis's unrolled right and up for that forward; roll turns up from up₀ toward −right₀
+        var rt0 = f.Cross(new Vec3(0, 0, 1)).Normalized; var up0 = rt0.Cross(f);
+        var roll = Math.Atan2(-up.Dot(rt0), up.Dot(up0));
+        return new KerrCamera(position, yaw / D2R, pitch / D2R, roll / D2R, fov);
+    }
+
     public static KerrCamera LookAt(KerrCamera c, Vec3 target = default)
     {
         var f = (target - c.Position).Normalized;

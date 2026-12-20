@@ -759,6 +759,17 @@ public readonly record struct Rigid(D3 X, D3 Y, D3 Z, D3 T)
     public D3 Point(D3 p) => Vector(p) + T;
     /// <summary>This motion applied after another.</summary>
     public Rigid After(Rigid first) => new(Vector(first.X), Vector(first.Y), Vector(first.Z), Point(first.T));
+    /// <summary>The motion that undoes this one. The axes are inverted as a general 3×3 matrix (its adjugate over its
+    /// determinant), so a crossing's rotation that is orthonormal only to rounding is still undone exactly.</summary>
+    public Rigid Inverse()
+    {
+        // the matrix's columns are X, Y, Z; the inverse's rows are the cross products of pairs of them over det
+        D3 r0 = D3.Cross(Y, Z), r1 = D3.Cross(Z, X), r2 = D3.Cross(X, Y);
+        var det = D3.Dot(X, r0);
+        r0 *= 1 / det; r1 *= 1 / det; r2 *= 1 / det;
+        var inv = new Rigid(new D3(r0.X, r1.X, r2.X), new D3(r0.Y, r1.Y, r2.Y), new D3(r0.Z, r1.Z, r2.Z), default);
+        return inv with { T = -inv.Vector(T) };
+    }
     /// <summary>The motion that carries a point of mouth `side`'s mid-throat sphere, and the directions there, to the
     /// point and directions of the other mouth's that they are joined to.</summary>
     public static Rigid Through(WormholeState w, int side, D3 at)

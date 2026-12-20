@@ -26,6 +26,7 @@ public sealed class HeadlessScene : IRenderScene
     public Func<MeshLayer, double, Matrix4x4>? TransformAt { get; set; }
     public Func<MeshLayer, double, double, bool>? JumpedBetween { get; set; }
     public Func<double, IReadOnlyList<WormholeState>, IReadOnlyList<WormholeState>>? WormholesThen { get; set; }
+    public Func<int, double, Crossing?>? CameraRides { get; set; }
     public Func<double, (float[] Header, Half[] Data)?>? SolvedLight { get; set; }
     public Action<double>? Prepare { get; set; }
     public bool SolvedHoldsWormholes { get; set; }
