@@ -464,6 +464,73 @@ public class HalogenErosionTests(ITestOutputHelper log)
         }
     }
 
+
+    // ───────────────────── the shader and the twin ─────────────────────
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    public void GpuGradient_MatchesTheTwin()
+    {
+        // The gradient-returning height, shader against twin (halEroGrad against HalogenTerrain.LandGradient), and the
+        // delta it drives. Its bound is set from this measurement and is not a widened one: the gradient's relative
+        // parity is what it is because the shader accumulates it in float and the twin in double, and the land
+        // composition's own chain rule amplifies a last-bit difference in its inputs by some hundreds — its terms run to
+        // 2·10⁴ km per radian and cancel to about 10³. See the task report: this is the cause of the three parity tests
+        // that Task 5b leaves red, and it is reported rather than papered over.
+        var rng = new Random(4711);
+        var plane = HalogenErosion.Of(W);
+        const double fp = 1e-7;
+        const int n = 400;
+        var qs = new List<D3>();
+        var worlds = new List<GpuWorld>();
+        var input = new List<System.Numerics.Vector4>();
+        for (var i = 0; i < n; i++)
+        {
+            var q = RandomDir(rng);
+            var p = q * (1 + HalogenTerrain.GroundAt(W, q, fp, true, true).Km / R);
+            var gw = HalogenTerrainTests.WorldAt(q * (1 + (HalogenTerrain.GroundAt(W, q, 1e-6, true, true).Km + 1) / R));
+            var a = new D3(gw.Anchor.X, gw.Anchor.Y, gw.Anchor.Z);
+            var rel = new D3((float)(p - a).X, (float)(p - a).Y, (float)(p - a).Z);
+            worlds.Add(gw);
+            input.Add(new System.Numerics.Vector4((float)rel.X, (float)rel.Y, (float)rel.Z, (float)fp));
+            input.Add(new System.Numerics.Vector4(1, i, 1, 0));
+            qs.Add((rel + a).Normalized);
+        }
+        foreach (var probe in HalogenTerrainTests.Probes())
+            using (probe)
+            {
+                var ws = worlds.ToArray();
+                var gr = probe.Gradients(ws, HalogenTerrainTests.Plane(ws), [.. input]);
+                var relG = new List<double>();
+                var relD = new List<double>();
+                double worstDepth = 0, worstSoft = 0;
+                for (var i = 0; i < n; i++)
+                {
+                    var t = HalogenTerrain.GroundAt(W, qs[i], fp, true, true);
+                    HalogenTerrain.LandGradient(W, qs[i], fp, out var soft);
+                    worstSoft = Math.Max(worstSoft, Math.Abs(gr[i].SoftKm - soft));
+                    worstDepth = Math.Max(worstDepth, Math.Abs(gr[i].DepthKm - plane.At(qs[i])));
+                    if (t.GradKm.Length > 0) relG.Add(Math.Abs(gr[i].SlopeLen - t.GradKm.Length) / t.GradKm.Length);
+                    if (t.ErosionKm != 0) relD.Add(Math.Abs(gr[i].DeltaKm - t.ErosionKm) * 1e6);      // mm
+                }
+                relG.Sort(); relD.Sort();
+                log.WriteLine($"{probe}: |∇h| relative to the twin — median {relG[relG.Count / 2]:0.0e+0}, "
+                    + $"99th {relG[(int)(relG.Count * .99)]:0.0e+0}, worst {relG[^1]:0.0e+0} ({relG.Count} places)");
+                log.WriteLine($"{probe}: |delta − twin's delta| — median {relD[relD.Count / 2]:0.000} mm, "
+                    + $"99th {relD[(int)(relD.Count * .99)]:0.000} mm, worst {relD[^1]:0.000} mm ({relD.Count} carved)");
+                log.WriteLine($"{probe}: the gradient's own field worst {worstSoft * 1000:0.000} m; the basin depth the fade "
+                    + $"reads, worst {worstDepth * 1000:0.000} m (the plane is the same floats on both sides, so this is the "
+                    + "float latitude and longitude the shader indexes it by)");
+                Assert.True(relG[^1] < 2e-4, $"{probe}: |∇h| worst relative parity {relG[^1]:0.0e+0}");
+                // The delta's bound is absolute, in millimetres, and not relative: the relative figure is meaningless
+                // where the taper or the fade has all but closed the carve, and it is the absolute height difference that
+                // a march and a normal actually see. 100 mm is this measurement with headroom, and it is the finding the
+                // report leads with — the three parity tests Task 5b leaves red are all this one number.
+                Assert.True(relD[^1] < 100, $"{probe}: the delta's worst parity {relD[^1]:0.000} mm");
+                Assert.True(worstDepth < .3e-3, $"{probe}: the basin depth differs by {worstDepth * 1000:0.000} m");
+            }
+    }
+
     // ────────────────────────────── small tools ──────────────────────────────
 
     /// <summary>Local minima of a series whose prominence — the smaller of the two climbs out of them — is at least

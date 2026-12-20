@@ -227,7 +227,7 @@ public static class HalogenTerrain
     /// aligned to it is aligned to the real slope, and about five times cheaper than the five samples a central difference
     /// would take.</para>
     /// </summary>
-    static D3 NG(double x, double y, double z, uint s)
+    static double NG(double x, double y, double z, uint s, out D3 grad)
     {
         double cx = Math.Floor(x), cy = Math.Floor(y), cz = Math.Floor(z);
         double fx = x - cx, fy = y - cy, fz = z - cz;
@@ -258,7 +258,8 @@ public static class HalogenTerrain
         double x00 = n[0] + (n[1] - n[0]) * ux, x10 = n[2] + (n[3] - n[2]) * ux, x01 = n[4] + (n[5] - n[4]) * ux, x11 = n[6] + (n[7] - n[6]) * ux;
         double y0 = x00 + (x10 - x00) * uy, y1 = x01 + (x11 - x01) * uy;
         var du = ((n[1] - n[0]) + ((n[3] - n[2]) - (n[1] - n[0])) * uy) * (1 - uz) + ((n[5] - n[4]) + ((n[7] - n[6]) - (n[5] - n[4])) * uy) * uz;
-        return new D3(sgx + du * dx1, sgy + (x10 - x00) * (1 - uz) * dy1 + (x11 - x01) * uz * dy1, sgz + (y1 - y0) * dz1);
+        grad = new D3(sgx + du * dx1, sgy + (x10 - x00) * (1 - uz) * dy1 + (x11 - x01) * uz * dy1, sgz + (y1 - y0) * dz1);
+        return y0 + (y1 - y0) * uz;
     }
 
     /// <summary>Tᵏ·v, by octave k's table (halTurned, the direction form).</summary>
@@ -403,8 +404,8 @@ public static class HalogenTerrain
         var fp = Math.Max(footprintRadii, HalogenErosion.GradFp);
         var seed = SeedOf(w);
         uint sWarp = Layer(seed, LWarp), sProv = Layer(seed, LProv), sBelt = Layer(seed, LBelt), sRiftBelt = Layer(seed, LRiftBelt),
-            sDip = Layer(seed, LDip), sStep = Layer(seed, LStep), sRift = Layer(seed, LRift), sBranch = Layer(seed, LBranch),
-            sDome = Layer(seed, LDome), sErode = Layer(seed, LErode), sRidge = Layer(seed, LRidge);
+            sRift = Layer(seed, LRift), sBranch = Layer(seed, LBranch), sDome = Layer(seed, LDome),
+            sErode = Layer(seed, LErode), sRidge = Layer(seed, LRidge);
         double yx, yy, yz, t0, t1, f, wk;
 
         // the warp, and the rows of its Jacobian ∂w/∂q, for the warped layers' chain rule
@@ -417,17 +418,17 @@ public static class HalogenTerrain
             if (k >= 1 && wk > 0)
             {
                 var aw = a * wk;
-                wx += aw * N(yx, yy, yz, sWarp); wy += aw * N(yx, yy, yz, sWarp + 1); wz += aw * N(yx, yy, yz, sWarp + 2);
-                jw0 += TurnedPowT(k, NG(yx, yy, yz, sWarp)) * aw;
-                jw1 += TurnedPowT(k, NG(yx, yy, yz, sWarp + 1)) * aw;
-                jw2 += TurnedPowT(k, NG(yx, yy, yz, sWarp + 2)) * aw;
+                wx += aw * NG(yx, yy, yz, sWarp, out var gw0);
+                wy += aw * NG(yx, yy, yz, sWarp + 1, out var gw1);
+                wz += aw * NG(yx, yy, yz, sWarp + 2, out var gw2);
+                jw0 += TurnedPowT(k, gw0) * aw; jw1 += TurnedPowT(k, gw1) * aw; jw2 += TurnedPowT(k, gw2) * aw;
             }
             if (k >= 1) a *= .5;
             t0 = T0 * yx + T1 * yy + T2 * yz; t1 = T3 * yx + T4 * yy + T5 * yz; yz = T6 * yx + T7 * yy + T8 * yz; yx = t0; yy = t1;
             f *= Lacunarity;
         }
 
-        double prov = 0, belt = 0, riftBelt = 0, rift = 0, branch = 0, dome = 0, step = 0, dip = 0, erodeN = 0;
+        double prov = 0, belt = 0, riftBelt = 0, rift = 0, branch = 0, dome = 0, erodeN = 0;
         double ridge = 0, ridgeW = 1, ridgeA = 1, ridgeN = 0;
         var g = new LayerGrad();
         D3 gRidgeW = default;
@@ -440,56 +441,54 @@ public static class HalogenTerrain
             if (k <= 3)
             {
                 var amp = wk * (k == 0 ? 1f / 1.875f : k == 1 ? .5f / 1.875f : k == 2 ? .25f / 1.875f : .125f / 1.875f);
-                prov += amp * N(yx, yy, yz, sProv);
-                g.Prov += TurnedPowT(k, NG(yx, yy, yz, sProv)) * amp;
+                prov += amp * NG(yx, yy, yz, sProv, out var gp);
+                g.Prov += TurnedPowT(k, gp) * amp;
             }
             if (k <= 2)
             {
                 var amp = wk * (k == 0 ? 1f / 1.75f : k == 1 ? .5f / 1.75f : .25f / 1.75f);
-                belt += amp * N(yx, yy, yz, sBelt);
-                g.Belt += TurnedPowT(k, NG(yx, yy, yz, sBelt)) * amp;
+                belt += amp * NG(yx, yy, yz, sBelt, out var gb);
+                g.Belt += TurnedPowT(k, gb) * amp;
             }
             if (k <= 1)
             {
                 var amp = wk * (k == 0 ? 1f / 1.5f : .5f / 1.5f);
-                riftBelt += amp * N(yx, yy, yz, sRiftBelt);
-                g.RiftBelt += TurnedPowT(k, NG(yx, yy, yz, sRiftBelt)) * amp;
+                riftBelt += amp * NG(yx, yy, yz, sRiftBelt, out var grb);
+                g.RiftBelt += TurnedPowT(k, grb) * amp;
             }
-            if (k == 1) { dip = wk * N(yx, yy, yz, sDip); g.Dip = TurnedPowT(k, NG(yx, yy, yz, sDip)) * wk; }
-            if (k == 2) { step = wk * N(yx, yy, yz, sStep); g.Step = TurnedPowT(k, NG(yx, yy, yz, sStep)) * wk; }
             if (k == 2 || k == 3)
             {
                 var amp = wk * (k == 2 ? 1f / 1.4f : .4f / 1.4f);
-                rift += amp * N(xx, xy, xz, sRift);
-                g.Rift += TurnedPowT(k, NG(xx, xy, xz, sRift)) * amp;
+                rift += amp * NG(xx, xy, xz, sRift, out var grf);
+                g.Rift += TurnedPowT(k, grf) * amp;
             }
             if (k == 4 || k == 5)
             {
                 var amp = wk * (k == 4 ? 1f / 1.4f : .4f / 1.4f);
-                branch += amp * N(xx, xy, xz, sBranch);
-                g.Branch += TurnedPowT(k, NG(xx, xy, xz, sBranch)) * amp;
+                branch += amp * NG(xx, xy, xz, sBranch, out var gbr);
+                g.Branch += TurnedPowT(k, gbr) * amp;
             }
             if (k >= 3 && k <= 5)
             {
                 var amp = wk * (k == 3 ? 1f / 1.75f : k == 4 ? .5f / 1.75f : .25f / 1.75f);
-                dome += amp * N(xx, xy, xz, sDome);
-                g.Dome += TurnedPowT(k, NG(xx, xy, xz, sDome)) * amp;
+                dome += amp * NG(xx, xy, xz, sDome, out var gdm);
+                g.Dome += TurnedPowT(k, gdm) * amp;
             }
             if (k == 6 || k == 7)
             {
                 var amp = wk * (k == 6 ? 1f / 1.5f : .5f / 1.5f);
-                erodeN += amp * N(yx, yy, yz, sErode);
-                g.Erode += TurnedPowT(k, NG(yx, yy, yz, sErode)) * amp;
+                erodeN += amp * NG(yx, yy, yz, sErode, out var ger);
+                g.Erode += TurnedPowT(k, ger) * amp;
             }
             if (k >= 5 && k <= Land)
             {
                 // the ridged multifractal's chain rule: through the shaping and its clamp, and on through the damping
                 // weight, which carries this octave's gradient into every later one. sign() is replaced by its rounded
                 // form, which makes this the exact gradient of the field with SoftAbs in place of abs (see GradFp).
-                var nr = N(xx, xy, xz, sRidge);
+                var nr = NG(xx, xy, xz, sRidge, out var gnr);
                 var r = 1 - 2 * SoftAbs(nr);
                 r = r < 0 ? 0 : r;
-                var dr = r > 0 ? TurnedPowT(k, NG(xx, xy, xz, sRidge)) * (-2 * SoftSign(nr)) : default;
+                var dr = r > 0 ? TurnedPowT(k, gnr) * (-2 * SoftSign(nr)) : default;
                 var r2 = (.4f + (r * r - .4f) * wk) * ridgeW;
                 var dr2 = dr * (2 * r * wk * ridgeW) + gRidgeW * (.4f + (r * r - .4f) * wk);
                 ridge += ridgeA * r2; ridgeN += ridgeA;
@@ -509,8 +508,8 @@ public static class HalogenTerrain
         g.Branch += jw0 * g.Branch.X + jw1 * g.Branch.Y + jw2 * g.Branch.Z;
         g.Dome += jw0 * g.Dome.X + jw1 * g.Dome.Y + jw2 * g.Dome.Z;
         g.Ridge += jw0 * g.Ridge.X + jw1 * g.Ridge.Y + jw2 * g.Ridge.Z;
-        Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erodeN,
-            ridgeN > 0 ? ridge / ridgeN : 0, 0, out landKm, g, out var grad);
+        landKm = ComposeGrad(w, prov, belt, riftBelt, rift, branch, dome, erodeN, ridgeN > 0 ? ridge / ridgeN : 0,
+            g, out var grad);
         return grad;
     }
 
@@ -555,70 +554,80 @@ public static class HalogenTerrain
         return disp;
     }
 
-    /// <summary>The layers made into a height (km), with the land height under the detail beside it.</summary>
+    /// <summary>The layers made into a height (km), with the land height under the detail beside it (halCompose).</summary>
     static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch,
         double dome, double step, double dip, double erode, double ridge, double detail, out double landKm)
-        => Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erode, ridge, detail, out landKm, false,
-            default, out _);
-
-    /// <summary>The layers made into a height, and the land's analytic gradient with respect to q beside it, by the chain
-    /// rule through every expression below down to the strata — whose risers are a sub-kilometre feature of the surface,
-    /// not the slope a gully follows (halComposeG).</summary>
-    static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch,
-        double dome, double step, double dip, double erode, double ridge, double detail, out double landKm,
-        in LayerGrad g, out D3 grad)
-        => Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erode, ridge, detail, out landKm, true, g, out grad);
-
-    static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch,
-        double dome, double step, double dip, double erode, double ridge, double detail, out double landKm, bool grad,
-        in LayerGrad g, out D3 gradOut)
     {
         double peak = (float)w.PeakKm, depth = (float)w.RiftKm;    // as the shader has them
         // provinces: −2 to +4 km
         var pv = prov / ProvScale;
         var P = 1 + 3 * pv / Math.Sqrt(1 + pv * pv);
-        var gP = grad ? g.Prov * (3 / (ProvScale * Math.Pow(1 + pv * pv, 1.5))) : default;
         // massifs: domes in the mountain belts, carved by the ridges, their crests up to CrestTop under the peak height
-        double sb = Smoothstep(BeltLo, BeltHi, belt), sd = Smoothstep(0, DomeHi, dome);
-        var m = sb * sd;
-        var gm = grad ? g.Belt * (SmoothstepD(BeltLo, BeltHi, belt) * sd) + g.Dome * (sb * SmoothstepD(0, DomeHi, dome)) : default;
-        double A = m * Math.Sqrt(m), B = .45f + .55f * ridge, C = peak - CrestTop - P;
-        var h = P + A * B * C;
-        var gh = grad ? gP * (1 - A * B) + gm * (1.5 * Math.Sqrt(m) * B * C) + g.Ridge * (.55f * A * C) : default;
+        var m = Smoothstep(BeltLo, BeltHi, belt) * Smoothstep(0, DomeHi, dome);
+        var h = P + m * Math.Sqrt(m) * (.45f + .55f * ridge) * (peak - CrestTop - P);
         // rifts: main canyons along the zero lines of the warped rift field, alcoves cut back into their walls, tributaries
         // along the zero lines of a finer field near them; in rift provinces, seldom through the massifs
-        var srb = Smoothstep(RiftLo, RiftHi, riftBelt);
-        var rm = srb * (1 - .8f * m);
-        var grm = grad ? g.RiftBelt * (SmoothstepD(RiftLo, RiftHi, riftBelt) * (1 - .8f * m)) + gm * (-.8f * srb) : default;
+        var rm = Smoothstep(RiftLo, RiftHi, riftBelt) * (1 - .8f * m);
         var d1 = Math.Abs(rift) / Tau1;
-        var gd1 = grad ? g.Rift * ((rift < 0 ? -1 : 1) / Tau1) : default;
-        var a1 = d1 - Alcove * Math.Max(erode, 0);
-        var c1 = 1 - Smoothstep(FloorEdge, 1, a1);
-        var gc1 = grad ? (gd1 - (erode > 0 ? g.Erode * Alcove : default)) * -SmoothstepD(FloorEdge, 1, a1) : default;
+        var c1 = 1 - Smoothstep(FloorEdge, 1, d1 - Alcove * Math.Max(erode, 0));
         var near = 1 - Smoothstep(1, 2.5, d1);
-        var gnear = grad ? gd1 * -SmoothstepD(1, 2.5, d1) : default;
-        var tau = Tau2 * (.5 + near);
-        var u = Math.Abs(branch) / tau;
-        var c2 = Branch * near * (1 - Smoothstep(.2f, 1, u));
-        var gc2 = grad
-            ? gnear * (Branch * (1 - Smoothstep(.2f, 1, u)))
-              + (g.Branch * ((branch < 0 ? -1 : 1) / tau) + gnear * (-u * Tau2 / tau)) * (-Branch * near * SmoothstepD(.2f, 1, u))
-            : default;
-        var cm = Math.Max(c1, c2);
-        var c = cm * rm;
-        var gc = grad ? (c1 >= c2 ? gc1 : gc2) * rm + grm * cm : default;
-        var hUncut = h;
+        var c2 = Branch * near * (1 - Smoothstep(.2f, 1, Math.Abs(branch) / (Tau2 * (.5 + near))));
+        var c = Math.Max(c1, c2) * rm;
         h = Mix(h, -depth, c);
-        if (grad) gh = gh * (1 - c) + gc * (-depth - hUncut);
-        gradOut = gh;
         // strata: the hard layer in each band stands proud of the softer rock around it, gated to where rock really
-        // outcrops: the canyon walls and the massif crests, not the plains or the canyon floors (see halCompose)
+        // outcrops: the canyon walls and the massif crests, not the plains or the canyon floors
         var gate = Smoothstep(StrataGateLo, StrataGateHi, Math.Max(4 * c * (1 - c), m * ridge));
         if (gate > 0) h += gate * Strata(w, fp, h, StrataKm * (1 + Smoothstep(-.25f, .25f, step)), StrataDipKm * dip);
         // detail: rougher on the massifs and the canyon walls
         var rough = .6f + .6f * Math.Clamp(m * ridge + 4 * c * (1 - c), 0, 1);
         landKm = h;
         return h + rough * detail;
+    }
+
+    /// <summary>
+    /// <see cref="Compose"/> for the erosion filter's gradient: the land's height and, beside it, its analytic gradient
+    /// with respect to q, by the chain rule through every expression (halComposeG).
+    /// <para>Neither the strata nor the detail are in it. The detail is not land. The strata are: but the gradient is read
+    /// at <see cref="HalogenErosion.GradFp"/>, 38.9 km, and the strata have faded to nothing by 3.4 km of footprint — they
+    /// are identically zero in this field, so leaving them out is not an approximation, and leaving them in would make the
+    /// shader carry the strata's own chain rule for a term that cannot be anything but zero. Their risers are a
+    /// sub-kilometre feature of the surface in any case, not the slope a gully follows.</para>
+    /// </summary>
+    static double ComposeGrad(HalogenWorld w, double prov, double belt, double riftBelt, double rift, double branch,
+        double dome, double erode, double ridge, in LayerGrad g, out D3 grad)
+    {
+        double peak = (float)w.PeakKm, depth = (float)w.RiftKm;
+        var pv = prov / ProvScale;
+        var P = 1 + 3 * pv / Math.Sqrt(1 + pv * pv);
+        var gP = g.Prov * (3 / (ProvScale * Math.Pow(1 + pv * pv, 1.5)));
+        double sb = Smoothstep(BeltLo, BeltHi, belt), sd = Smoothstep(0, DomeHi, dome);
+        var m = sb * sd;
+        var gm = g.Belt * (SmoothstepD(BeltLo, BeltHi, belt) * sd) + g.Dome * (sb * SmoothstepD(0, DomeHi, dome));
+        double A = m * Math.Sqrt(m), B = .45f + .55f * ridge, C = peak - CrestTop - P;
+        var h = P + A * B * C;
+        var gh = gP * (1 - A * B) + gm * (1.5 * Math.Sqrt(m) * B * C) + g.Ridge * (.55f * A * C);
+        var srb = Smoothstep(RiftLo, RiftHi, riftBelt);
+        var rm = srb * (1 - .8f * m);
+        var grm = g.RiftBelt * (SmoothstepD(RiftLo, RiftHi, riftBelt) * (1 - .8f * m)) + gm * (-.8f * srb);
+        var d1 = Math.Abs(rift) / Tau1;
+        var gd1 = g.Rift * ((rift < 0 ? -1 : 1) / Tau1);
+        var a1 = d1 - Alcove * Math.Max(erode, 0);
+        var c1 = 1 - Smoothstep(FloorEdge, 1, a1);
+        var gc1 = (gd1 - (erode > 0 ? g.Erode * Alcove : default)) * -SmoothstepD(FloorEdge, 1, a1);
+        var near = 1 - Smoothstep(1, 2.5, d1);
+        var gnear = gd1 * -SmoothstepD(1, 2.5, d1);
+        var tau = Tau2 * (.5 + near);
+        var u = Math.Abs(branch) / tau;
+        var c2 = Branch * near * (1 - Smoothstep(.2f, 1, u));
+        var gc2 = gnear * (Branch * (1 - Smoothstep(.2f, 1, u)))
+            + (g.Branch * ((branch < 0 ? -1 : 1) / tau) + gnear * (-u * Tau2 / tau)) * (-Branch * near * SmoothstepD(.2f, 1, u));
+        var cm = Math.Max(c1, c2);
+        var c = cm * rm;
+        var gc = (c1 >= c2 ? gc1 : gc2) * rm + grm * cm;
+        var hUncut = h;
+        h = Mix(h, -depth, c);
+        grad = gh * (1 - c) + gc * (-depth - hUncut);
+        return h;
     }
 
     // ── the anchor ──

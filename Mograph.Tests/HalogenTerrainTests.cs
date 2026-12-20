@@ -42,11 +42,32 @@ public class HalogenTerrainTests(ITestOutputHelper log)
     static Vector4 V(D3 v, double w) => new((float)v.X, (float)v.Y, (float)v.Z, (float)w);
 
     /// <summary>The world block: unanchored, or anchored at a camera (object space, planet radii).</summary>
+    internal static GpuWorld WorldAt(D3 camera) => World(camera);
+
     static GpuWorld World(D3? camera = null)
     {
         var g = HalogenPack.Pack(W, 3100);
         if (camera is { } c) HalogenTerrain.AnchorInto(ref g, W, c);
         return g;
+    }
+
+    /// <summary>
+    /// The erosion filter's basin-depth plane for <see cref="W"/>, and every world block pointed at it: the buffer the
+    /// shader reads the fade from, as BodyLooks publishes it.
+    /// <para>The lake levels that precede it in a frame's buffer are not here — no height reads them — but Lake.Y and
+    /// Lake.Z must still be the lake map's own dimensions, because the shader derives the plane's grid from them by
+    /// HalogenErosion.DepthStep. Without this every GPU height would read a depth of zero, keep its gullies in the
+    /// basins the twin takes them out of, and disagree with the twin by up to 1.7 km.</para>
+    /// </summary>
+    internal static float[] Plane(GpuWorld[] gs)
+    {
+        var plane = HalogenErosion.Of(W);
+        for (var i = 0; i < gs.Length; i++)
+            gs[i].Lake = new LookInfo
+            {
+                X = 0, Y = plane.Width * HalogenErosion.DepthStep, Z = plane.Height * HalogenErosion.DepthStep, W = 0,
+            };
+        return plane.Km;
     }
 
     /// <summary>Where a ray from o (|o| inside the outer shell) leaves the shell: out through its top, or down into its
@@ -120,44 +141,66 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         }
 
         /// <summary>Heights (km; the probe's hi + lo). Per point two float4s: (x, y, z, footprint), (anchored, world, mode,
-        /// 0); xyz is the unit direction, or anchored the point relative to its world's anchor; mode 0 as the march
-        /// chooses, 1 float, 2 df64.</summary>
-        public double[] Heights(GpuWorld[] worlds, Vector4[] input)
+        /// erosion); xyz is the unit direction, or anchored the point relative to its world's anchor; mode 0 as the march
+        /// chooses, 1 float, 2 df64; erosion 0 on and tapered, 1 off, 2 on and untapered.</summary>
+        public double[] Heights(GpuWorld[] worlds, float[] lakes, Vector4[] input)
         {
             int n = input.Length / 2;
-            var wb = Worlds(worlds); var ib = Floats(input); var ob = _m.Buffer(n * 8);
-            var b = _m.Begin(); b.Run("halogen_height_probe", n, n, wb, ib, ob); b.Commit();
+            var wb = Worlds(worlds); var lb = Floats(lakes.Length > 0 ? lakes : [0f]); var ib = Floats(input);
+            var ob = _m.Buffer(n * 8);
+            var b = _m.Begin(); b.Run("halogen_height_probe", n, n, wb, lb, ib, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
             var r = new double[n];
             for (var i = 0; i < n; i++) r[i] = (double)o[2 * i] + o[2 * i + 1];
-            _m.Free(wb); _m.Free(ib); _m.Free(ob);
+            _m.Free(wb); _m.Free(lb); _m.Free(ib); _m.Free(ob);
             return r;
         }
 
         /// <summary>Normals (halNormal). Per point two float4s: (x, y, z, footprint), (anchored, world, 0, 0); xyz a point
         /// on the ground, or anchored that point relative to its world's anchor.</summary>
-        public D3[] Normals(GpuWorld[] worlds, Vector4[] input)
+        public D3[] Normals(GpuWorld[] worlds, float[] lakes, Vector4[] input)
         {
             int n = input.Length / 2;
-            var wb = Worlds(worlds); var ib = Floats(input); var ob = _m.Buffer(n * 16);
-            var b = _m.Begin(); b.Run("halogen_normal_probe", n, n, wb, ib, ob); b.Commit();
+            var wb = Worlds(worlds); var lb = Floats(lakes.Length > 0 ? lakes : [0f]); var ib = Floats(input);
+            var ob = _m.Buffer(n * 16);
+            var b = _m.Begin(); b.Run("halogen_normal_probe", n, n, wb, lb, ib, ob); b.Commit();
             var o = MetalCompute.Ptr<Vector4>(ob);
             var r = new D3[n];
             for (var i = 0; i < n; i++) r[i] = new D3(o[i].X, o[i].Y, o[i].Z);
-            _m.Free(wb); _m.Free(ib); _m.Free(ob);
+            _m.Free(wb); _m.Free(lb); _m.Free(ib); _m.Free(ob);
             return r;
         }
 
         /// <summary>March results (t, hit, steps, 0). Per ray three float4s: (o, t0), (d, t1), (pix, anchored, world, 0).</summary>
-        public Vector4[] March(GpuWorld[] worlds, Vector4[] input)
+        public Vector4[] March(GpuWorld[] worlds, float[] lakes, Vector4[] input)
         {
             int n = input.Length / 3;
-            var wb = Worlds(worlds); var ib = Floats(input); var ob = _m.Buffer(n * 16);
-            var b = _m.Begin(); b.Run("halogen_march_probe", n, n, wb, ib, ob); b.Commit();
+            var wb = Worlds(worlds); var lb = Floats(lakes.Length > 0 ? lakes : [0f]); var ib = Floats(input);
+            var ob = _m.Buffer(n * 16);
+            var b = _m.Begin(); b.Run("halogen_march_probe", n, n, wb, lb, ib, ob); b.Commit();
             var o = MetalCompute.Ptr<Vector4>(ob);
             var r = new Vector4[n];
             for (var i = 0; i < n; i++) r[i] = o[i];
-            _m.Free(wb); _m.Free(ib); _m.Free(ob);
+            _m.Free(wb); _m.Free(lb); _m.Free(ib); _m.Free(ob);
+            return r;
+        }
+
+        /// <summary>The land gradient and the erosion delta (halogen_grad_probe). Per point two float4s: (x, y, z,
+        /// footprint), (anchored, world, taper, 0). Out per point (gradient, soft land km) and (|tangential gradient|,
+        /// delta km, basin depth km, fade).</summary>
+        public (D3 Grad, double SoftKm, double SlopeLen, double DeltaKm, double DepthKm, double Fade)[] Gradients(
+            GpuWorld[] worlds, float[] lakes, Vector4[] input)
+        {
+            int n = input.Length / 2;
+            var wb = Worlds(worlds); var lb = Floats(lakes.Length > 0 ? lakes : [0f]); var ib = Floats(input);
+            var ob = _m.Buffer(n * 32);
+            var b = _m.Begin(); b.Run("halogen_grad_probe", n, n, wb, lb, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<Vector4>(ob);
+            var r = new (D3, double, double, double, double, double)[n];
+            for (var i = 0; i < n; i++)
+                r[i] = (new D3(o[2 * i].X, o[2 * i].Y, o[2 * i].Z), o[2 * i].W,
+                    o[2 * i + 1].X, o[2 * i + 1].Y, o[2 * i + 1].Z, o[2 * i + 1].W);
+            _m.Free(wb); _m.Free(lb); _m.Free(ib); _m.Free(ob);
             return r;
         }
 
@@ -167,7 +210,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi).</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 15;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
@@ -265,6 +308,12 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             turn[311..319]);
         // the lake map's "no lake here" is read on both sides — the shader branches on it, HalogenLakes.Packed writes it
         Assert.Equal(HalogenLakes.NoLake, turn[319]);
+        // and the erosion filter's fourteen, by the same rule
+        Assert.Equal([HalogenErosion.From, HalogenErosion.Octaves, HalogenErosion.Gain, HalogenErosion.Lift,
+            HalogenErosion.Phase, HalogenErosion.Depth, HalogenErosion.SlopeFull, HalogenErosion.BasinKm,
+            HalogenErosion.FloorKm, HalogenErosion.Taper, HalogenErosion.DepthStep, HalogenErosion.GradFp,
+            HalogenErosion.RidgeSoft, HalogenErosion.PowFrom], turn[320..334]);
+        Assert.Equal(HalogenErosion.LGully, turn[334]);
     }
 
     [Fact]
@@ -374,10 +423,11 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             using (probe)
             {
                 // unanchored: the direction as the GPU gets it, footprint 1e-4 radii (339 m)
-                var gu = probe.Heights([World()], qs.SelectMany(q => new[] { V(q, 1e-4), new Vector4(0, 0, 0, 0) }).ToArray());
+                GpuWorld[] w1 = [World()];
+                var gu = probe.Heights(w1, Plane(w1), qs.SelectMany(q => new[] { V(q, 1e-4), new Vector4(0, 0, 0, 0) }).ToArray());
                 var du = qs.Select((q, i) => Math.Abs(gu[i] - HalogenTerrain.HeightKm(W, F(q), 1e-4)) * 1000).ToArray();
 
-                var ga = probe.Heights(worlds, input);
+                var ga = probe.Heights(worlds, Plane(worlds), input);
                 var da = ga.Select((h, i) => Math.Abs(h - twin[i]) * 1e6).ToArray();
                 string Worst(Func<int, bool> which) { var v = da.Where((_, i) => which(i)).ToArray(); return $"{v.Max():0.0000} mm (mean {v.Average():0.0000})"; }
 
@@ -444,7 +494,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var g = probe.Normals(worlds, input);
+                var g = probe.Normals(worlds, Plane(worlds), input);
                 var err = g.Select((v, i) => AngleDeg(v, twin[i])).ToArray();
                 string Worst(Func<int, bool> which)
                 {
@@ -486,8 +536,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var ha = probe.Heights(ws, [.. anchored]);
-                var hu = probe.Heights(ws, [.. plain]);
+                var ha = probe.Heights(ws, Plane(ws), [.. anchored]);
+                var hu = probe.Heights(ws, Plane(ws), [.. plain]);
                 var d = ha.Select((h, i) => Math.Abs(h - hu[i]) * 1000).ToArray();
                 log.WriteLine($"{probe}: |anchored − unanchored| over {d.Length} points: worst {d.Max():0.0000} m, mean {d.Average():0.0000} m");
                 Assert.True(d.Max() < 1, $"{probe}: worst |anchored − unanchored| {d.Max():0.000} m");
@@ -558,8 +608,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var ha = probe.Heights(ws, [.. fromA]);
-                var hb = probe.Heights(ws, [.. fromB]);
+                var ha = probe.Heights(ws, Plane(ws), [.. fromA]);
+                var hb = probe.Heights(ws, Plane(ws), [.. fromB]);
                 var d = ha.Select((x, i) => Math.Abs(x - hb[i]) * 1e6).ToArray();
                 var dt = ha.Select((x, i) => Math.Abs(x - twin[i]) * 1e6).ToArray();
                 var worstAt = Array.IndexOf(d, d.Max());
@@ -678,8 +728,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var res = probe.March(ws, [.. input]);
-                var hg = probe.Heights(ws, pf.SelectMany((p, i) => new[] { V(p, Pix * ranges[i] / R), new Vector4(1, i, 0, 0) }).ToArray());
+                var res = probe.March(ws, Plane(ws), [.. input]);
+                var hg = probe.Heights(ws, Plane(ws), pf.SelectMany((p, i) => new[] { V(p, Pix * ranges[i] / R), new Vector4(1, i, 0, 0) }).ToArray());
                 var worst = 0.0;
                 for (var i = 0; i < cams.Count; i++)
                 {
@@ -730,7 +780,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var res = probe.March(worlds, input);
+                var res = probe.March(worlds, Plane(worlds), input);
                 int disagree = 0, hits = 0, capped = 0, maxAt = 0; double worstRel = 0, maxSteps = 0;
                 for (var i = 0; i < n; i++)
                 {
@@ -782,7 +832,7 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var res = probe.March(worlds, input);
+                var res = probe.March(worlds, Plane(worlds), input);
                 foreach (var (name, from, to) in new[] { ("within 3°", 0, n), ("within 0.3°", n, 2 * n) })
                 {
                     var hits = Enumerable.Range(from, to - from).Where(i => res[i].Y > .5).Select(i => (double)res[i].Z).OrderBy(x => x).ToArray();
@@ -840,8 +890,8 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         foreach (var probe in Probes())
             using (probe)
             {
-                var hf = probe.Heights(ws, [.. flt]);
-                var hd = probe.Heights(ws, [.. df]);
+                var hf = probe.Heights(ws, Plane(ws), [.. flt]);
+                var hd = probe.Heights(ws, Plane(ws), [.. df]);
                 var worst = new double[fps.Length];
                 for (var k = 0; k < fps.Length; k++)
                 {

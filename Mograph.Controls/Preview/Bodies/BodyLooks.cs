@@ -104,8 +104,14 @@ public static class BodyLook
                 var gw = HalogenPack.Pack(p, firstTeff);
                 // the chlorine the world's basins hold, built once per (world, seed) and kept
                 var lake = HalogenLakes.Of(hw);
-                gw.Lake = new LookInfo { X = lakeAt, Y = lake.Width, Z = lake.Height, W = 0 };
+                // and the erosion filter's basin-depth plane after it in the same buffer: the quantity Johansen's
+                // altitude fade approximates, which Task 5 built in the same flood that found the levels. Lake.W is its
+                // offset (−1 where there is none) and its grid is the lake map decimated by HalogenErosion.DepthStep,
+                // so the shader derives its width and height from lake.y and lake.z and needs no further fields.
+                var plane = HalogenErosion.Of(hw);
+                gw.Lake = new LookInfo { X = lakeAt, Y = lake.Width, Z = lake.Height, W = lakeAt + lake.Shader.Length };
                 lakeParts.Add(lake.Shader); lakeAt += lake.Shader.Length;
+                lakeParts.Add(plane.Km); lakeAt += plane.Km.Length;
                 world = worlds.Count; worlds.Add(gw);
             }
             list.Add(new GpuLook

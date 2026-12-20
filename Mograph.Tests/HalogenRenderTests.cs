@@ -473,7 +473,8 @@ public class HalogenRenderTests(ITestOutputHelper log)
         foreach (var probe in new[] { new HalogenTerrainTests.Probe(false), new HalogenTerrainTests.Probe(true) })
             using (probe)
             {
-                var res = probe.March([world, default], [.. input]);
+                GpuWorld[] mw = [world, default];
+                var res = probe.March(mw, HalogenTerrainTests.Plane(mw), [.. input]);
                 log.WriteLine($"{probe}: {res.Count(x => x.Y > .5f)} of {res.Length} rays hit, most steps {res.Max(x => x.Z)}, t from {res.Min(x => x.X)} to {res.Max(x => x.X)}");
                 Assert.All(res, x => { Assert.Equal(1f, x.Y); Assert.Equal(0f, x.Z); Assert.Equal(0f, x.X); });
             }

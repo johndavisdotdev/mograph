@@ -39,7 +39,7 @@ public static class HalogenErosion
 {
     /// <summary>The base ladder's octave the gully ladder starts at: 2.03⁶ = 70.5 cells to the planet radius, a
     /// wavelength of 48 km. See adaptation 4 — this is set by the shader-against-twin precision, not by taste.</summary>
-    public const int From = 6;
+    public const int From = 9;
     /// <summary>Octaves of gullies, the reference's default (its range is 1–8; the octave count is its main cost
     /// control). Five: 48 km down to 3.0 km, and all of them inside <see cref="HalogenTerrain.Land"/>, so the
     /// double-float path has their anchored coordinates already.</summary>
@@ -64,7 +64,7 @@ public static class HalogenErosion
     /// it. Dimensionless, so the filter's slope contribution is a fixed multiple of the slope it is handed and the
     /// march's <see cref="HalogenTerrain.SlopeBound"/> is bounded multiplicatively — the device Ruling AZ uses for the
     /// strata. Set by measuring the planet's steepest slope (HalogenErosionTests).</summary>
-    public const float Depth = .05f;
+    public const float Depth = .15f;
     /// <summary>The slope at which the gully amplitude reaches its full value; under it the amplitude is proportional
     /// to the slope, so flat ground keeps no gullies — and skips the filter altogether, which on this planet is most
     /// of it (the median slope over 50 m is 0.017).</summary>
@@ -100,8 +100,12 @@ public static class HalogenErosion
     /// it: the march's slope bound of 3 was broken at <b>18.6</b>, and at 32.7 once the detail octaves were in the fade
     /// as well. The jump is worst at the finest octave, whose crestlines are 2.8 km apart; band-limited to this
     /// footprint the crestlines are 98 km apart and <see cref="RidgeSoft"/> can round them.</para>
+    /// <para>The value, 0.0115 planet radii (38.9 km), is a hair past the band edge of octave <see cref="From"/> rather
+    /// than on it: at exactly <c>.8/2.03⁶</c> that octave's weight <c>clamp(2 − 2.03ᵏ·fp·2.5, 0, 1)</c> is zero to within
+    /// rounding, and the shader in float and the twin in double would disagree about whether the loop breaks there. A
+    /// hundredth of a per cent coarser and both sides break at the same octave whatever the rounding.</para>
     /// </summary>
-    public static readonly double GradFp = .8 / Math.Pow(HalogenTerrain.Lacunarity, From);
+    public const float GradFp = .0115f;
 
     /// <summary>How far the ridged crests are rounded, in units of the ridge noise, for the gradient alone: the sign in
     /// the chain rule becomes <c>x/√(x² + δ²)</c>, which makes the gradient the exact gradient of the field with
@@ -110,7 +114,12 @@ public static class HalogenErosion
     public const float RidgeSoft = .1f;
 
     /// <summary>The ladder's coarsest wavelength, in km: one lattice cell of octave <see cref="From"/>.</summary>
-    public static double WavelengthKm(HalogenWorld w) => (float)w.RadiusKm / Math.Pow(HalogenTerrain.Lacunarity, From);
+    public static double WavelengthKm(HalogenWorld w) => (float)w.RadiusKm / PowFrom;
+
+    /// <summary>The turn table's own scale to the power <see cref="From"/>, as a float on both sides rather than each raising it for itself:
+    /// the ladder's amplitudes and band limits are derived from it, and a float and a double power disagree in the last
+    /// bits.</summary>
+    public const float PowFrom = 585.41565f;
 
     /// <summary>
     /// How much of the gullies survives at a sample: 1 on free-draining ground well above the field's floor, 0 in the
@@ -306,7 +315,12 @@ public static class HalogenErosion
             // the stripes run across the slope, so the grooves run down it
             var ghat = (g - q * D3.Dot(q, g)).Normalized;
             var acrossQ = D3.Cross(q, ghat).Normalized;
-            var (c, sn) = Cells(default, HalogenTerrain.TurnedPow(k, q), HalogenTerrain.TurnedPow(k, acrossQ).Normalized, s);
+            // Tᵏ is 2.03ᵏ times a rotation (see halTurn's note), so the turned across-slope direction carries both the
+            // direction the stripes run in and, as its length, this octave's frequency — both sides read the one table
+            // rather than each raising 2.03 to a power of its own.
+            var ta = HalogenTerrain.TurnedPow(k, acrossQ);
+            var fk = ta.Length;
+            var (c, sn) = Cells(default, HalogenTerrain.TurnedPow(k, q), ta * (1 / fk), s);
             // the carve. (1 − cos) is one-sided: the ground between the grooves stays where it was and the grooves go
             // down from it, which is what makes a V-valley instead of a corrugation. See Lift for why the sign of a
             // scale on a zero-mean cos cannot be the published "carve" and this can.
@@ -314,7 +328,7 @@ public static class HalogenErosion
             // the slope this octave leaves, in q-space: d(Lift·a·wk·cos φ)/d(arc) along the across-slope direction,
             // the lattice being 2.03ᵏ cells to the radius. This is what the next octave aligns to, and turning the slope
             // sideways octave by octave is what makes the gullies branch rather than run on as parallel corrugations.
-            g += acrossQ * (Lift * a * wk * -Phase * sn * Math.Pow(HalogenTerrain.Lacunarity, k));
+            g += acrossQ * (Lift * a * wk * -Phase * sn * fk);
         }
         return delta * fade;
     }
@@ -322,7 +336,11 @@ public static class HalogenErosion
     /// <summary>Gully octave j's amplitude (km): <see cref="Depth"/> of the ground's own drop over that octave's
     /// wavelength, the slope saturating at <see cref="SlopeFull"/>.</summary>
     public static double Amplitude(HalogenWorld w, int j, double slope)
-        => Depth * Math.Min(slope, SlopeFull) * WavelengthKm(w) * Math.Pow(Gain, j);
+    {
+        double g = 1;
+        for (var i = 0; i < j; i++) g *= Gain;
+        return Depth * Math.Min(slope, SlopeFull) * WavelengthKm(w) * g;
+    }
 
     /// <summary>
     /// Gully octave j's weight at a footprint and a slope: two laws multiplied.
@@ -339,7 +357,9 @@ public static class HalogenErosion
     {
         var a = Amplitude(w, j, slope);
         if (!(a > 0)) return 0;
-        var band = Math.Clamp(2 - Math.Pow(HalogenTerrain.Lacunarity, From + j) * fp * 2.5, 0, 1);
+        double fk = PowFrom;
+        for (var i = 0; i < j; i++) fk *= HalogenTerrain.Lacunarity;
+        var band = Math.Clamp(2 - fk * fp * 2.5, 0, 1);
         return band * (taper ? Math.Clamp(2 - Taper * fp * (float)w.RadiusKm / a, 0, 1) : 1);
     }
 

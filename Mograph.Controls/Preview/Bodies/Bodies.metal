@@ -435,7 +435,7 @@ static bool halSegHit(constant Look& L, LookBody lb, constant World& W, device c
 
     float tau = 0.f;
     bool hit = false;
-    if (halMarch(W, s.ov, s.dn, sa, sb, s.anchored, X.pix, tau)) hit = true;
+    if (halMarch(W, lakes, s.ov, s.dn, sa, sb, s.anchored, X.pix, tau)) hit = true;
     else if (floorHit) { tau = sb; hit = true; }
 
     // ── the chlorine, found on its own and not from the march's hit, because the pool's surface can be the visible
@@ -749,7 +749,7 @@ static void looksSurface(int which, float3 a, float3 b, float t, float wet, thre
             float tauBed = tau + wet / W.phys[0].x;
             float fpg = X.pix * tauBed;
             float curv, hKm; HalD3 dq; float3 qg;
-            float3 N = halNormalCurv(W, s.ov + s.dn * tauBed, s.anchored, fpg, curv, dq, qg, hKm);
+            float3 N = halNormalCurv(W, R.lakes, s.ov + s.dn * tauBed, s.anchored, fpg, curv, dq, qg, hKm);
             float sigma, phi;
             halStrataBands(W, dq, s.anchored, fpg, sigma, phi);
             // the pool's own surface is the level sphere, so its normal is the radial one where the ray went in
