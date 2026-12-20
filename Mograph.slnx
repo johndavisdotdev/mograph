@@ -3,13 +3,6 @@
     <!-- Julia packages and environments: julia/Julia.Project.targets holds the build logic. -->
     <ProjectType TypeId="82d7f73d-182c-416d-b801-686b4d089df0" Name="Julia" Extension=".juliaproj" IsBuildable="true" />
   </Configurations>
-  <Folder Name="/Acceleration/">
-    <Project Path="Acceleration/Darwin.V80.Demo/Darwin.V80.Demo.csproj">
-      <Deploy />
-    </Project>
-    <Project Path="Acceleration/Darwin.V80Lib.Native/Darwin.V80Lib.Native.csproj" />
-    <Project Path="Acceleration/Darwin.V80Lib/Darwin.V80Lib.csproj" />
-  </Folder>
   <Folder Name="/eng/">
     <File Path="Directory.Build.props" />
     <File Path="Directory.Packages.props" />
