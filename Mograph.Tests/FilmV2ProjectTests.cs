@@ -170,9 +170,10 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
     [Fact]
     public void Star_IsNotCaptured_AndItsKickMatchesTheSoftenedTwoBodyProblem()
     {
-        // Ruling DB: the star (177 units, about 26 horizons wide) is never point-captured; the hole pulls it through a
-        // Plummer softening a = 0.6 R. Its centre-of-mass |Δv| between star − 60 s and star + 60 s must match an
-        // independent Dormand–Prince integration of the same softened two-body problem to 1%.
+        // Rulings DB, DF: the star (177 units, about 26 horizons wide) is never point-captured; the hole pulls it through
+        // its linearised harmonic-gauge field with a Plummer softening a = 0.6 R. Its centre-of-mass |Δv| between
+        // star − 60 s and star + 60 s must match an independent Dormand–Prince integration of the same linearised
+        // softened two-body problem to 1%.
         Open();
         var star = StarAt.Value.T; var (t0, t1) = (star - 60, star + 60);
         var after = X("starbody", t1) - X("bh", t1);
@@ -188,8 +189,9 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
         Assert.InRange(a / b, .99, 1.01);
     }
 
-    /// <summary>An independent integration of the star in the hole's field: its Kerr–Schild metric (non-spinning, f =
-    /// 2M/√(r² + a²)) built in the hole's rest frame and Lorentz-boosted to its velocity, the geodesic equation with the
+    /// <summary>An independent integration of the star in the hole's field: its linearised static field in harmonic
+    /// gauge (h′ = 2Φ diag(1, 1, 1, 1), Φ = M/√(r′² + a²)) built in the hole's rest frame and Lorentz-boosted to its
+    /// velocity as a tensor, the geodesic equation with the
     /// Christoffels by central differences, and the hole pulled by the star as a uniform sphere. Dormand–Prince 5(4),
     /// adaptive. Geometric units: time T = c·t, velocities in c.</summary>
     static class SoftenedTwoBody
@@ -236,15 +238,13 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
             return [us.X, us.Y, us.Z, acS.X, acS.Y, acS.Z, uh.X, uh.Y, uh.Z, acH.X, acH.Y, acH.Z];
         }
 
-        /// <summary>g_μν = η + f l_μ l_ν of a hole at xh moving at uh, at x.</summary>
+        /// <summary>g_μν = η + h_μν of a hole at xh moving at uh, at x: h_μν = J^α_μ J^β_ν h′_αβ.</summary>
         static double[,] Metric(D3 x, D3 xh, D3 uh, double m, double a)
         {
             // the boost from the lab to the hole's rest frame: t' = γ(t − u·x), x' = x + (γ−1)(n·x)n − γ u t
             var w2 = D3.Dot(uh, uh); var g = 1 / Math.Sqrt(1 - w2); var n = w2 > 0 ? uh * (1 / Math.Sqrt(w2)) : default;
             var d = x - xh; var dr = d + n * ((g - 1) * D3.Dot(n, d));    // rest-frame position (the rest-frame field is static)
-            var r = dr.Length; var kr = dr * (1 / r);
-            var f = 2 * m / Math.Sqrt(r * r + a * a);
-            // l_μ = ∂x'^ν/∂x^μ l'_ν with l' = (1, k'): the boost's Jacobian, by its rows
+            var phi = m / Math.Sqrt(D3.Dot(dr, dr) + a * a);
             var J = new double[4, 4];                                   // J[ν', μ] = ∂x'^ν/∂x^μ
             J[0, 0] = g; for (var i = 0; i < 3; i++) J[0, i + 1] = -g * uh[i];
             for (var i = 0; i < 3; i++)
@@ -252,10 +252,14 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
                 J[i + 1, 0] = -g * uh[i];
                 for (var j = 0; j < 3; j++) J[i + 1, j + 1] = (i == j ? 1 : 0) + (g - 1) * n[i] * n[j];
             }
-            double[] lp = [1, kr.X, kr.Y, kr.Z], l = new double[4];
-            for (var mu = 0; mu < 4; mu++) for (var nu = 0; nu < 4; nu++) l[mu] += J[nu, mu] * lp[nu];
             var G = new double[4, 4];
-            for (var p = 0; p < 4; p++) for (var q = 0; q < 4; q++) G[p, q] = (p == q ? (p == 0 ? -1 : 1) : 0) + f * l[p] * l[q];
+            for (var p = 0; p < 4; p++)
+                for (var q = 0; q < 4; q++)
+                {
+                    double hpq = 0;
+                    for (var al = 0; al < 4; al++) hpq += J[al, p] * J[al, q] * 2 * phi;   // h′ = 2Φ δ (diagonal)
+                    G[p, q] = (p == q ? (p == 0 ? -1 : 1) : 0) + hpq;
+                }
             return G;
         }
 

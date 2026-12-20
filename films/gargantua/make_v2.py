@@ -72,15 +72,15 @@ threading the throat); every other body does; the mouths' flux masses fade to 0 
 THE REVEAL: the timeline's `reveal` is the first 30 Hz frame where the star's centre is in the surface frame and above
 the horizon (star_reveal); it stays in frame to the split.
 
-THE STAR (Ruling DB): the star is an extended body. It feels the hole through a Plummer softening a = 0.6 R
-(Dynamics.ExtendedSoftening) and is never point-captured (capture is only for bodies narrower than the horizon). The
-~480 km/s band was a fly-by figure and is dropped.
+THE STAR (Rulings DB, DF): the star is an extended body. It feels the hole through the linearised field of a uniformly
+moving mass in harmonic gauge, with a Plummer softening a = 0.6 R (Dynamics.ExtendedSoftening), and is never
+point-captured (capture is only for bodies narrower than the horizon). Kerr–Schild stays for compact bodies. The
+~480 km/s band was a fly-by figure and is dropped; the ingoing Kerr–Schild field's 11 575 km/s was a gauge artefact.
 
 MEASURED: the hole leaves mouth B at 0.35c on the spot; the collapse's shrinking throat (its stretch falling while the
 hole climbs out) then takes 2.6%, to 0.3408c, which it keeps (Ruling DC: accepted as physics). The pass comes 26.7 s
 after the exit, the star 152.3 s after the pass; the film ends at 333.9 s. The star's centre passes 0.36 units from the
-hole; its |Δv| over ±60 s is about 11 575 km/s, as an independent integration of the same softened problem also gives
-(a Newtonian Plummer pass gives about 114 km/s: the rest is the boosted Kerr–Schild field's velocity terms; reported).
+hole; its |Δv| over ±60 s is 146 km/s, 1.28× a Newtonian Plummer pass (114 km/s).
 """
 import argparse, bisect, json, math, os, subprocess, sys
 
