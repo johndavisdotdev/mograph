@@ -115,7 +115,7 @@ public partial class MainWindow : Window
     // ── Timeline ─────────────────────────────────────────────────────────────
     void RebuildTimeline()
     {
-        Timeline.Data = FilmProject.Build(_cues, _music?.Peaks, _music?.Seconds ?? 0, _music?.Name ?? "Soundtrack");
+        Timeline.Data = FilmProject.Build(_cues, _music?.Peaks, _music?.Seconds ?? 0, _music?.Name ?? "Soundtrack", Duration);
         Timeline.Markers = FilmProject.Markers(_cues);
         Timeline.DataChanged();
     }
@@ -295,7 +295,7 @@ public partial class MainWindow : Window
             FileTypeChoices = [new FilePickerFileType("JSON") { Patterns = ["*.json"] }],
         });
         if (file is null) return;
-        var json = _anim.Write(Preview, Fps, FilmProject.Duration); // reads the preview, so on the UI thread
+        var json = _anim.Write(Preview, Fps, Duration); // reads the preview, so on the UI thread
         await using var s = await file.OpenWriteAsync();
         await using var w = new StreamWriter(s);
         await w.WriteAsync(json);
@@ -307,7 +307,7 @@ public partial class MainWindow : Window
             var n = BakeOffline(dir);
             bakeNote = $" The layer scene ({n} frames) for kerr --mograph is in {Path.GetFileName(dir)}.";
         }
-        SetStatus($"Exported {_anim.Curves.Count(c => c.Keys.Count > 0)} curves and {Math.Round(FilmProject.Duration * Fps) + 1} baked frames to {file.Name}.{bakeNote}");
+        SetStatus($"Exported {_anim.Curves.Count(c => c.Keys.Count > 0)} curves and {Math.Round(Duration * Fps) + 1} baked frames to {file.Name}.{bakeNote}");
     }
 
     void SetStatus(string text) => StatusText.Text = text;

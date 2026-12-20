@@ -36,11 +36,12 @@ public static class FilmProject
         "cut" => Color.Parse("#4b8dcc"), "hit" => Color.Parse("#ff9f0a"), "section" => Color.Parse("#63ab8b"), _ => Color.Parse("#7a52ff"),
     };
 
-    public static TimelineData Build(IReadOnlyList<Cue> cues, float[]? music = null, double musicDuration = 0, string musicName = "Soundtrack")
+    /// <param name="duration">The film's end: the open project's own, or the default film's.</param>
+    public static TimelineData Build(IReadOnlyList<Cue> cues, float[]? music = null, double musicDuration = 0, string musicName = "Soundtrack", double duration = Duration)
     {
         var data = new TimelineData
         {
-            Duration = Duration, Fps = Fps,
+            Duration = duration, Fps = Fps,
             Tracks =
             [
                 new TimelineTrack { Id = "shots", Name = "Shots", Kind = TimelineItemKind.Broll, Height = 60 },
@@ -68,7 +69,7 @@ public static class FilmProject
         var cuts = cues.Where(c => c.Kind == "cut").OrderBy(c => c.Time).ToList();
         for (var i = 0; i < cuts.Count; i++)
         {
-            var end = i + 1 < cuts.Count ? cuts[i + 1].Time : Duration;
+            var end = i + 1 < cuts.Count ? cuts[i + 1].Time : duration;
             if (end - cuts[i].Time < 1.0 / Fps) continue;
             data.Items.Add(new TimelineItem { Id = "shot-" + i, TrackId = "shots", Start = cuts[i].Time, Duration = end - cuts[i].Time, Label = cuts[i].Name, Kind = TimelineItemKind.Broll });
         }
@@ -77,7 +78,7 @@ public static class FilmProject
         foreach (var c in cues.Where(c => c.Kind is "event" or "hit").OrderBy(c => c.Time))
             data.Items.Add(new TimelineItem { Id = "event-" + ev++, TrackId = "events", Start = c.Time, Duration = 1.5, Label = c.Name, Kind = TimelineItemKind.Graphic });
         if (music is not null)
-            data.Items.Add(new TimelineItem { Id = "music-0", TrackId = "music", Start = 0, Duration = Math.Min(musicDuration, Duration), Label = musicName, Kind = TimelineItemKind.Music, Waveform = music });
+            data.Items.Add(new TimelineItem { Id = "music-0", TrackId = "music", Start = 0, Duration = Math.Min(musicDuration, duration), Label = musicName, Kind = TimelineItemKind.Music, Waveform = music });
         return data;
     }
 

@@ -74,6 +74,7 @@ public partial class MainWindow
             FileTypeChoices = [new FilePickerFileType("Mograph project") { Patterns = ["*.json"] }],
         });
         if (file is null) return;
+        if (SaveRefusal() is { } refusal) { SetStatus(refusal.Replace("\n  - ", " · ")); return; }
         var root = ProjectJson();
         RememberProjectPath(file.TryGetLocalPath());
         await using var s = await file.OpenWriteAsync();
@@ -81,12 +82,24 @@ public partial class MainWindow
         SetStatus($"Saved {Preview.Layers.Items.Count} layers and {_anim.Curves.Count(c => c.Keys.Count > 0)} curves to {file.Name}. Meshes, maps and shaders are referenced by path.");
     }
 
-    internal JsonObject ProjectJson() => ProjectFile.Write(Preview, _anim, _musicPath, Fps, FilmProject.Duration);
+    /// <summary>The open project's own end (its animation's duration), or the default film's when it has none.</summary>
+    internal double Duration => _projectEnd ?? FilmProject.Duration;
+    double? _projectEnd;
+    string? _saveRefusal;
+
+    /// <summary>Why the open project must not be saved, or null when it may: it held layers or cameras that did not load,
+    /// which a save would drop (Ruling CE, as the command line refuses).</summary>
+    internal string? SaveRefusal() => _saveRefusal;
+
+    internal JsonObject ProjectJson() => ProjectFile.Write(Preview, _anim, _musicPath, Fps, Duration);
 
     /// <summary>Rebuild the layers and curves from the project, then the UI follow-ups: music, the curve editor.</summary>
     async Task<string> ReadProject(JsonNode root)
     {
         var load = await ProjectFile.ReadAsync(root, Preview, _anim);
+        _projectEnd = load.End;
+        _saveRefusal = ProjectFile.SaveRefusal("The project", ProjectFile.Lost(root, Preview, _anim), load);
+        RebuildTimeline();
         if (load.MusicPath is { } music && File.Exists(music) && !Environment.GetCommandLineArgs().Contains("--capture"))
             _ = LoadMusicPath(music);
         CurvesChanged();

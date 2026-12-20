@@ -21,6 +21,22 @@ public static class ProjectFile
 {
     public const string Format = "mograph-project/2";   // /1 had a built-in black hole (scene.spin …)
 
+    /// <summary>How many layers and cameras <paramref name="root"/> holds that did not load into the scene, or lost their
+    /// attach (an unknown kind, a missing mesh or shader, a bad camera, an attach to a missing layer): writing the project
+    /// back from the scene would lose them (Ruling CE).</summary>
+    public static int Lost(JsonNode root, IRenderScene scene, SceneAnimation anim)
+    {
+        var inFile = (root["layers"] as JsonArray)?.Count ?? 0;   // after a /1 file's built-in black hole became layers
+        var cameras = (root["cameras"] as JsonObject)?.Count(c => !anim.CameraIds.Contains(c.Key)
+            || anim.AttachedTo(c.Key) != ((string?)c.Value?["attach"] is { Length: > 0 } a ? a : null)) ?? 0;
+        return Math.Max(0, inFile - scene.Layers.Items.Count) + cameras;
+    }
+
+    /// <summary>Why the project read into the scene must not be written back, or null when it may (Ruling CE).</summary>
+    public static string? SaveRefusal(string name, int lost, ProjectLoad load) => lost <= 0 ? null
+        : $"{name} has {lost} layer(s) or camera(s) this version could not load, so it was not changed (writing it back would lose them):\n  - "
+          + string.Join("\n  - ", load.Problems);
+
     public static bool IsProject(JsonNode root) => (string?)root["format"] is Format or "mograph-project/1";
 
     /// <summary>The project as it is now. Paths are written as they are held, so a project refers to its files.</summary>

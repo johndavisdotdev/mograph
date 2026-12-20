@@ -44,7 +44,11 @@ public partial class MainWindow
                 try
                 {
                     File.WriteAllText(log, await (_agentPanel ?? CreateAgentPanel()).AskAsync(a[ai + 1]));
-                    if (Array.IndexOf(a, "--ask-save") is var si and >= 0 && si + 1 < a.Length) File.WriteAllText(a[si + 1], ProjectJson().ToJsonString());
+                    if (Array.IndexOf(a, "--ask-save") is var si and >= 0 && si + 1 < a.Length)
+                    {
+                        if (SaveRefusal() is { } refusal) Console.Error.WriteLine("[mograph] " + refusal);
+                        else File.WriteAllText(a[si + 1], ProjectJson().ToJsonString());
+                    }
                 }
                 catch (Exception e) { File.WriteAllText(log, "failed: " + e); }
                 Close();
@@ -518,7 +522,7 @@ public partial class MainWindow
         Task<string> GetScrubberPosition() => Run(() =>
         {
             var t = w.Timeline.Time;
-            return Json(new { seconds = R(t), timecode = Timecode.Format(t, Fps), frame = (int)Math.Round(t * Fps), fps = Fps, duration = R(FilmProject.Duration), playing = w.Timeline.IsPlaying });
+            return Json(new { seconds = R(t), timecode = Timecode.Format(t, Fps), frame = (int)Math.Round(t * Fps), fps = Fps, duration = R(w.Duration), playing = w.Timeline.IsPlaying });
         });
 
         // ── 10. list_cues ────────────────────────────────────────────────────
@@ -534,7 +538,7 @@ public partial class MainWindow
             [Description("The cue's title")] string title,
             [Description("cut, event, hit or section (default event)")] string? kind = null) => Run(() =>
         {
-            var t = Timecode.SnapToFrame(Math.Clamp(ParseTime(timecode), 0, FilmProject.Duration), Fps);
+            var t = Timecode.SnapToFrame(Math.Clamp(ParseTime(timecode), 0, w.Duration), Fps);
             var k = (kind ?? "event").Trim().ToLowerInvariant();
             if (k is not ("cut" or "event" or "hit" or "section")) throw new ToolError($"Unknown cue kind \"{kind}\": use cut, event, hit or section.");
             var slug = Regex.Replace(title.ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');

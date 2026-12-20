@@ -10,9 +10,9 @@ public partial class MainWindow
     internal int BakeOffline(string dir, int width = 1920, int height = 1080, int? maxFrames = null)
     {
         Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "camera.json"), _anim.Write(Preview, Fps, FilmProject.Duration));
+        File.WriteAllText(Path.Combine(dir, "camera.json"), _anim.Write(Preview, Fps, Duration));
         var w = new SceneBakeWriter(dir);
-        var frames = (int)Math.Round(FilmProject.Duration * Fps) + 1;
+        var frames = (int)Math.Round(Duration * Fps) + 1;
         if (maxFrames is { } m) frames = Math.Min(frames, m);
         var keep = Timeline.Time;
         try

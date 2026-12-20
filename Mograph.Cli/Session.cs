@@ -28,9 +28,7 @@ sealed class Session
             throw new CliException($"{path} is not a Mograph project (its format is “{(root as JsonObject)?["format"]}”, not {ProjectFile.Format})");
         var scene = new HeadlessScene(); var anim = new SceneAnimation();
         var load = ProjectFile.Read(root, scene, anim);
-        var inFile = (root["layers"] as JsonArray)?.Count ?? 0;   // after a /1 file's built-in black hole became layers
-        var cameras = (root["cameras"] as JsonObject)?.Count(c => !anim.CameraIds.Contains(c.Key) || anim.AttachedTo(c.Key) != ((string?)c.Value?["attach"] is { Length: > 0 } a ? a : null)) ?? 0;
-        return new Session { Path = path, Scene = scene, Anim = anim, Load = load, Lost = Math.Max(0, inFile - scene.Layers.Items.Count) + cameras };
+        return new Session { Path = path, Scene = scene, Anim = anim, Load = load, Lost = ProjectFile.Lost(root, scene, anim) };
     }
 
     /// <summary>Rendering and solving take the project only as it is meant: anything that did not load stops them.</summary>
@@ -43,9 +41,7 @@ sealed class Session
     /// <summary>Write the project back (or to <paramref name="output"/>), refusing when that would drop layers.</summary>
     public void Save(string? output)
     {
-        if (Lost > 0)
-            throw new CliException($"{Path} has {Lost} layer(s) or camera(s) this version could not load, so it was not changed (writing it back would lose them):\n  - "
-                + string.Join("\n  - ", Load.Problems));
+        if (ProjectFile.SaveRefusal(Path, Lost, Load) is { } refusal) throw new CliException(refusal);
         var json = ProjectFile.Write(Scene, Anim, Load.MusicPath, FilmClock.Fps, Load.End ?? FilmClock.Duration).ToJsonString();
         var target = output ?? Path;
         var tmp = target + ".tmp";

@@ -55,7 +55,7 @@ public partial class MainWindow
                     foreach (var e in _sim.Solved!.Events) Console.WriteLine("[solve] event: " + e);
                     if (_sim.Solved.Crashed) Console.WriteLine($"[film] WARNING: the solve stopped early, at film time {_sim.Solved.EndT / Preview.LightSpeed:0.##} s; later frames show the bodies coasting on its last state");
                 }
-                double from = Number("--from") ?? 0, to = Number("--to") ?? FilmProject.Duration;
+                double from = Number("--from") ?? 0, to = Number("--to") ?? Duration;
                 var frames = Math.Max(1, (int)Math.Round((to - from) * fps));
                 var clock = Stopwatch.StartNew();
                 FilmEncoder? film = null;
