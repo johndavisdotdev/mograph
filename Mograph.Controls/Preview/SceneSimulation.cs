@@ -253,8 +253,9 @@ public sealed class SceneSimulation : IDisposable
         }
         // the mouths: where the simulation has them, their masses now, and how far apart their clocks have run
         var dyn = solved ? null : _dynamics;
-        // the camera's path is followed against the mouths as they were at each moment of it
-        // (a solve that holds wormholes has them where its field equations took them)
+        // the camera's path is followed against the mouths as they were at each moment of it: where they were and, for a
+        // keyed collapse, the throat's radius and length then (a solve that holds wormholes has them where its field
+        // equations took them)
         var solvedNow = solved && _solved!.Wormholes > 0 ? _solved : null;
         _scene.WormholesThen = solvedNow is not null ? (then, now) => SolvedSpacetime.WithMouths(now, solvedNow.MouthsAt(then))
             : dyn is null || _dynWorms.Count == 0 ? null : (then, now) =>
@@ -269,7 +270,8 @@ public sealed class SceneSimulation : IDisposable
                     var s = dyn.At(i, then); var v = s.V * (1 / c); if (v.Length > .999) v *= .999 / v.Length;
                     return m with { C = s.X, V = v };
                 }
-                return st with { A = M(st.A, ia), Bm = M(st.Bm, ib), Offset = dyn.OffsetAt(wi, then) };
+                var (b, l) = dyn.ThroatAt(wi, then);
+                return st with { B = b, L = l, A = M(st.A, ia), Bm = M(st.Bm, ib), Offset = dyn.OffsetAt(wi, then) };
             })];
         };
         foreach (var w in _scene.Layers.Items.OfType<WormholeLayer>())

@@ -223,6 +223,8 @@ public sealed class Dynamics : Relativity.IMotion
 
     /// <summary>How much later (film seconds) a wormhole's mouth B side is than its mouth A side at a film time: the
     /// offset it was given, plus how far mouth A's clock has got ahead of mouth B's.</summary>
+    /// <summary>A wormhole's throat radius and length at film time t (keyed, or fixed).</summary>
+    public (double B, double L) ThroatAt(int wormhole, double t) => (_w[wormhole].BOf(t), _w[wormhole].LOf(t));
     public double OffsetAt(int wormhole, double t) => _w[wormhole].OffsetOf(t) + At(_nb + 2 * wormhole, t).ProperTime - At(_nb + 2 * wormhole + 1, t).ProperTime;
 
     /// <summary>A body at a film time (computed up to there on first use), interpolated between samples.</summary>

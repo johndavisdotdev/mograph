@@ -93,6 +93,28 @@ public class AttachedCameraTests
         KeepsItsOffset(scene, anim, sim, w!);
     }
 
+    [Fact]
+    public async Task AttachedCamera_StaysCarried_AfterTheThroatItCrossedHasNarrowed()
+    {
+        // The throat narrows from b = 1 to 0.2 over 4–5 s, after the ball and its rider (0.2 off the axis) have crossed
+        // at about 2.3 and 2.6 s. Mid-throat is then 0.1 in radius, so the rider's crossing is found only on its path
+        // against the throat as it was at that moment, not as it is now (as a frame at 6 s places it).
+        var (scene, anim, sim, w) = Ride(true);
+        var radius = anim[SceneAnimation.CurveId(w!, w!.Params().First(p => p.Id == "radius"))].Curve;
+        foreach (var (k, v) in new[] { (0.0, 1.0), (4.0, 1.0), (5.0, .2), (8.0, .2) }) radius.SetKey(k, v, CurveInterpolation.Linear);
+        anim.ActiveCamera = "rider";
+        const double t = 6;
+        using var r = new FrameRenderer();
+        scene.Time = t; anim.Apply(t, scene);
+        await r.CompileAsync(scene, false, false);
+        Assert.Equal(.1, w.State(scene.LightSpeed).RhoIn, 9);
+        var carried = D3.From(FrameRenderer.Carried(scene).X);
+        var f = sim.BodyAt("ball", t)!.Value;
+        Assert.NotNull(f.Carry);
+        var want = f.Carry!.Value.Point(f.X) + f.Carry.Value.Vector(V(anim.CameraAt("rider", t, scene.Camera).Position) - f.X);
+        Assert.True((carried - want).Length < .01, $"carried {carried}, want {want}: {(carried - want).Length}");
+    }
+
     sealed class CarrylessSolve(Dynamics d) : ISolvedSpacetime
     {
         public int IndexOf(string id) => d.IndexOf(id);
