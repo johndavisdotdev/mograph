@@ -559,7 +559,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
             Array.Sort(degs);
             log.WriteLine($" {(erode ? "eroded" : "before")}: slope over 100 m — median {degs[degs.Length / 2]:0.00}°, "
                 + $"90th {degs[degs.Length * 9 / 10]:0.0}°, 99th {degs[degs.Length * 99 / 100]:0.0}°, 99.99th "
-                + $"{degs[degs.Length * 9999 / 10000]:0.0}°, max {degs[^1]:0.0}° (of the first 200,000, 400,000, …: {settles}), "
+                + $"{degs[(int)(degs.Length * 9999L / 10000)]:0.0}°, max {degs[^1]:0.0}° (of the first 200,000, 400,000, …: {settles}), "
                 + $"against the march's bound of {Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI:0.0}°");
             Assert.True(degs[^1] < Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI,
                 $"the steepest slope {degs[^1]:0.0}° is past the march's bound");
