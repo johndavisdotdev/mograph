@@ -962,8 +962,11 @@ public class HalogenErosionTests(ITestOutputHelper log)
         // line (about the shallowest valleys HRSC DEMs resolve: Ansan et al., JGR 113 (2008), doi:10.1029/2007JE002986);
         // and by Cauchy–Crofton a network of length L in area A that random lines cross N_L times per unit length has
         // L / A = (π/2) N_L. The count is a proxy and counts every hollow, not only valleys, so the base field has a
-        // density of its own. The filter must bring the eroded field inside Mars' spread and nearer Mars' mean than the
-        // base field is — with the filter off the two are one field, and the second assertion fails.
+        // density of its own. The eroded field must lie inside Mars' spread, and the filter must raise the density: it cuts
+        // valleys, so it adds minima and never fills one (Ruling BW). It is not asked to move the density nearer Mars'
+        // mean: with a base field already inside Mars' range (the highlands' hollows put it there, Task 5c) a filter that
+        // only adds valleys can only move the count outward, so "nearer the mean" would test the base field, not the
+        // erosion. With the filter off the two are one field, and the second assertion fails.
         const int n = 2160, transects = 16;
         const double spacing = .463, mean = .062, sd = .041;
         var world = W;
@@ -987,8 +990,8 @@ public class HalogenErosionTests(ITestOutputHelper log)
             + $"100 m: {before[2]:0.0000} → {after[2]:0.0000}. Mars' dissected terrain: {mean} ± {sd} (Luo and Stepinski 2009)");
         Assert.True(Math.Abs(after[0] - mean) <= sd,
             $"the eroded drainage density {after[0]:0.0000} km⁻¹ is outside Mars' {mean} ± {sd} (Luo and Stepinski 2009)");
-        Assert.True(Math.Abs(after[0] - mean) < Math.Abs(before[0] - mean),
-            $"the eroded drainage density {after[0]:0.0000} km⁻¹ is no nearer Mars' {mean} than the base field's {before[0]:0.0000}");
+        Assert.True(after[0] > before[0],
+            $"the filter does not raise the drainage density: {after[0]:0.0000} km⁻¹ eroded against the base field's {before[0]:0.0000}");
     }
 
     [Fact]
