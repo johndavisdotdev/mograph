@@ -1,0 +1,179 @@
+using System.Text.Json.Nodes;
+using Mograph.Controls.Animation;
+using Mograph.Controls.Layers;
+using Mograph.Controls.Preview;
+using Mograph.Controls.Preview.Bodies;
+using Xunit.Abstractions;
+
+namespace Mograph.Tests;
+
+/// <summary>
+/// Task 8: the low-pass camera path (<see cref="HalogenFlight"/>). Every check reads the C# twin of the terrain
+/// (<see cref="HalogenTerrain.HeightKm"/>) at the planner's own 200 m footprint, on points the planner did not sample:
+/// the clearance checks fall between its lateral samples.
+/// <para>The routes are in the frozen-lake massif at 13.2° S, 7.9° E (the lake map's 16.81 km frost basin, peaks to
+/// 21 km). <see cref="Massif"/> crosses the ridge east of the lake; <see cref="Pass"/> runs north across a ridge whose
+/// straight crossing tops out at 19.9 km (±2 km either side), while a corridor 1–4 km to one side stays under 18.6 km —
+/// found by a search over the twin's heights on a 1 km grid (the report has it).</para>
+/// </summary>
+public class HalogenFlightTests(ITestOutputHelper log)
+{
+    static readonly HalogenWorld W = new();
+    static double R => W.RadiusKm;
+    const double Fp = .2 / 3390;                     // the planner's footprint, 200 m
+
+    static readonly (double, double)[] Massif = [(-13.33048, 8.80182), (-13.26266, 8.86233), (-13.28770, 8.94055)];
+    static readonly (double, double)[] Pass = [(-13.73538, 8.18291), (-13.50318, 8.13620)];
+
+    static double Twin(D3 q) => HalogenTerrain.HeightKm(W, q.Normalized, Fp);
+    static D3 Q((double Lat, double Lon) p)
+    {
+        double a = p.Lat * Math.PI / 180, b = p.Lon * Math.PI / 180;
+        return new D3(Math.Cos(a) * Math.Cos(b), Math.Cos(a) * Math.Sin(b), Math.Sin(a));
+    }
+    static double Alt(D3 p) => (p.Length - 1) * R;
+
+    static FlightPath MassifPath() => HalogenFlight.Plan(W, Massif, cruiseKm: 17, clearanceKm: .3, seconds: 60, sampleHz: 20);
+    static FlightPath PassPath() => HalogenFlight.Plan(W, Pass, cruiseKm: 17, clearanceKm: .3, seconds: 80, sampleHz: 20);
+
+    /// <summary>The brief: dense samples at 20 Hz along a planned 60 s route across a massif are all at least the
+    /// clearance above the twin's terrain, under the path and out to 2 km either side of it (every 250 m, horizontally
+    /// square to the direction of flight; the planner samples every 100 m from a different origin).</summary>
+    [Fact]
+    public void ClearanceHolds()
+    {
+        foreach (var (name, path, seconds) in new[] { ("massif", MassifPath(), 60.0), ("pass", PassPath(), 80.0) })
+        {
+            Assert.Equal((int)Math.Round(seconds * 20) + 1, path.Samples.Count);
+            double worst = double.MaxValue, top = double.MinValue, low = double.MaxValue; int at = -1; var off = 0.0;
+            var under = new List<double>();
+            for (var k = 0; k < path.Samples.Count; k++)
+            {
+                var s = path.Samples[k];
+                Assert.Equal(k / 20.0, s.T, 1e-9);
+                var q = s.Position.Normalized; var alt = Alt(s.Position);
+                top = Math.Max(top, alt); low = Math.Min(low, alt);
+                var side = D3.Cross(q, s.Forward).Normalized;           // horizontal, square to the flight
+                for (var u = -2.0; u <= 2.0 + 1e-9; u += .25)
+                {
+                    var c = alt - Twin(q + side * (u / R));
+                    if (u == 0) under.Add(c);
+                    if (c < worst) { worst = c; at = k; off = u; }
+                }
+            }
+            log.WriteLine($"{name}: lowest clearance {worst * 1000:0} m at t = {at / 20.0:0.00} s, {off:+0.00;-0.00} km off the path; " +
+                $"altitude {low:0.000}–{top:0.000} km; median clearance under the path {under.Order().ElementAt(under.Count / 2) * 1000:0} m");
+            Assert.True(worst >= .3 - 1e-9, $"{name}: {worst * 1000:0} m over the twin at t = {at / 20.0:0.00} s, {off:+0.00;-0.00} km off the path; the clearance is 300 m");
+        }
+    }
+
+    /// <summary>The brief: the speed varies by at most 5%, and the acceleration — the second difference of the 20 Hz
+    /// positions, gravity's curvature of the ground included — stays under 3 g_eff, g_eff = g − v²/r for flight over a
+    /// sphere of radius r.</summary>
+    [Fact]
+    public void Smooth()
+    {
+        foreach (var (name, path) in new[] { ("massif", MassifPath()), ("pass", PassPath()) })
+        {
+            var p = path.Samples.Select(s => s.Position * (R * 1000)).ToArray();   // metres
+            const double dt = 1 / 20.0;
+            var v = new double[p.Length - 1];
+            for (var k = 0; k < v.Length; k++) v[k] = (p[k + 1] - p[k]).Length / dt;
+            double vMean = v.Average(), spread = (v.Max() - v.Min()) / vMean;
+            double aMax = 0, gMin = double.MaxValue; var at = 0;
+            for (var k = 1; k < p.Length - 1; k++)
+            {
+                var a = ((p[k + 1] - 2 * p[k] + p[k - 1]) * (1 / (dt * dt))).Length;
+                var g = W.Gravity - vMean * vMean / p[k].Length;
+                gMin = Math.Min(gMin, g);
+                if (a / g > aMax) { aMax = a / g; at = k; }
+            }
+            log.WriteLine($"{name}: speed {vMean:0.0} m/s, {v.Min():0.00}–{v.Max():0.00} (spread {spread:P2}); peak acceleration {aMax:0.000} g_eff at t = {at * dt:0.00} s (g_eff ≥ {gMin:0.0000} m/s²)");
+            Assert.True(spread <= .05, $"{name}: the speed spreads {spread:P2}");
+            Assert.True(aMax <= 3, $"{name}: {aMax:0.00} g_eff at t = {at * dt:0.00} s");
+            foreach (var s in path.Samples)
+            {
+                Assert.Equal(1, s.Forward.Length, 1e-9);
+                Assert.Equal(1, s.Up.Length, 1e-9);
+                Assert.True(Math.Abs(D3.Dot(s.Forward, s.Up)) < 1e-9, "up is not square to forward");
+                // the bank: up leans from the vertical by at most 30°
+                var vert = s.Position.Normalized; var u0 = (vert - s.Forward * D3.Dot(vert, s.Forward)).Normalized;
+                Assert.True(D3.Dot(u0, s.Up) >= Math.Cos(30 * Math.PI / 180) - 1e-9, "banked past 30°");
+            }
+        }
+    }
+
+    /// <summary>The brief: through a pass, the path's top stays below the peaks. "The peaks" are what a path that only
+    /// climbed would have to clear: the twin's highest point within 2 km either side of the straight line between the
+    /// two waypoints (every 50 m along it, every 250 m across). The path must also have left that line to do it.</summary>
+    [Fact]
+    public void WeavesRatherThanClimbs()
+    {
+        var path = PassPath();
+        D3 a = Q(Pass[0]), b = Q(Pass[1]);
+        var len = Math.Acos(Math.Clamp(D3.Dot(a, b), -1, 1)) * R;
+        double peak = double.MinValue;
+        var axis = D3.Cross(a, b).Normalized;
+        for (var s = 0.0; s <= len + 1e-9; s += .05)
+        {
+            var f = s / len; var q = (a * Math.Sin((1 - f) * len / R) + b * Math.Sin(f * len / R)).Normalized;
+            for (var u = -2.0; u <= 2.0 + 1e-9; u += .25) peak = Math.Max(peak, Twin(q + axis * (u / R)));
+        }
+        double top = path.Samples.Max(s => Alt(s.Position));
+        double away = path.Samples.Max(s => Math.Abs(D3.Dot(s.Position.Normalized, axis)) * R);
+        log.WriteLine($"straight crossing's peak {peak:0.000} km; the path tops out at {top:0.000} km, {(peak - top) * 1000:0} m under it, and strays up to {away:0.00} km from the line");
+        Assert.True(top < peak, $"the path tops out at {top:0.000} km, at or over the peaks' {peak:0.000} km: it climbed");
+        Assert.True(away > .5, $"the path stays within {away:0.00} km of the straight line: it did not weave");
+    }
+
+    /// <summary>The brief: the camera curves, fed to <see cref="SceneAnimation"/>, give back the sampled positions to
+    /// 1 m — read in memory, and after a round trip through the <c>kerr-camera/2</c> file (which rounds to 6 decimals).
+    /// The planet is moved, turned and scaled 4, so the object-to-world map is exercised; the camera's forward and up
+    /// come back to 0.01°.</summary>
+    [Fact]
+    public void Curves_RoundTrip()
+    {
+        var path = MassifPath();
+        var planet = new MeshLayer(MeshImporter.Primitive("primitive:sphere")) { Name = "Planet" };
+        foreach (var (id, v) in new[] { ("scale", 4.0), ("tx", 3.0), ("ty", -2.0), ("tz", 1.0), ("rz", 30.0), ("rx", 10.0) })
+            planet.Params().First(p => p.Id == id).Set(v);
+        var curves = path.ToCameraCurves(planet, 50);
+        Assert.Equal(["cam.x", "cam.y", "cam.z", "cam.yaw", "cam.pitch", "cam.roll", "cam.fov"], curves.Select(c => c.Id));
+        var anim = new SceneAnimation();
+        foreach (var c in curves) anim[c.Id].Curve.Keys.AddRange(c.Keys.Select(k => k.Clone()));
+        var scene = new HeadlessScene { Camera = KerrCamera.Default };
+        var file = JsonNode.Parse(anim.Write(scene, 20, 60))!;
+        Assert.Equal("kerr-camera/2", (string?)file["format"]);
+        var back = new SceneAnimation();
+        Assert.True(back.Read(file, scene, out _));
+
+        System.Numerics.Matrix4x4.Invert(planet.ObjectToWorld(), out var m);
+        double objR = MeshImporter.Primitive("primitive:sphere").Positions.Max(p => p.Length());
+        D3 ToObject(Vec3 x) => new D3(
+            x.X * (double)m.M11 + x.Y * (double)m.M21 + x.Z * (double)m.M31 + m.M41,
+            x.X * (double)m.M12 + x.Y * (double)m.M22 + x.Z * (double)m.M32 + m.M42,
+            x.X * (double)m.M13 + x.Y * (double)m.M23 + x.Z * (double)m.M33 + m.M43) * (1 / objR);
+        D3 DirToObject(Vec3 x) => new D3(
+            x.X * (double)m.M11 + x.Y * (double)m.M21 + x.Z * (double)m.M31,
+            x.X * (double)m.M12 + x.Y * (double)m.M22 + x.Z * (double)m.M32,
+            x.X * (double)m.M13 + x.Y * (double)m.M23 + x.Z * (double)m.M33).Normalized;
+
+        foreach (var (name, a) in new[] { ("in memory", anim), ("kerr-camera/2", back) })
+        {
+            double worst = 0, worstDir = 0;
+            foreach (var s in path.Samples)
+            {
+                var cam = a.CameraAt(s.T, scene.Camera);
+                worst = Math.Max(worst, (ToObject(cam.Position) - s.Position).Length * R * 1000);
+                var (f, _, up) = KerrMath.Basis(cam);
+                var df = Math.Acos(Math.Clamp(D3.Dot(DirToObject(f), s.Forward), -1, 1));
+                var du = Math.Acos(Math.Clamp(D3.Dot(DirToObject(up), s.Up), -1, 1));
+                worstDir = Math.Max(worstDir, Math.Max(df, du) * 180 / Math.PI);
+                Assert.Equal(50, cam.Fov, 1e-6);
+            }
+            log.WriteLine($"{name}: worst position {worst:0.000} m, worst direction {worstDir:0.00000}°");
+            Assert.True(worst <= 1, $"{name}: a camera position is {worst:0.000} m from its sample");
+            Assert.True(worstDir <= .01, $"{name}: a camera axis is {worstDir:0.0000}° from its sample");
+        }
+    }
+}

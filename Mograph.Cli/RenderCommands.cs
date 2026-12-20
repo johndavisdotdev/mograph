@@ -113,7 +113,9 @@ static class RenderCommands
 
         var (s, sim) = await PrepareAsync(path, o, "rendered");
         using var owned = sim;
-        using var renderer = new FrameRenderer();
+        // Ruling DY: a film's metered exposure lags the scene by about a second, as an eye's or a camera's does (a project
+        // without auto-exposure never reads it)
+        using var renderer = new FrameRenderer { Smoothing = new ExposureSmoother() };
         var frames = Math.Max(1, (int)Math.Round((to - from) * fps));
         var clock = Stopwatch.StartNew();
         var partial = output + ".partial" + Path.GetExtension(output);

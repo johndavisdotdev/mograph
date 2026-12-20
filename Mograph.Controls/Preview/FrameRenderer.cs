@@ -146,6 +146,21 @@ public sealed class FrameRenderer : IDisposable
     /// one without.</summary>
     public MeterReading? LastMeter { get; private set; }
 
+    /// <summary>A film's exposure lag (Ruling DY): set by whoever renders consecutive frames of a film (mograph film), so
+    /// that the metered exposure follows the scene with about a second's lag instead of jumping frame to frame. Null —
+    /// the default, and what a still uses — exposes every frame as metered.</summary>
+    public ExposureSmoother? Smoothing { get; set; }
+
+    /// <summary>The exposure a metered frame at film time <paramref name="time"/> is rendered at: the reading itself
+    /// without a smoother, otherwise the smoother's lagged stops with the reading kept as
+    /// <see cref="MeterReading.Unsmoothed"/>.</summary>
+    internal static MeterReading Settle(ExposureSmoother? smoothing, MeterReading m, double time)
+    {
+        if (smoothing is null) return m;
+        var stops = smoothing.Next(time, m.Stops);
+        return stops == m.Stops ? m : m with { Stops = stops, Unsmoothed = m.Stops };
+    }
+
     /// <summary>The meter's pass is rendered at the frame's size over this: every pixel of the frame at half size a side,
     /// a quarter of the frame's rays (Ruling DQ's full-frame meter, at a quarter of the frame's cost).</summary>
     public const int MeterDivisor = 2;
@@ -192,10 +207,11 @@ public sealed class FrameRenderer : IDisposable
             // Ruling DQ: the frame's own linear radiance, every pixel at half size, sets its exposure
             var t = Stopwatch.StartNew();
             int mw = Math.Max(2, w / MeterDivisor), mh = Math.Max(2, h / MeterDivisor);
-            var m = ExposureMeter.Read(await LinearAsync(metal, scene, settings, data, steps, mw, mh));
+            var m = Settle(Smoothing, ExposureMeter.Read(await LinearAsync(metal, scene, settings, data, steps, mw, mh)), scene.Time);
             LastMeter = m;
             u.Expo = (float)m.Stops;
-            meterNote = $"; metered {m.Stops:0.000} stops{(m.HighlightLimited ? " (highlights)" : "")} on {mw}×{mh} in {t.Elapsed.TotalMilliseconds:0} ms";
+            meterNote = $"; metered {m.Unsmoothed ?? m.Stops:0.000} stops{(m.HighlightLimited ? " (highlights)" : "")} on {mw}×{mh} in {t.Elapsed.TotalMilliseconds:0} ms"
+                + (m.Unsmoothed is null ? "" : $", exposed at {m.Stops:0.000} (lagged)");
         }
         var texture = Target(metal, w, h);
         var gpuMs = await Task.Run(() => metal.Render(texture, w, h, u, data));

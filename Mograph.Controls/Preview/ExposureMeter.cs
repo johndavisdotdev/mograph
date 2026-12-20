@@ -17,7 +17,41 @@ public enum ToneCurve
 /// <param name="Highlight">The 99.5th percentile of the pixels' brightest channel on the display, through the filmic
 /// curve at <paramref name="Stops"/> (display-linear, 0–1).</param>
 /// <param name="HighlightLimited">The highlights set the exposure, not the key.</param>
-public readonly record struct MeterReading(double Stops, double LogAverage, double Highlight, bool HighlightLimited);
+public readonly record struct MeterReading(double Stops, double LogAverage, double Highlight, bool HighlightLimited)
+{
+    /// <summary>What the meter read for this frame alone, when a film's <see cref="ExposureSmoother"/> moved
+    /// <see cref="Stops"/> off it; null when the frame was exposed as metered.</summary>
+    public double? Unsmoothed { get; init; }
+}
+
+/// <summary>
+/// A film's auto-exposure over time (Ruling DY): the exposure follows the meter as an eye or a camera's AE does, a
+/// first-order lag in stops — log exposure, where a doubling of the light is the same step at any brightness — with a
+/// time constant of <see cref="TimeConstant"/> seconds of film time. The meter is held over each frame's interval, so a
+/// frame <c>dt</c> after the last moves the exposure 1 − e^(−dt/τ) of the way to its own reading, whatever the frame
+/// rate: a step in the scene's brightness is 63% made up after τ.
+/// <para>The first frame takes the meter as it reads, and so does any frame whose film time does not move forward (a new
+/// take, or a still rendered on its own): there is nothing to lag behind.</para>
+/// </summary>
+public sealed class ExposureSmoother(double timeConstant = 1)
+{
+    /// <summary>τ, in seconds of film time.</summary>
+    public double TimeConstant { get; } = timeConstant > 0 ? timeConstant : throw new ArgumentOutOfRangeException(nameof(timeConstant));
+    double _time = double.NaN, _stops;
+
+    /// <summary>The exposure (stops) for the frame at film time <paramref name="time"/>, whose meter read
+    /// <paramref name="metered"/>.</summary>
+    public double Next(double time, double metered)
+    {
+        if (double.IsNaN(_time) || !(time > _time)) _stops = metered;
+        else _stops = metered + (_stops - metered) * Math.Exp(-(time - _time) / TimeConstant);
+        _time = time;
+        return _stops;
+    }
+
+    /// <summary>Forget the past: the next frame is a first frame (a cut, a new take).</summary>
+    public void Reset() => _time = double.NaN;
+}
 
 /// <summary>
 /// The full-frame exposure meter (Task 8a fix round 1, Ruling DQ). The meter reads the frame's own linear radiance

@@ -122,4 +122,52 @@ public class ExposureMeterTests(ITestOutputHelper log)
         Assert.Contains("if ((u.grade & 1) != 0) {", src);
         Assert.Contains("static float3 filmicTone(float3 c)", src);
     }
+
+    /// <summary>
+    /// Ruling DY: a film's auto-exposure follows the meter as an eye or a camera's AE does, with a time constant of about
+    /// a second, in stops (log exposure). A step in the scene's brightness — the meter going from 0 to −3 stops between
+    /// two frames — reaches 1 − 1/e ≈ 63% of the new exposure one second of film time after the first frame that saw it,
+    /// at 30 fps and at 10 fps alike, and half a second in, 1 − e^−½ ≈ 39%. (The meter is held over each frame's interval,
+    /// so the first new frame already carries one frame's worth: 1 − e^−(1 + 1/fps), 64.4% at 30 fps, 66.7% at 10.)
+    /// </summary>
+    [Fact]
+    public void Smoothing_StepReachesTwoThirdsInASecond()
+    {
+        foreach (var fps in new[] { 30.0, 10.0 })
+        {
+            var s = new ExposureSmoother();
+            Assert.Equal(1.0, s.TimeConstant);
+            double v = 0;
+            for (var i = 0; i < 10; i++) v = s.Next(i / fps, 0);
+            Assert.Equal(0, v, 1e-12);
+            var step = 10; var at = new Dictionary<int, double>();
+            for (var i = step; i <= step + (int)fps; i++) at[i - step] = s.Next(i / fps, -3) / -3;
+            double half = at[(int)(fps / 2)], one = at[(int)fps];
+            log.WriteLine($"{fps} fps: after the step {at[0]:P1} on its first frame, {half:P1} at 0.5 s, {one:P1} at 1 s");
+            Assert.Equal(1 - Math.Exp(-(1 + 1 / fps)), one, 1e-9);
+            Assert.InRange(one, .60, .67);
+            Assert.InRange(half, .37, .46);
+            Assert.True(at[0] < .1, "the first frame after the step jumped");
+        }
+    }
+
+    /// <summary>
+    /// Ruling DY: a still and a film's first frame are metered as before, unsmoothed. The renderer smooths only when a
+    /// film hands it a smoother (FrameRenderer.Smoothing; mograph film does, mograph render does not); a smoother's first
+    /// frame, and any frame whose film time does not move forward (a new take, a still), take the meter as it reads.
+    /// </summary>
+    [Fact]
+    public void Smoothing_StillAndFirstFrameUnsmoothed()
+    {
+        var m = new MeterReading(2.5, .04, .7, false);
+        Assert.Equal(m, FrameRenderer.Settle(null, m, 7));
+        var s = new ExposureSmoother();
+        var first = FrameRenderer.Settle(s, m, 7);
+        Assert.Equal(2.5, first.Stops, 1e-12);
+        var next = FrameRenderer.Settle(s, m with { Stops = -1.5 }, 7 + 1 / 30.0);
+        Assert.True(next.Stops > 2, $"the second frame took {next.Stops:0.000} stops: not smoothed");
+        Assert.Equal(-1.5, next.Unsmoothed!.Value, 1e-12);
+        var again = FrameRenderer.Settle(s, m with { Stops = -1.5 }, 0);
+        Assert.Equal(-1.5, again.Stops, 1e-12);
+    }
 }

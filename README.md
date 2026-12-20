@@ -6,6 +6,7 @@ curved spacetime. The spacetime comes from Einstein's field equations: either on
 numerical solution that Mograph's own Julia solver evolves on the GPU.
 
 ![A spinning black hole and its accretion disk, 4K](docs/imgs/still-4k.png)
+
 <sub>A spinning black hole at 3840×2160. The far side of the disk is lensed over the shadow and under it, and the
 approaching side is brightened by Doppler beaming.</sub>
 
@@ -122,6 +123,7 @@ section](#beyond-the-event-horizon-the-cauchy-horizon) uses both charts. See the
 [`Gravity.cs`](Mograph.Controls/Preview/Gravity.cs).
 
 ![A spinning black hole with the coordinate grid shown](docs/imgs/efs.png)
+
 <sub>A spinning hole with the viewport's coordinate grid switched on. The grid is a flat plane in the coordinates,
 and every line of it is bent by the same geodesics that bend the disk.</sub>
 
@@ -237,6 +239,7 @@ redshift. Spin, disk radius, temperature and Doppler strength are live parameter
 `@param` annotations in [`kerr-black-hole.metal`](Mograph.Controls/Preview/Spacetimes/kerr-black-hole.metal).
 
 ![A Kerr black hole with a thin accretion disk](docs/imgs/kerr-black-hole.jpg)
+
 <sub>A Kerr black hole (spin a/M = 0.6) with a Novikov–Thorne disk, rendered headless by the `mograph` CLI at
 3840×2160 and downscaled to 1080p (RHI-2056).</sub>
 
@@ -255,6 +258,7 @@ detects the merger (`mergedinto`), and fits the remnant's spin as its horizon se
 > The closest attached frame is the same two-body machinery on two massive bodies that are not holes:
 
 ![Two free-falling masses in a spacetime solved by the Julia solver](docs/imgs/two-body-julia-solved.jpg)
+
 <sub>Two free-falling massive spheres in a spacetime solved by the Julia library (draft quality, film time 1 s). The
 solve took 107 s and the frame 698 ms of GPU time at 1080p; Julia and Metal-native solves agree to within 4/255
 (RHI-2057).</sub>
@@ -275,9 +279,11 @@ Mograph supplies it as a rotating **winding pair** of phantom-field components
 ([`Winding.jl`](julia/MographSolver/src/Winding.jl)).
 
 ![A black hole's disk seen through a spinning wormhole mouth](docs/imgs/wormhole-hole-enters.jpg)
+
 <sub>A black hole and its disk seen through the near mouth of a spinning wormhole (engine tier, 1080p, RHI-2045).</sub>
 
 ![A wormhole whose two mouths fall freely](docs/imgs/wormhole-free-fall.jpg)
+
 <sub>One wormhole with both mouths in free fall, lensing the star field (golden frame, 1080p, RHI-2049).</sub>
 
 The exotic matter is solved, not drawn. This is the starting data for a throat with one ingoing **maintenance
@@ -285,6 +291,7 @@ pulse** of its own phantom field. Panels (d) and (e) show what remains of the Ha
 after the solve:
 
 ![Starting data with a maintenance pulse of phantom field](docs/imgs/phantom-pulse-initial-data.jpg)
+
 <sub>A slice through mouth A: the pulse in φ, its momentum, the curvature it carries, and the constraint residuals
 (Hamiltonian rms 7.2e-5; ADM mass change −0.0313 against −0.0310 predicted). Metal, Float32 (RHI-2028).</sub>
 
@@ -296,6 +303,7 @@ field holds the mouths open while the hole crosses. The solver measures throats,
 going through ([`Wormholes.jl`](julia/MographSolver/src/Wormholes.jl)).
 
 ![The disk bursts through the far mouth](docs/imgs/wormhole-disk-bursts.jpg)
+
 <sub>The goal film's draft: the hole's disk bursts out of the mouth toward the camera (engine tier; the collapse after
 this point is hand-keyed in the draft; RHI-2045).</sub>
 
@@ -305,6 +313,7 @@ No solving happened during the render: every ray read the stored metric. The 450
 (4.5 s a frame).
 
 [![The passage: a black hole crossing a wormhole (click to play on YouTube)](docs/media/passage-poster.jpg)](https://youtu.be/YxyGMGroEQA)
+
 <sub>Click to play the passage [on YouTube](https://youtu.be/YxyGMGroEQA) (30 s, 640×480, 15 fps). The hole's shadow and its lensed disk sit inside
 the mouth's rings of lensed sky.</sub>
 
@@ -330,6 +339,7 @@ grey Eddington atmosphere, fitted per channel to the quadratic law. Like everyth
 simulation put it when the light left it, and it is lensed.
 
 ![A 3,100 K red dwarf rising over the planet](docs/imgs/red-dwarf-flare.jpg)
+
 <sub>A 3,100 K red dwarf rising over the planet, with the camera's lens flare (1080p, RHI-2045).</sub>
 
 ### Close-up planets
@@ -343,13 +353,16 @@ The **halogen planet** (RHI-2043) is a Mars-sized world (3,390 km radius) with:
 - dust and chlorine-ice storms, soft star shadows, ambient occlusion and bounce light.
 
 ![The halogen planet from low altitude](docs/imgs/planet-below.jpg)
+
 <sub>The planet below, in Mograph's own planet shader (RHI-2045).</sub>
 
 ![The halogen planet's sky at low sun](docs/imgs/planet-low-sun-sky.jpg)
+
 <sub>The lowland sky at low sun, 1080p. The Cl₂ column matches the Julia reference to within 0.3% at 0, 12 and
 26 km (RHI-2133).</sub>
 
 ![A dust storm front on the halogen planet](docs/imgs/planet-storm-front.jpg)
+
 <sub>A storm front, 1080p, 9.4 s of GPU time. A storm frame costs about 3.4× a clear-air frame (RHI-2134).</sub>
 
 ### A relativistic camera
@@ -358,6 +371,7 @@ The camera is an observer with a 4-velocity, not a pinhole. At high speed the sk
 (aberration and Doppler shift), and clocks follow proper time ($\tau$ is shown in the viewport).
 
 ![The approach to the wormhole at 0.74c](docs/imgs/approach-0.74c.jpg)
+
 <sub>Accelerating at up to 0.74c toward a spinning mouth (RHI-2045).</sub>
 
 ### Films
@@ -368,6 +382,7 @@ that can ride a body, even through a wormhole; per-camera auto-exposure; and H.2
 the wormhole:
 
 ![Contact sheet of the 72.8 s goal-film preview](docs/imgs/film-contact-sheet.jpg)
+
 <sub>72.8 s, 1,092 frames at 640×480 and 15 fps, supersampled 3×. 1 h 35 min on a shared GPU (RHI-2045).</sub>
 
 ## Procedural planets with custom shaders
@@ -396,15 +411,18 @@ The 72.8-second goal-film preview flies low over this world. This frame is 38 s 
 frozen chlorine lake, with the camera's lens flare.
 
 ![A red dwarf over a frozen chlorine lake](docs/imgs/planet-full-t38.png)
+
 <sub>Film time 38 s of the goal-film preview, 640×480.</sub>
 
 [![The goal-film showcase (click to play on YouTube)](docs/media/gargantua-poster.jpg)](https://youtu.be/bNV29ULi3TM)
+
 <sub>Click to play the showcase [on YouTube](https://youtu.be/bNV29ULi3TM): a little of everything, from the low pass
 over the planet and the red dwarf rising with its lens flare to the wormhole and the black hole's crossing.</sub>
 
 From orbit, the same shader draws the limb, the thin band of air on the horizon and the storm systems:
 
 [![A 4K flyover above the planet's limb (click to play on YouTube)](docs/media/flyover-4k-poster.jpg)](https://youtu.be/BZ7-9IbX6Ek)
+
 <sub>Click to play the flyover [on YouTube](https://youtu.be/BZ7-9IbX6Ek) (10 s, 3840×2160, 30 fps).</sub>
 
 ## Beyond the event horizon: the Cauchy horizon
@@ -449,6 +467,7 @@ flowchart LR
   the camera is (`inside the Cauchy horizon`, `inside a white hole`).
 
 [![Escaping through the Cauchy horizon (click to play on YouTube)](docs/media/cauchy-horizon-poster.jpg)](https://youtu.be/eCdaQsGLSyU)
+
 <sub>Click to play [on YouTube](https://youtu.be/eCdaQsGLSyU) (2 min 30 s). A loose depiction of the trip: a ship plunges
 past the disk and through the event horizon. Inside the Cauchy horizon it fires its engines, rides out through the
 white hole and into a new universe.</sub>
