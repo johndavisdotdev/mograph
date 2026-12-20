@@ -67,10 +67,10 @@ CHANGED.
 
 PART 2: THE HOLE, WIDE AND SWARM CAMERAS.
 - hole (attached to bh): HOLE_CAM_M = 10 M behind the hole along −v̂, v̂ its direction of travel at each 30 Hz key,
-  tilted HOLE_CAM_ELEV = 5° towards +Ez about the axis ⟂ v̂ and Ez (Ruling DG2; the brief's disk-plane offset put the
+  tilted HOLE_CAM_ELEV = 2° towards +Ez about the axis ⟂ v̂ and Ez (Rulings DG2, DN; the brief's disk-plane offset put the
   camera 12.7 units off the line of flight, and its landing through the throat jumped 5.8 units and 51°); the look along
   v̂; fov 60°. Offset and look are written in bh's axes, R = Rz·Ry·Rx from its rx, ry, rz (the axes BodyAt reports); the
-  offset is a rest-frame one, which CameraOn contracts. The hole sits 5° below the frame's centre. The camera crosses
+  offset is a rest-frame one, which CameraOn contracts. The hole sits 2° below the frame's centre. The camera crosses
   the throat just after the hole, carried by the hole's own map (Ruling CK), and flies into the star 0.28 s after it:
   through the placeholder's fade the renderer draws its view from inside the star's sphere.
 - wide (attached to planetbody, WIDE_DIST = 40 units out, fov 65°): to pass + 5 s on the star's side, the offset
@@ -200,7 +200,7 @@ EXPOSURE_LOW_PASS = 6.5
 EXPOSURE_FINALE = -12.5
 EXPOSURE = {"orbit": 6.5, "surface": 6.5, "hole": -12.5, "swarm": -12.5, "wide": -6.0}   # trip: the ramp
 HOLE_CAM_M = 10.0                        # the hole camera: 10 M behind the hole, along −v̂ in its disk plane,
-HOLE_CAM_ELEV = 5.0                      # raised 5° towards the hole's +Ez
+HOLE_CAM_ELEV = 2.0                      # tilted 2° towards the hole's +Ez, off −v̂ (Ruling DN; DG2 had 5°)
 HOLE_FOV = 60.0
 WIDE_DIST = 40.0                         # the wide camera: 40 units from the planet's centre
 WIDE_FOV = 65.0
@@ -960,7 +960,7 @@ def stage_cameras(w, P, m, misses):
     hv = ", ".join(f"{norm(P.vel('bh', t)) / C:.4f}" for t in (m["exit"] - 5, m["exit"] + 1, m["exit"] + 5, m["pass_t"], star - 5))
     print(f"the hole's speed (c) at exit − 5 s, exit + 1 s, exit + 5 s, the pass and star − 5 s: {hv}")
     print(f"[hole] offset {norm(h_off) / M_HOLE:.2f} M in bh's axes ({h_off[0]:.4f}, {h_off[1]:.4f}, {h_off[2]:.4f}); v̂ is {h_vtilt:.2f}° out of "
-          f"the disk plane; the hole sits {HOLE_CAM_ELEV:.2f}° below the look (DG2); it reaches the star "
+          f"the disk plane; the hole sits {HOLE_CAM_ELEV:.2f}° below the look (DG2, DN); it reaches the star "
           f"{HOLE_CAM_M * M_HOLE / norm(P.vel('bh', star - 5)):.3f} s after the hole")
     wf = [abs(F[2]) for F, _ in wide[1]]; sf = [abs(F[2]) for F, _ in swarm[1]]
     print(f"[wide] {WIDE_DIST:.0f} units out, fov {WIDE_FOV:.0f}°; the swing over pass + {WIDE_TURN[0]:.0f}…{WIDE_TURN[1]:.0f} s; "

@@ -197,3 +197,25 @@ After DG2, `HoleCamera_RidesTenMBehind_AboveTheDisk` is green: 10.000 M, 5.00° 
 
 **Full Mograph.Tests run:** not re-run after DG2. Only `make_v2.py`, the project and the FilmV2 tests changed, and
 these hole tests ran as above.
+
+## Fix: DN
+
+**Status: green.** The hole camera's tilt is now 2° above the direction of travel, and the 5° limit on the jump is kept.
+
+- **Generator:** HOLE_CAM_ELEV = 2.0 in `make_v2.py`. The project is regenerated (`--reuse-paths`) and the beats are
+  unchanged.
+- **Tests:** `HoleCamera_RidesTenMBehind_AboveTheDisk` now checks the 2° from −v̂ (band 1.5–2.5°). It measured 10.000 M
+  behind, 2.00° up from −v̂, with forward within 0.00° of v.
+
+**The jumps:**
+- The camera reaches mid-throat at 95.3386 s, 1.18 units from the hole's crossing point.
+- **CK landing jump:** 0.048 units, and its forward turns 4.602° (5° tilt: 0.297 units, 11.5°).
+- **Frame to frame**, the 30 fps frames 95.3333 → 95.3667 s: 0.241 units and 4.602°.
+  `HoleCamera_ThroughTheExit_JumpsLessThanAUnitAndFiveDegrees` is **green**, but the turn is only 0.4° inside the 5°
+  limit.
+- **Framing:** the hole now sits 2° below the frame's centre.
+
+**Suite:** Mograph.Tests with the contract's filter, CliTests included, under `caffeinate -i`: 282 total, **280 passed,
+2 failed**. The 2 failures are the baseline reds, SteepestPlaces and DrainageDensity; there are no new reds.
+FilmV2ProjectTests is 20/20 and CliTests 34/34. **The AppTests are still pending** until the Metal Toolchain is
+installed.

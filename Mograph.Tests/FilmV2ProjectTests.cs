@@ -606,12 +606,12 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
             var f = Body("bh", t); var c = Cam("hole", t);
             var rest = Uncontract(P(c.Position) - f.X, f.V);
             var d = rest.Length / M;
-            // Ruling DG2: the 5° is measured from −v̂, about the axis ⟂ to v and the spin axis, towards +Ez
+            // Rulings DG2, DN: the 2° is measured from −v̂, about the axis ⟂ to v and the spin axis, towards +Ez
             var el = Deg(rest, f.V * -1) * Math.Sign(D3.Dot(rest, f.Ez - f.V.Normalized * D3.Dot(f.Ez, f.V.Normalized)));
             var fw = Deg(P(KerrMath.Basis(c).F), f.V);
             (dlo, dhi, elo, ehi, fmax) = (Math.Min(dlo, d), Math.Max(dhi, d), Math.Min(elo, el), Math.Max(ehi, el), Math.Max(fmax, fw));
             Assert.InRange(d, 9, 11);
-            Assert.InRange(el, 2, 8);
+            Assert.InRange(el, 1.5, 2.5);                    // Ruling DN: 2° up from −v̂
             Assert.True(fw < 15, $"the hole camera looks {fw:0.0}° off the hole's velocity at {t} s");
         }
         log.WriteLine($"before the crossing: {dlo:0.000}–{dhi:0.000} M behind, {elo:0.00}–{ehi:0.00}° up from −v̂, forward within {fmax:0.00}° of v");
