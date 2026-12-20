@@ -7,10 +7,10 @@ using Mograph.Controls.Preview.Relativity;
 namespace Mograph.Cli;
 
 /// <summary><c>render</c>, <c>film</c> and <c>solve</c>: frames and films with the final-render settings, and solves.</summary>
-static class RenderCommands
+static partial class RenderCommands
 {
     /// <summary>The options that set up the scene, shared by render and film.</summary>
-    static readonly string[] SceneValued = ["--out", "--size", "--supersample", "--light-speed", "--solve", "--solve-span", "--solver", "--load-solve", "--save-solve"];
+    static readonly string[] SceneValued = ["--out", "--size", "--supersample", "--light-speed", "--solve", "--solve-span", "--solver", "--load-solve", "--save-solve", "--camera"];
     static readonly string[] SceneFlags = ["--numerical", "--no-grid"];
 
     static void RequireMetal()
@@ -19,23 +19,26 @@ static class RenderCommands
     }
 
     /// <summary>The scene options, checked before anything slow starts.</summary>
-    sealed record SceneOptions(double? LightSpeed, bool NoGrid, bool Numerical, SolveQuality? Solve, double? SolveSpan, SolverKind? Solver, string? LoadSolve, string? SaveSolve)
+    sealed record SceneOptions(double? LightSpeed, bool NoGrid, bool Numerical, SolveQuality? Solve, double? SolveSpan, SolverKind? Solver, string? LoadSolve, string? SaveSolve, string? Camera = null)
     {
         public static SceneOptions From(Args a) => new(
             a.Get("--light-speed") is { } c ? Args.Number(c, "--light-speed") : null, a.Has("--no-grid"), a.Has("--numerical"),
             a.Get("--solve") is { } q ? Args.Choice<SolveQuality>(q, "--solve") : null,
             a.Get("--solve-span") is { } s ? Args.Number(s, "--solve-span") : null,
             a.Get("--solver") is { } k ? Args.Choice<SolverKind>(k, "--solver") : null,
-            a.Get("--load-solve"), a.Get("--save-solve"));
+            a.Get("--load-solve"), a.Get("--save-solve"), a.Get("--camera"));
     }
 
     /// <summary>Open the project, set it up as asked and, with --solve, solve its spacetime first (or fail saying why).</summary>
-    static async Task<(Session S, SceneSimulation Sim)> PrepareAsync(string path, SceneOptions o, string doing)
+    /// <param name="check">Run once the project is open and clean, before any solve: what a command can refuse knowing only the project.</param>
+    static async Task<(Session S, SceneSimulation Sim)> PrepareAsync(string path, SceneOptions o, string doing, Action<Session>? check = null)
     {
         if ((o.LoadSolve is not null || o.SaveSolve is not null) && o.Solve is null) throw new UsageException("--load-solve and --save-solve go with --solve QUALITY");
         if (o.LoadSolve is not null && !File.Exists(o.LoadSolve)) throw new CliException($"the saved solve {o.LoadSolve} was not found");
         var s = Session.Open(path);
         s.RequireClean(doing);
+        if (o.Camera is not null) UseCamera(s, o.Camera);
+        check?.Invoke(s);
         var scene = s.Scene;
         if (o.LightSpeed is { } c) scene.LightSpeed = c;
         if (o.NoGrid) scene.ShowGuides = false;
@@ -54,6 +57,25 @@ static class RenderCommands
             if (r.Solved!.Crashed) Console.Error.WriteLine($"[solve] WARNING: the solve stopped early, at film time {r.Solved.EndT / scene.LightSpeed:0.##} s; later frames show the bodies coasting on its last state");
         }
         return (s, sim);
+    }
+
+    /// <summary>Make a camera the one that renders. A named camera with no keys and no body shows its own pose, not the scene's camera.</summary>
+    static void UseCamera(Session s, string id)
+    {
+        var ids = s.Anim.CameraIds;
+        if (!ids.Contains(id)) throw new CliException($"the project has no camera “{id}”; its cameras are: {string.Join(", ", ids)}");
+        s.Anim.ActiveCamera = id;
+        if (id != SceneAnimation.MainCamera && !s.Anim.HasCameraKeys) s.Scene.Camera = s.Anim.RestOf(id);
+    }
+
+    /// <summary>--from and --to against the film's end (a project's own length, else the default), once the project is open.</summary>
+    static double CheckSpan(double from, string? fromText, double? to, string? toText, double end)
+    {
+        if (from > end) throw new UsageException($"--from {fromText} is after the end of the film ({end:0.###} s)");
+        if (to is { } t && t > end) throw new UsageException($"--to {toText} is after the end of the film ({end:0.###} s)");
+        var resolved = to ?? end;
+        if (resolved <= from) throw new UsageException($"--to {resolved:0.###} s is not after --from {from:0.###} s");
+        return resolved;
     }
 
     /// <summary>One frame at film time t, as the app's final render makes it.</summary>
@@ -96,9 +118,10 @@ static class RenderCommands
         var a = Args.Parse("film", words, [.. SceneValued, "--from", "--to", "--fps", "--codec", "--ffmpeg"], SceneFlags);
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var output = a.Require("--out", "FILE.mp4 or FILE.mov");
-        var from = a.Get("--from") is { } f0 ? Args.Time(f0, "--from") : 0;
-        var to = a.Get("--to") is { } f1 ? Args.Time(f1, "--to") : FilmClock.Duration;
-        if (to <= from) throw new UsageException($"--to {to:0.###} s is not after --from {from:0.###} s");
+        var (fromText, toText) = (a.Get("--from"), a.Get("--to"));
+        var from = fromText is not null ? Args.Time(fromText, "--from", withinDefaultLength: false) : 0;
+        double? toGiven = toText is not null ? Args.Time(toText, "--to", withinDefaultLength: false) : null;
+        if (toGiven <= from) throw new UsageException($"--to {toGiven:0.###} s is not after --from {from:0.###} s");
         var fps = Args.Integer(a.Get("--fps") ?? FilmClock.Fps.ToString(System.Globalization.CultureInfo.InvariantCulture), "--fps", 1, 240);
         var (w, h) = Args.Size(a.Get("--size") ?? "1920x1080", "--size");
         var ss = Args.Integer(a.Get("--supersample") ?? "1", "--supersample", 1, 8);
@@ -111,7 +134,8 @@ static class RenderCommands
         catch (FileNotFoundException e) { throw new CliException(e.Message); }
         var o = SceneOptions.From(a);
 
-        var (s, sim) = await PrepareAsync(path, o, "rendered");
+        var to = 0.0;
+        var (s, sim) = await PrepareAsync(path, o, "rendered", opened => to = CheckSpan(from, fromText, toGiven, toText, opened.Load.End ?? FilmClock.Duration));
         using var owned = sim;
         using var renderer = new FrameRenderer();
         var frames = Math.Max(1, (int)Math.Round((to - from) * fps));

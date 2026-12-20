@@ -18,10 +18,40 @@ public sealed class FilmEncoder : IDisposable
     {
         var fit = sourceWidth == width && sourceHeight == height ? "" :
             $" -vf \"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}\"";
-        // ProRes 422 HQ, 10-bit 4:2:2 (for editing; no size limit short of 8K-class frames, where H.264's levels end)
-        var enc = codec == FilmCodec.ProRes ? "-c:v prores_ks -profile:v 3 -vendor apl0 -pix_fmt yuv422p10le" : "-c:v libx264 -pix_fmt yuv420p -crf 16 -movflags +faststart";
         return string.Create(CultureInfo.InvariantCulture,
-            $"-y -loglevel error -f rawvideo -pix_fmt bgra -s {sourceWidth}x{sourceHeight} -r {fps} -i -{fit} {enc} \"{output}\"");
+            $"-y -loglevel error -f rawvideo -pix_fmt bgra -s {sourceWidth}x{sourceHeight} -r {fps} -i -{fit} {CodecPart(codec)} \"{output}\"");
+    }
+
+    /// <summary>The encoder's options: ProRes 422 HQ, 10-bit 4:2:2 (for editing; no size limit short of 8K-class frames,
+    /// where H.264's levels end), or H.264.</summary>
+    static string CodecPart(FilmCodec codec) => codec == FilmCodec.ProRes
+        ? "-c:v prores_ks -profile:v 3 -vendor apl0 -pix_fmt yuv422p10le"
+        : "-c:v libx264 -pix_fmt yuv420p -crf 16 -movflags +faststart";
+
+    /// <summary>ffmpeg's arguments for a take: <paramref name="frames"/> numbered PNGs from <paramref name="startNumber"/> (the
+    /// <paramref name="pattern"/> is a printf-style path such as <c>f/%06d.png</c>) as a film that starts at <paramref name="timecode"/>.</summary>
+    public static string SequenceArguments(string pattern, int startNumber, int frames, int fps, string timecode, string output, FilmCodec codec) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"-y -loglevel error -framerate {fps} -start_number {startNumber} -i \"{pattern}\" -frames:v {frames} -timecode {timecode} {CodecPart(codec)} \"{output}\"");
+
+    /// <summary>Encode a numbered PNG sequence as a take with a timecode track. It is written beside <paramref name="output"/> as
+    /// <c>.partial</c> and moved into place when ffmpeg is done; if ffmpeg fails nothing is left and an <see cref="IOException"/> carries what it said.</summary>
+    public static void EncodeSequence(string pattern, int startNumber, int frames, int fps, string timecode, string output, FilmCodec codec, string? ffmpeg = null)
+    {
+        var partial = output + ".partial" + Path.GetExtension(output);
+        File.Delete(partial);
+        var psi = new ProcessStartInfo(FindFfmpeg(ffmpeg), SequenceArguments(pattern, startNumber, frames, fps, timecode, partial, codec))
+        { RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        using var p = Process.Start(psi) ?? throw new IOException("ffmpeg did not start.");
+        var said = p.StandardError.ReadToEndAsync();
+        p.WaitForExit();
+        var errors = said.GetAwaiter().GetResult().Trim();
+        if (p.ExitCode != 0 || !File.Exists(partial))
+        {
+            File.Delete(partial);
+            throw new IOException($"ffmpeg could not encode {output} (exit code {p.ExitCode}): {errors}");
+        }
+        File.Move(partial, output, overwrite: true);
     }
 
     /// <summary>The codec a --codec argument names: h264 (also when none is given) or prores.</summary>

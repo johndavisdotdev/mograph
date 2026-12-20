@@ -6,10 +6,13 @@ using Mograph.Cli;
 const string Usage = """
     usage: mograph COMMAND ...
 
-      render P.json --out F.png [--at S] [--size WxH] [--supersample N] [--numerical] [--light-speed U] [--no-grid]
+      render P.json --out F.png [--at S] [--camera ID] [--size WxH] [--supersample N] [--numerical] [--light-speed U] [--no-grid]
                     [--solve draft|normal|high] [--solve-span S] [--solver julia|metal] [--load-solve F] [--save-solve F]
-      film P.json --out F.mp4|.mov [--from S] [--to S] [--fps N] [--size WxH] [--codec h264|prores] [--ffmpeg PATH]
-                    and render's scene options
+      film P.json --out F.mp4|.mov [--camera ID] [--from S] [--to S] [--fps N] [--size WxH] [--codec h264|prores] [--ffmpeg PATH]
+                    and render's scene options (--to is the project's end by default)
+      takes P.json --out DIR [--cameras ID,ID] [--from S] [--to S] [--fps N] [--size WxH] [--supersample N] [--ffmpeg PATH] [--no-encode]
+                    and render's scene options: every camera's frames in DIR/ID/frames, resumable (frame n is film time n/fps; frames two
+                    cameras share are rendered once), then DIR/ID.mov (ProRes) and DIR/ID.mp4 (H.264) with a timecode track
       solve P.json --quality draft|normal|high --save F [--span S] [--light-speed U]
 
       project show P.json [--json]
@@ -32,9 +35,10 @@ try
     {
         "render" => await RenderCommands.Render(rest),
         "film" => await RenderCommands.Film(rest),
+        "takes" => await RenderCommands.Takes(rest),
         "solve" => await RenderCommands.Solve(rest),
         "project" => ProjectCommands.Run(rest),
-        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, solve and project"),
+        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, takes, solve and project"),
     };
 }
 catch (UsageException e) { Console.Error.WriteLine($"mograph: {e.Message}\n(mograph --help lists the commands)"); return 2; }

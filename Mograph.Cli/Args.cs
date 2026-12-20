@@ -82,13 +82,14 @@ sealed class Args
         return v;
     }
 
-    /// <summary>A film time: seconds (2.5) or a timecode (HH:MM:SS:FF, MM:SS:FF, MM:SS), inside the film.</summary>
-    public static double Time(string text, string what)
+    /// <summary>A film time: seconds (2.5) or a timecode (HH:MM:SS:FF, MM:SS:FF, MM:SS), inside the film. With
+    /// <paramref name="withinDefaultLength"/> false the end is not checked here (a project's film may be longer than the default).</summary>
+    public static double Time(string text, string what, bool withinDefaultLength = true)
     {
         if (Timecode.Parse(text, FilmClock.Fps) is not { } t || !double.IsFinite(t))
             throw new UsageException($"{what} “{text}” is not a time: give seconds (2.5) or a timecode (00:00:02:15)");
         if (t < 0) throw new UsageException($"{what} {text} is before the start of the film");
-        if (t > FilmClock.Duration) throw new UsageException($"{what} {text} is after the end of the film ({FilmClock.Duration} s)");
+        if (withinDefaultLength && t > FilmClock.Duration) throw new UsageException($"{what} {text} is after the end of the film ({FilmClock.Duration} s)");
         return t;
     }
 

@@ -1,0 +1,89 @@
+using Mograph.Controls.Animation;
+using Mograph.Controls.Imaging;
+using Mograph.Controls.Preview;
+using Mograph.Controls.Project;
+using Xunit;
+
+namespace Mograph.Tests;
+
+/// <summary>The files and the clock of per-camera takes (no GPU): where frames live, when one is whole, which frame is which time,
+/// and when two cameras see the same thing.</summary>
+public class TakesTests : IDisposable
+{
+    readonly string _dir = Directory.CreateTempSubdirectory("mograph-takes-").FullName;
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+
+    [Fact]
+    public void FramePath_IsSixDigitsUnderTheCamera() =>
+        Assert.Equal(Path.Combine("out", "orbit", "frames", "000042.png"), Takes.FramePath("out", "orbit", 42));
+
+    [Fact]
+    public void IsComplete_OnlyWhenTheFileEndsWithIEND()
+    {
+        var bytes = PngWriter.Encode(new byte[16 * 8 * 4], 16, 8);
+        var whole = Path.Combine(_dir, "whole.png"); File.WriteAllBytes(whole, bytes);
+        var short1 = Path.Combine(_dir, "short1.png"); File.WriteAllBytes(short1, bytes[..^1]);
+        var half = Path.Combine(_dir, "half.png"); File.WriteAllBytes(half, bytes[..(bytes.Length / 2)]);
+        var tiny = Path.Combine(_dir, "tiny.png"); File.WriteAllBytes(tiny, [1, 2, 3]);
+
+        Assert.True(Takes.IsComplete(whole));
+        Assert.False(Takes.IsComplete(short1));
+        Assert.False(Takes.IsComplete(half));
+        Assert.False(Takes.IsComplete(tiny));
+        Assert.False(Takes.IsComplete(Path.Combine(_dir, "missing.png")));
+    }
+
+    [Fact]
+    public void FrameRange_IsOnTheFilmClock()
+    {
+        Assert.Equal((30, 33), Takes.FrameRange(2.0, 2.2, 15));
+        Assert.Equal((0, 1925), Takes.FrameRange(0, 128.3, 15));
+        Assert.Equal((1, 3), Takes.FrameRange(0.1, 0.3, 10));
+    }
+
+    [Fact]
+    public void SharedThrough_StopsAtTheFirstDifference()
+    {
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        var rest = new KerrCamera(new Vec3(1, 2, 3), 10, -5, 2, 40);
+        foreach (var id in new[] { "a", "b", "c" }) anim.AddCamera(id, rest);
+        foreach (var id in new[] { "a", "b" })
+            foreach (var (t, x) in new[] { (0.0, 0.0), (0.5, 1.0), (1.0, 2.0) }) anim[$"cam.{id}.x"].Curve.SetKey(t, x, CurveInterpolation.Linear);
+        anim["cam.a.x"].Curve.SetKey(1.5, 3, CurveInterpolation.Linear);
+        anim["cam.b.x"].Curve.SetKey(1.5, 9, CurveInterpolation.Linear);
+        anim["cam.c.x"].Curve.SetKey(0, 5, CurveInterpolation.Linear);   // c differs from the very first frame
+
+        Assert.Equal(29, Takes.SharedThrough(anim, scene, "a", "b", 30, 60));
+        Assert.Equal(-1, Takes.SharedThrough(anim, scene, "a", "c", 30, 60));
+        Assert.Equal(59, Takes.SharedThrough(anim, scene, "a", "a", 30, 60));
+        // the end cuts it: frames before 20 are shared
+        Assert.Equal(19, Takes.SharedThrough(anim, scene, "a", "b", 30, 20));
+        var s = Takes.StateOf(anim, scene, "a", 1.0);
+        Assert.Equal(anim.CameraAt("a", 1.0 - 1.0 / 240, scene.Camera), s.Before);
+        Assert.Equal(anim.CameraAt("a", 1.0, scene.Camera), s.At);
+        Assert.Equal(anim.CameraAt("a", 1.0 + 1.0 / 240, scene.Camera), s.After);
+    }
+
+    [Fact]
+    public void SharedThrough_SeesAnExposureDifference()
+    {
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        var rest = new KerrCamera(new Vec3(1, 2, 3), 10, -5, 2, 40);
+        anim.AddCamera("a", rest); anim.AddCamera("b", rest);
+        foreach (var (t, ev) in new[] { (0.0, 0.0), (0.5, 0.0), (1.0, 2.0) }) anim["exposure.b"].Curve.SetKey(t, ev, CurveInterpolation.Linear);
+
+        Assert.Equal(15, Takes.SharedThrough(anim, scene, "a", "b", 30, 60));   // exposure.b leaves 0 EV after 0.5 s: frame 15 (0.5 s) still agrees, 16 does not
+    }
+
+    [Fact]
+    public void Manifest_RoundTrips()
+    {
+        var dir = Path.Combine(_dir, "nested", "out");
+        Assert.Null(TakesManifest.Read(dir));
+        var m = new TakesManifest(15, 640, 480, 3);
+        m.Write(dir);
+        Assert.Equal(m, TakesManifest.Read(dir));
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "takes.json")))!;
+        Assert.Equal("mograph-takes/1", (string?)json["format"]);
+    }
+}

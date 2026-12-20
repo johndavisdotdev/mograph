@@ -1,0 +1,131 @@
+using System.Diagnostics;
+using System.Globalization;
+using Mograph.Controls.Animation;
+using Mograph.Controls.Imaging;
+using Mograph.Controls.Preview;
+using Mograph.Controls.Timeline;
+using TakeFiles = Mograph.Controls.Project.Takes;
+using Mograph.Controls.Project;
+
+namespace Mograph.Cli;
+
+/// <summary><c>takes</c>: one film per camera, rendered frame by frame into folders that a re-run picks up where it stopped.</summary>
+static partial class RenderCommands
+{
+    public static async Task<int> Takes(IReadOnlyList<string> words)
+    {
+        RequireMetal();
+        var a = Args.Parse("takes", words, [.. SceneValued.Where(v => v != "--camera"), "--cameras", "--from", "--to", "--fps", "--ffmpeg"], [.. SceneFlags, "--no-encode"]);
+        var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
+        var outDir = a.Require("--out", "DIR");
+        var (fromText, toText) = (a.Get("--from"), a.Get("--to"));
+        var from = fromText is not null ? Args.Time(fromText, "--from", withinDefaultLength: false) : 0;
+        double? toGiven = toText is not null ? Args.Time(toText, "--to", withinDefaultLength: false) : null;
+        if (toGiven <= from) throw new UsageException($"--to {toGiven:0.###} s is not after --from {from:0.###} s");
+        var fps = Args.Integer(a.Get("--fps") ?? FilmClock.Fps.ToString(CultureInfo.InvariantCulture), "--fps", 1, 240);
+        var (w, h) = Args.Size(a.Get("--size") ?? "1920x1080", "--size");
+        var ss = Args.Integer(a.Get("--supersample") ?? "1", "--supersample", 1, 8);
+        if ((long)w * ss > 16384 || (long)h * ss > 16384) throw new UsageException($"--size {w}x{h} with --supersample {ss} is more than 16384 pixels a side");
+        var encode = !a.Has("--no-encode");
+        string? ffmpeg = null;
+        if (encode)
+        {
+            try { ffmpeg = FilmEncoder.FindFfmpeg(a.Get("--ffmpeg")); }
+            catch (FileNotFoundException e) { throw new CliException(e.Message); }
+        }
+        List<string>? asked = null;
+        if (a.Get("--cameras") is { } list)
+        {
+            asked = [.. list.Split(',', StringSplitOptions.TrimEntries)];
+            if (asked.Any(string.IsNullOrEmpty)) throw new UsageException($"--cameras “{list}” has an empty camera id");
+            if (asked.GroupBy(c => c).FirstOrDefault(g => g.Count() > 1) is { } twice) throw new UsageException($"--cameras names “{twice.Key}” more than once");
+        }
+        var o = SceneOptions.From(a);
+        var manifest = new TakesManifest(fps, w, h, ss);
+
+        List<string> cameras = [];
+        var to = 0.0;
+        var (s, sim) = await PrepareAsync(path, o, "rendered", opened =>
+        {
+            // everything that can be refused is refused here, before a solve or a frame, and before the folder is touched
+            var ids = opened.Anim.CameraIds;
+            cameras = asked ?? [.. ids];
+            if (cameras.FirstOrDefault(c => !ids.Contains(c)) is { } unknown)
+                throw new CliException($"the project has no camera “{unknown}”; its cameras are: {string.Join(", ", ids)}");
+            to = CheckSpan(from, fromText, toGiven, toText, opened.Load.End ?? FilmClock.Duration);
+            TakesManifest? held;
+            try { held = TakesManifest.Read(outDir); }
+            catch (InvalidDataException e) { throw new CliException(e.Message); }
+            if (held is not null && held != manifest)
+                throw new CliException($"{outDir} holds takes at {held.Width}×{held.Height}, {held.Fps} fps, supersample {held.Supersample}; "
+                    + $"this run asks for {w}×{h}, {fps} fps, supersample {ss}: use another --out");
+            if (TakeFiles.FrameRange(from, to, fps) is var (f0, e0) && e0 <= f0) throw new UsageException($"no frame of a {fps} fps film falls between {from:0.###} s and {to:0.###} s");
+            manifest.Write(outDir);
+        });
+        using var owned = sim;
+        using var renderer = new FrameRenderer();
+        var (first, end) = TakeFiles.FrameRange(from, to, fps);
+
+        // which earlier camera shows what a later one does, and through which frame (the cameras' poses are a matter of the animation alone)
+        var shared = new int[cameras.Count, cameras.Count];
+        for (var j = 1; j < cameras.Count; j++)
+            for (var i = 0; i < j; i++)
+            {
+                shared[i, j] = TakeFiles.SharedThrough(s.Anim, s.Scene, cameras[i], cameras[j], fps, end);
+                if (shared[i, j] >= first) Console.Error.WriteLine($"[takes] {cameras[j]} shows what {cameras[i]} does through frame {shared[i, j]}");
+            }
+
+        var (baseCamera, baseExposure) = (s.Scene.Camera, s.Scene.Exposure);
+        var rendered = new int[cameras.Count]; var reused = new int[cameras.Count]; var onDisk = new int[cameras.Count];
+        var clock = Stopwatch.StartNew(); var renders = 0;
+        for (var n = first; n < end; n++)
+            for (var c = 0; c < cameras.Count; c++)
+            {
+                var file = TakeFiles.FramePath(outDir, cameras[c], n);
+                if (TakeFiles.IsComplete(file)) { onDisk[c]++; continue; }
+                var source = Enumerable.Range(0, c).Where(i => shared[i, c] >= n && TakeFiles.IsComplete(TakeFiles.FramePath(outDir, cameras[i], n))).Select(i => (int?)i).FirstOrDefault();
+                if (source is { } i0)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.Copy(TakeFiles.FramePath(outDir, cameras[i0], n), file + ".tmp", overwrite: true);
+                    File.Move(file + ".tmp", file, overwrite: true);
+                    reused[c]++;
+                    continue;
+                }
+                // each camera starts from the scene as it was opened: what an earlier camera's keys left in it must not show
+                s.Scene.Camera = baseCamera; s.Scene.Exposure = baseExposure;
+                UseCamera(s, cameras[c]);
+                var (bgra, fw, fh, _) = await FrameAsync(renderer, s, o, n / (double)fps, w * ss, h * ss);
+                if (ss > 1) bgra = PngWriter.Downscale(bgra, fw, fh, ss);
+                WriteAtomically(file, PngWriter.Encode(bgra, w, h));
+                rendered[c]++;
+                if (++renders % 10 == 0)
+                    Console.Error.WriteLine($"[takes] {renders} frames rendered ({clock.Elapsed.TotalSeconds / renders:0.00} s a frame); now frame {n} of {first}–{end - 1}, {cameras[c]}");
+            }
+
+        var films = new List<string>[cameras.Count];
+        for (var c = 0; c < cameras.Count; c++) films[c] = [];
+        if (encode)
+        {
+            // a take is whole or it is not made: every frame of every camera first
+            foreach (var camera in cameras)
+                for (var n = first; n < end; n++)
+                    if (!TakeFiles.IsComplete(TakeFiles.FramePath(outDir, camera, n)))
+                        throw new CliException($"the take {camera} is missing frame {n} ({TakeFiles.FramePath(outDir, camera, n)}), so nothing was encoded");
+            var timecode = Timecode.Format(first / (double)fps, fps);
+            for (var c = 0; c < cameras.Count; c++)
+            {
+                var pattern = Path.Combine(Path.GetFullPath(Path.Combine(outDir, cameras[c], "frames")).Replace("%", "%%"), "%06d.png");
+                foreach (var (ext, codec) in new[] { ("mov", FilmCodec.ProRes), ("mp4", FilmCodec.H264) })
+                {
+                    try { FilmEncoder.EncodeSequence(pattern, first, end - first, fps, timecode, Path.Combine(outDir, $"{cameras[c]}.{ext}"), codec, ffmpeg); }
+                    catch (IOException e) { throw new CliException(e.Message); }
+                    films[c].Add($"{cameras[c]}.{ext}");
+                }
+            }
+        }
+        for (var c = 0; c < cameras.Count; c++)
+            Console.WriteLine($"{cameras[c]}: {rendered[c]} rendered, {reused[c]} reused, {onDisk[c]} on disk" + (films[c].Count > 0 ? "; " + string.Join(", ", films[c]) : ""));
+        return 0;
+    }
+}

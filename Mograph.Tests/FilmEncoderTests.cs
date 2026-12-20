@@ -52,4 +52,59 @@ public class FilmEncoderTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void SequenceArguments_AreATakeWithItsTimecode()
+    {
+        Assert.Equal("-y -loglevel error -framerate 15 -start_number 30 -i \"f/%06d.png\" -frames:v 3 -timecode 00:00:02:00 -c:v prores_ks -profile:v 3 -vendor apl0 -pix_fmt yuv422p10le \"o.mov\"",
+            FilmEncoder.SequenceArguments("f/%06d.png", 30, 3, 15, "00:00:02:00", "o.mov", FilmCodec.ProRes));
+        var h264 = FilmEncoder.SequenceArguments("f/%06d.png", 30, 3, 15, "00:00:02:00", "o.mp4", FilmCodec.H264);
+        Assert.EndsWith("-timecode 00:00:02:00 -c:v libx264 -pix_fmt yuv420p -crf 16 -movflags +faststart \"o.mp4\"", h264);
+    }
+
+    [Fact]
+    public void Sequence_BecomesATakeWithATimecodeTrack()
+    {
+        string ffmpeg;
+        try { ffmpeg = FilmEncoder.FindFfmpeg(); } catch (FileNotFoundException) { return; }
+        var ffprobe = Path.Combine(Path.GetDirectoryName(ffmpeg)!, "ffprobe");
+        if (!File.Exists(ffprobe)) return;
+        var dir = Directory.CreateTempSubdirectory("mograph-seq-").FullName;
+        try
+        {
+            for (var n = 30; n < 33; n++)
+            {
+                var frame = new byte[64 * 48 * 4];
+                for (var k = 0; k < frame.Length; k += 4) { frame[k] = (byte)(n * 5); frame[k + 1] = (byte)(k / 4 % 64 * 4); frame[k + 3] = 255; }
+                File.WriteAllBytes(Path.Combine(dir, $"{n:D6}.png"), Mograph.Controls.Imaging.PngWriter.Encode(frame, 64, 48));
+            }
+            var pattern = Path.Combine(dir, "%06d.png");
+            foreach (var (name, codec) in new[] { ("take.mov", FilmCodec.ProRes), ("take.mp4", FilmCodec.H264) })
+            {
+                var output = Path.Combine(dir, name);
+                FilmEncoder.EncodeSequence(pattern, 30, 3, 15, "00:00:02:00", output, codec, ffmpeg);
+                Assert.True(File.Exists(output));
+                Assert.False(File.Exists(Path.Combine(dir, "take.partial" + Path.GetExtension(name))));
+                Assert.Equal("3", Probe(ffprobe, "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", output).Split('\n')[0].Trim());
+                var tags = Probe(ffprobe, "-show_entries", "stream_tags=timecode:format_tags=timecode", "-of", "default=nw=1", output).Split('\n').Select(l => l.Trim()).ToList();
+                Assert.Equal(2, tags.Count(l => l.EndsWith("timecode=00:00:02:00", StringComparison.Ordinal)));   // the stream's and the file's
+            }
+            // a sequence ffmpeg cannot read is an IOException with its words, and no film
+            var bad = Path.Combine(dir, "bad.mov");
+            var e = Assert.Throws<IOException>(() => FilmEncoder.EncodeSequence(Path.Combine(dir, "nothing-%06d.png"), 0, 3, 15, "00:00:00:00", bad, FilmCodec.ProRes, ffmpeg));
+            Assert.False(string.IsNullOrWhiteSpace(e.Message));
+            Assert.False(File.Exists(bad));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    static string Probe(string ffprobe, params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(ffprobe) { RedirectStandardOutput = true, UseShellExecute = false };
+        psi.ArgumentList.Add("-v"); psi.ArgumentList.Add("error");
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var said = p.StandardOutput.ReadToEnd(); p.WaitForExit();
+        return said;
+    }
 }

@@ -353,4 +353,188 @@ public class CliTests : IDisposable
         Assert.Equal(2, verb.Code); Assert.Contains("paint", verb.Err);
         Assert.Equal(2, option.Code); Assert.Contains("--sharpness", option.Err);
     }
+
+    // ── Cameras and takes ────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>The golden "wormhole" with cameras near, far and twin (twin keyed as near is).</summary>
+    string CameraProject()
+    {
+        var p = Copy("wormhole");
+        var root = JsonNode.Parse(File.ReadAllText(p))!;
+        static JsonObject Cam(double x, double y, double z) => new()
+        {
+            ["pos"] = new JsonArray(x, y, z), ["yaw"] = 18.4349, ["pitch"] = -8.9849, ["roll"] = 0, ["fov"] = 50,
+        };
+        root["cameras"] = new JsonObject { ["near"] = Cam(-6.6, -2.2, 1.1), ["far"] = Cam(-10, -3.3, 1.6), ["twin"] = Cam(-6.6, -2.2, 1.1) };
+        var curves = root["animation"]!["curves"]!.AsArray();
+        foreach (var (id, x0) in new[] { ("near", -6.6), ("far", -10.0), ("twin", -6.6) })
+            curves.Add(new JsonObject
+            {
+                ["id"] = $"cam.{id}.x",
+                ["keys"] = new JsonArray(new JsonObject { ["t"] = 0, ["v"] = x0, ["interp"] = "linear" }, new JsonObject { ["t"] = 1, ["v"] = x0 + 0.5, ["interp"] = "linear" }),
+            });
+        File.WriteAllText(p, root.ToJsonString());
+        return p;
+    }
+
+    static string[] Probe(string ffprobe, string file, params string[] args)
+    {
+        var psi = new ProcessStartInfo(ffprobe) { RedirectStandardOutput = true, UseShellExecute = false };
+        psi.ArgumentList.Add("-v"); psi.ArgumentList.Add("error");
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        psi.ArgumentList.Add(file);
+        using var proc = Process.Start(psi)!;
+        var said = proc.StandardOutput.ReadToEnd(); proc.WaitForExit();
+        return said.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    [Fact]
+    public void Film_UnknownCamera_ListsTheCameras()
+    {
+        var (code, _, stderr) = Run("film", CameraProject(), "--camera", "nope", "--out", Path.Combine(_dir, "x.mp4"), "--to", "0.1", "--size", "64x48");
+
+        Assert.Equal(1, code);
+        Assert.Contains("the project has no camera “nope”; its cameras are: near, far, twin", stderr);
+        Assert.False(File.Exists(Path.Combine(_dir, "x.mp4")));
+    }
+
+    [Fact]
+    public void Render_ByCamera_IsThatCamerasView()
+    {
+        var p = CameraProject();
+        string R(string name, params string[] more)
+        {
+            var png = Path.Combine(_dir, name + ".png");
+            var (code, _, err) = Run(["render", p, "--out", png, "--at", "0.5", "--size", "64x48", "--no-grid", .. more]);
+            Assert.True(code == 0, err);
+            return png;
+        }
+
+        var near = R("near", "--camera", "near"); var far = R("far", "--camera", "far"); var none = R("none");
+
+        Assert.True(MaxDiff(far, near) > 0.05, "the far camera sees what the near one sees");
+        Assert.Equal(0, MaxDiff(none, near));   // the default is the first camera
+    }
+
+    [Fact]
+    public void Takes_RenderEveryCamera_ShareResumeAndEncode()
+    {
+        string ffmpeg;
+        try { ffmpeg = Mograph.Controls.Preview.FilmEncoder.FindFfmpeg(); }
+        catch (FileNotFoundException) { return; }
+        var ffprobe = Path.Combine(Path.GetDirectoryName(ffmpeg)!, "ffprobe");
+        if (!File.Exists(ffprobe)) return;
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        string[] args = ["takes", p, "--out", d, "--from", "0.1", "--to", "0.3", "--fps", "10", "--size", "64x48"];
+
+        var first = Run(args);
+
+        Assert.True(first.Code == 0, first.Err);
+        Assert.Contains("twin: 0 rendered, 2 reused", first.Out);
+        Assert.Contains("near: 2 rendered, 0 reused", first.Out);
+        foreach (var id in new[] { "near", "far", "twin" })
+        {
+            foreach (var n in new[] { 1, 2 }) Assert.True(File.Exists(Path.Combine(d, id, "frames", $"{n:D6}.png")), $"{id} frame {n}");
+            Assert.False(File.Exists(Path.Combine(d, id, "frames", "000000.png")) || File.Exists(Path.Combine(d, id, "frames", "000003.png")));
+            foreach (var ext in new[] { "mov", "mp4" })
+            {
+                var film = Path.Combine(d, $"{id}.{ext}");
+                Assert.True(File.Exists(film), film);
+                Assert.Equal("2", Probe(ffprobe, film, "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0")[0]);
+                Assert.Equal(2, Probe(ffprobe, film, "-show_entries", "stream_tags=timecode:format_tags=timecode", "-of", "default=nw=1").Count(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"timecode=00:00:00:0?1$")));   // ffmpeg writes a frame count as wide as the rate needs: at 10 fps ":1"
+            }
+        }
+        Assert.True(MaxDiff(Path.Combine(d, "twin", "frames", "000002.png"), Path.Combine(d, "near", "frames", "000002.png")) == 0);
+        Assert.True(MaxDiff(Path.Combine(d, "far", "frames", "000002.png"), Path.Combine(d, "near", "frames", "000002.png")) > 0.05);
+        var times = Directory.GetFiles(d, "*.png", SearchOption.AllDirectories).ToDictionary(f => f, File.GetLastWriteTimeUtc);
+
+        var second = Run(args);
+
+        Assert.True(second.Code == 0, second.Err);
+        foreach (var id in new[] { "near", "far", "twin" }) Assert.Contains($"{id}: 0 rendered, 0 reused, 2 on disk", second.Out);
+        foreach (var (f, t) in times) Assert.Equal(t, File.GetLastWriteTimeUtc(f));
+    }
+
+    [Fact]
+    public void Takes_ATruncatedFrame_IsRenderedAgain()
+    {
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        string[] args = ["takes", p, "--out", d, "--from", "0.1", "--to", "0.3", "--fps", "10", "--size", "64x48", "--no-encode"];
+        Assert.Equal(0, Run(args).Code);
+        var frame = Path.Combine(d, "near", "frames", "000002.png");
+        var whole = File.ReadAllBytes(frame);
+        File.WriteAllBytes(frame, whole[..100]);
+
+        var (code, stdout, stderr) = Run(args);
+
+        Assert.True(code == 0, stderr);
+        Assert.Contains("near: 1 rendered, 0 reused, 1 on disk", stdout);
+        Assert.Equal(whole, File.ReadAllBytes(frame));
+        Assert.False(File.Exists(Path.Combine(d, "near.mov")));   // --no-encode
+    }
+
+    [Fact]
+    public void Takes_IntoAFolderOfAnotherSize_Refuses()
+    {
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+        Assert.Equal(0, Run("takes", p, "--out", d, "--cameras", "near", "--from", "0.1", "--to", "0.2", "--fps", "10", "--size", "64x48", "--no-encode").Code);
+
+        var (code, _, stderr) = Run("takes", p, "--out", d, "--cameras", "near", "--from", "0.1", "--to", "0.2", "--fps", "10", "--size", "32x24", "--no-encode");
+
+        Assert.Equal(1, code);
+        Assert.Contains($"{d} holds takes at 64×48, 10 fps, supersample 1; this run asks for 32×24, 10 fps, supersample 1: use another --out", stderr);
+    }
+
+    [Fact]
+    public void Takes_UnknownOrRepeatedCamera_IsRefusedFirst()
+    {
+        var p = CameraProject(); var d = Path.Combine(_dir, "takes");
+
+        var unknown = Run("takes", p, "--out", d, "--cameras", "near,nope", "--from", "0.1", "--to", "0.2", "--fps", "10", "--size", "64x48", "--no-encode");
+        var repeated = Run("takes", p, "--out", d, "--cameras", "near,near", "--from", "0.1", "--to", "0.2", "--fps", "10", "--size", "64x48", "--no-encode");
+
+        Assert.Equal(1, unknown.Code);
+        Assert.Contains("the project has no camera “nope”; its cameras are: near, far, twin", unknown.Err);
+        Assert.False(Directory.Exists(Path.Combine(d, "near")));
+        Assert.Equal(2, repeated.Code);
+        Assert.Contains("near", repeated.Err);
+        Assert.False(Directory.Exists(Path.Combine(d, "near")));
+    }
+
+    [Fact]
+    public void Render_ByAnUnkeyedCamera_ShowsItsOwnPose()
+    {
+        var p = Copy("wormhole");
+        var root = JsonNode.Parse(File.ReadAllText(p))!;
+        static JsonObject Cam(double x) => new() { ["pos"] = new JsonArray(x, -2.2, 1.1), ["yaw"] = 18.4349, ["pitch"] = -8.9849, ["roll"] = 0, ["fov"] = 50 };
+        root["cameras"] = new JsonObject { ["a"] = Cam(-6.6), ["b"] = Cam(-11) };
+        File.WriteAllText(p, root.ToJsonString());
+        string R(string id)
+        {
+            var png = Path.Combine(_dir, id + ".png");
+            var (code, _, err) = Run("render", p, "--out", png, "--at", "0.5", "--size", "64x48", "--no-grid", "--camera", id);
+            Assert.True(code == 0, err);
+            return png;
+        }
+
+        Assert.True(MaxDiff(R("a"), R("b")) > 0.05, "an unkeyed camera shows the scene's camera, not its own pose");
+    }
+
+    [Fact]
+    public void Takes_FollowTheProjectsEnd_NotTheDefaultFilmsLength()
+    {
+        var p = CameraProject();
+        var root = JsonNode.Parse(File.ReadAllText(p))!;
+        root["animation"]!["duration"] = 300;
+        File.WriteAllText(p, root.ToJsonString());
+        var d = Path.Combine(_dir, "takes");
+
+        var late = Run("takes", p, "--out", d, "--cameras", "near", "--from", "250", "--to", "250.1", "--fps", "10", "--size", "64x48", "--no-encode");
+        var past = Run("takes", p, "--out", d, "--cameras", "near", "--from", "250", "--to", "301", "--fps", "10", "--size", "64x48", "--no-encode");
+
+        Assert.True(late.Code == 0, late.Err);
+        Assert.True(File.Exists(Path.Combine(d, "near", "frames", "002500.png")));
+        Assert.Equal(2, past.Code);
+        Assert.Contains("after the end of the film (300 s)", past.Err);
+    }
 }
