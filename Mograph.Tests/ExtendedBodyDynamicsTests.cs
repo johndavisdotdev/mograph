@@ -48,10 +48,10 @@ public class ExtendedBodyDynamicsTests(Xunit.Abstractions.ITestOutputHelper log)
 
     /// <summary>The engine's kick (km/s) with light speed c and the hole's GM and speed as the film's (M scaled by
     /// (FilmC/c)² keeps GM; the speed stays 0.3408 × FilmC units/s).</summary>
-    static double EngineKick(double c)
+    static double EngineKick(double c, double miss = Miss, double massScale = 1)
     {
-        var v = Beta * FilmC; var m = FilmM * (FilmC / c) * (FilmC / c);
-        var d = new Dynamics([Body("hole", new D3(-v * 60, Miss, 0), new D3(v, 0, 0), m, m), Body("star", default, default, 1e-9, FilmR)], c);
+        var v = Beta * FilmC; var m = massScale * FilmM * (FilmC / c) * (FilmC / c);
+        var d = new Dynamics([Body("hole", new D3(-v * 60, miss, 0), new D3(v, 0, 0), m, m), Body("star", default, default, 1e-9, FilmR)], c);
         return (d.At(1, 120).V - d.At(1, 0).V).Length * UnitKm;
     }
 
@@ -90,5 +90,61 @@ public class ExtendedBodyDynamicsTests(Xunit.Abstractions.ITestOutputHelper log)
         var (n, e) = (NewtonKick(), EngineKick(FilmC));
         log.WriteLine($"Newtonian {n:0.000} km/s; the engine at β = 0.3408 {e:0.000} km/s ({e / n:0.0000}×)");
         Assert.InRange(e / n, 1, 3);
+    }
+
+    [Fact]
+    public void AWidePass_KicksByGammaOnePlusBetaSquared_OverNewton()
+    {
+        // the impulse regime: a miss of 5 star radii (b = 8.3 a, b/v = 7.3 s ≪ the ±60 s window), and a hole a hundred
+        // times lighter than the film's, so the star barely moves during the pass. The transverse kick of a mass passing
+        // at β is γ(1 + β²) × the Newtonian 2GM/(bv); the softening and the window's edges cancel in the ratio (the
+        // review of Task 5). A pin, not a regression test: at this weak field the unsoftened Kerr–Schild pull gives
+        // 1.190× too
+        const double b = 5 * FilmR, light = .01;
+        var (n, e) = (EngineKick(100 * FilmC, b, light), EngineKick(FilmC, b, light));
+        var want = (1 + Beta * Beta) / Math.Sqrt(1 - Beta * Beta);
+        log.WriteLine($"wide pass: Newtonian limit {n:0.0000} km/s; at β = 0.3408 {e:0.0000} km/s ({e / n:0.0000}×, γ(1+β²) = {want:0.0000})");
+        Assert.InRange(e / n / want, .99, 1.01);
+    }
+
+    // ── Final review I-3: a hole is a point mass by kind. A heavy hole whose mesh is wider than a lighter hole's
+    // horizon (masses 1 and 0.5, the heavy one's radius 1.9: between the light one's r₊ = 1 and its own r₊ = 2) must
+    // not feel the light one through the extended-body softening ──
+
+    /// <summary>A binary of holes, masses 1 and 0.5, d apart with the centre of mass at the origin and P = 0; it falls
+    /// from nearly rest. The heavy hole's mesh radius is the only thing that varies.</summary>
+    static Dynamics Binary(double d, double heavyRadius) => new([
+        Body("heavy", new D3(-d / 3, 0, 0), new D3(0, -.1, 0), 1, heavyRadius),
+        Body("light", new D3(2 * d / 3, 0, 0), new D3(0, .2, 0), .5, .5)], C);
+
+    /// <summary>(pull asymmetry |m₁a₁ + m₂a₂| / |m₁a₁| over the first step, momentum drift |m₁v₁ + m₂v₂| / |m₁v₁| at t,
+    /// the heavy hole's position and velocity at t).</summary>
+    static (double Pull, double Drift, D3 X, D3 V) Measure(Dynamics b, double t)
+    {
+        const double dt = .02;
+        D3 A(int i) => (b.At(i, dt).V - b.At(i, 0).V) * (1 / dt);
+        var (fh, fl) = (A(0) * 1, A(1) * .5);
+        var (vh, vl) = (b.At(0, t).V, b.At(1, t).V);
+        return ((fh + fl).Length / fh.Length, (vh * 1 + vl * .5).Length / (vh * 1).Length, b.At(0, t).X, vh);
+    }
+
+    [Theory]
+    [InlineData(240, 30)]   // weak field (M/d = 0.004): Newton's third law, to the 1PN order the engine's fields carry
+    [InlineData(12, 1.5)]   // strong field (M/d = 0.08), where the extended-body softening (a = 1.14) bit
+    public void AnUnequalHoleBinary_ConservesMomentum_AndPullsSymmetrically(double d, double t)
+    {
+        var (wide, narrow) = (Binary(d, 1.9), Binary(d, .5));
+        var (w, n) = (Measure(wide, t), Measure(narrow, t));
+        log.WriteLine($"d = {d}: pull asymmetry {w.Pull:0.000e0} (narrow mesh {n.Pull:0.000e0}); momentum drift {w.Drift:0.000e0} (narrow {n.Drift:0.000e0}); path Δ {(w.X - n.X).Length:0.0e0}");
+        Assert.DoesNotContain(wide.Events, e => e.Contains("event horizon") || e.Contains("singularity"));
+        // a hole is a point mass whatever its mesh: the wide mesh moves, pulls and conserves exactly as the narrow one
+        Assert.True((w.X - n.X).Length < 1e-9 && (w.V - n.V).Length < 1e-9, $"the mesh radius moved the heavy hole by {(w.X - n.X).Length:0.0e0}");
+        Assert.Equal(n.Pull, w.Pull, 9);
+        Assert.Equal(n.Drift, w.Drift, 9);
+        // and the pair's own asymmetry is the post-Newtonian one, of order (m₁ − m₂)/d (each hole falls through the
+        // other's Kerr–Schild field as a test body: measured 2.2 (m₁ − m₂)/d at both separations), not more
+        var pn = 2.5 * (1 - .5) / d;
+        Assert.True(w.Pull < pn, $"pull asymmetry {w.Pull:0.0e0} against {pn:0.0e0}");
+        Assert.True(w.Drift < pn, $"momentum drift {w.Drift:0.0e0} against {pn:0.0e0}");
     }
 }

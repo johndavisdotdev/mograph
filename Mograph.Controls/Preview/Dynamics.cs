@@ -331,12 +331,21 @@ public sealed class Dynamics : Relativity.IMotion
     /// it), and the hole never captures it.</summary>
     public const double ExtendedSoftening = 0.6;
 
-    /// <summary>The softening length body i feels hole j's field with: 0 unless j is a hole narrower than i.</summary>
+    /// <summary>The softening length body i feels hole j's field with: 0 unless j is a hole narrower than i, and i is
+    /// not itself a hole. A hole is a point mass by kind, whatever its mesh radius against another hole's horizon.</summary>
     double Soft(int i, int j, double t)
     {
-        if (i >= _nb || j >= _nb) return 0;
+        if (i >= _nb || j >= _nb || IsHole(i, t)) return 0;
         var R = _b[i].At(t).Radius;
         return Wider(R, j, t) ? ExtendedSoftening * R : 0;
+    }
+
+    /// <summary>Whether body i is a hole: massive, and no wider than its own horizon.</summary>
+    bool IsHole(int i, double t)
+    {
+        var st = _b[i].At(t); var M = Mass(i, t); if (M <= 0) return false;
+        var a = st.Spin * M;
+        return st.Radius <= M + Math.Sqrt(Math.Max(M * M - a * a, 0));
     }
 
     /// <summary>Whether a body of radius R is wider than hole j's horizon (false when j is not a hole).</summary>
@@ -891,7 +900,7 @@ public sealed class Dynamics : Relativity.IMotion
                 var st = _b[j].At(t); var M = Mass(j, t); if (M <= 0) continue;
                 var a = st.Spin * M; var rPlus = M + Math.Sqrt(Math.Max(M * M - a * a, 0));
                 if (st.Radius > rPlus) continue;                          // not a hole
-                if (i < _nb && _b[i].At(t).Radius > rPlus) continue;      // wider than its horizon: never captured as a point (Ruling DB)
+                if (i < _nb && !IsHole(i, t) && _b[i].At(t).Radius > rPlus) continue;   // an extended body wider than its horizon: never captured as a point (Ruling DB); a hole is a point by kind
                 // a hole narrower than a throat passes through it like any body; a wider one engulfs the mouth
                 if (i >= _nb && rPlus < _w[(i - _nb) >> 1].BOf(t)) continue;
                 var d = _x[i] - _x[j];
