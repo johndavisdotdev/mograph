@@ -2,6 +2,7 @@ using System.Numerics;
 using Mograph.Controls.Animation;
 using Mograph.Controls.Layers;
 using Mograph.Controls.Preview;
+using Mograph.Controls.Preview.Relativity;
 using Xunit;
 
 namespace Mograph.Tests;
@@ -76,16 +77,79 @@ public class AttachedCameraTests
     public void AttachedCamera_KeepsItsOffset_AfterBothHaveCrossed()
     {
         var (scene, anim, sim, w) = Ride(true);
+        KeepsItsOffset(scene, anim, sim, w!);
+    }
+
+    [Fact]
+    public async Task AttachedCamera_KeepsItsOffset_WhileASolveHoldingTheWormholeIsCurrent()
+    {
+        // a solve that holds the wormhole but, like the real ones, keeps no Carry: its samples jump from A to B
+        var (scene, anim, sim, w) = Ride(true);
+        sim.RunSolver = job => new CarrylessSolve(new Dynamics(job.Bodies, job.LightSpeed, job.Wormholes));
+        var r = await sim.SolveAsync(SolveQuality.Draft, null, CancellationToken.None);
+        Assert.True(r.Ok, r.Message);
+        sim.Apply(6);
+        Assert.True(sim.SolvedCurrent);
+        KeepsItsOffset(scene, anim, sim, w!);
+    }
+
+    sealed class CarrylessSolve(Dynamics d) : ISolvedSpacetime
+    {
+        public int IndexOf(string id) => d.IndexOf(id);
+        public BodySample At(int body, double t) => d.At(body, t) with { Carry = null, Turn = null };
+        public List<string> Events { get; } = [];
+        public bool Stalled => false;
+        public double LightSpeed => d.LightSpeed;
+        public string Summary => "carry-less stand-in";
+        public IReadOnlyList<string> Notes => [];
+        public bool Crashed => false;
+        public double EndT => 0;
+        public int Wormholes => 1;
+        public (float[] Header, Half[] Data) LightData(double t, int maxSlices = 96, D3? camera = null, IReadOnlyList<string>? bodyIds = null) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void BodyFrame_RunsOnSmoothly_InsideTheSampleIntervalOfTheCrossing()
+    {
+        var (_, _, sim, _) = Ride(true);
+        var x = sim.BodyAt("ball", 6)!.Value.Through!.Value;
+        const double h = 1.0 / Dynamics.Rate;
+        var k = Math.Floor(x.Time * Dynamics.Rate);           // the crossing is in [k, k + 1] h
+        D3 X(double t) => sim.BodyAt("ball", t)!.Value.X; D3 Vel(double t) => sim.BodyAt("ball", t)!.Value.V;
+        // In this chart the coordinate speed is |V|∞/(1 + b²/4ρ²): least at mid-throat, and the acceleration flips sign
+        // there (V is continuous, dV/dt is not). The jump Δa is measured from the samples either side of the interval.
+        // Hermite on samples with V as tangents is then within Δa·h/4 of the true slope and V; the bounds allow Δa·h.
+        // A held sample (the bug) makes a step of up to |V|·h/2 in X: a slope error of 10|V| over δ = h/20, |V|/4 for
+        // the ±h difference.
+        var aBefore = (Vel(k * h) - Vel((k - 1) * h)) * (1 / h); var aAfter = (Vel((k + 2) * h) - Vel((k + 1) * h)) * (1 / h);
+        var da = (aAfter - aBefore).Length;
+        Assert.True(da > .1 && da < 20, $"Δa = {da}");
+        const double d = h / 20;
+        for (var t = (k - 1) * h; t < (k + 2) * h; t += d)
+        {
+            var slope = (X(t + d) - X(t)) * (1 / d); var vbar = (Vel(t) + Vel(t + d)) * .5;
+            Assert.True((slope - vbar).Length < da * h, $"at {t}: slope {slope}, V {vbar} ({(slope - vbar).Length} against {da * h})");
+            Assert.True((Vel(t + d) - Vel(t)).Length < 2 * (aBefore.Length + aAfter.Length) * d, $"V steps at {t}");
+        }
+        foreach (var t in new[] { x.Time - .3 * h, x.Time + .3 * h })
+        {
+            var fd = (X(t + h) - X(t - h)) * (1 / (2 * h));
+            Assert.True((fd - Vel(t)).Length < da * h / 2, $"±h velocity at {t}: {fd} against {Vel(t)}");
+        }
+    }
+
+    static void KeepsItsOffset(HeadlessScene scene, SceneAnimation anim, SceneSimulation sim, WormholeLayer w)
+    {
         const double t = 6, c = 10;
         Vector3 Path(double s) => anim.CameraAt("rider", s, scene.Camera).Position.ToVector3();
         // as the renderer calls it for the active camera: it rides the ball
-        CameraPlace Track(double at) => Gravity.Track([], Path, at, c, true, [w!.State(c)], rides: scene.CameraRides);
+        CameraPlace Track(double at) => Gravity.Track([], Path, at, c, true, [w.State(c)], rides: scene.CameraRides);
         var pl = Track(t);
         var carried = D3.From(Vector3.Transform(Path(t), pl.Carry));
         var f = sim.BodyAt("ball", t)!.Value;
         Assert.NotNull(f.Carry); Assert.NotNull(f.Through);
         // the rider's line meets the mid-throat sphere 23.6° off the axis, the ball's on it: they cross at different points
-        Assert.Equal(.4, .2 / w!.State(c).RhoIn, 9);
+        Assert.Equal(.4, .2 / w.State(c).RhoIn, 9);
         var g = 1 / Math.Sqrt(1 - D3.Dot(f.V, f.V) / (c * c));
         var b = f.V.Normalized; var o = new D3(-.6, .2, 0);
         var oc = o + b * ((1 / g - 1) * D3.Dot(o, b));

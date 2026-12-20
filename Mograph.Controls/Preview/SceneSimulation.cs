@@ -174,20 +174,20 @@ public sealed class SceneSimulation : IDisposable
     }
 
     /// <summary>A layer's body at film time t, in the chart it started in (see <see cref="BodyFrame"/>); null when the
-    /// layer is not in the motion. The axes are the body's own (its keyed rotation); going through a wormhole turns
+    /// layer is not in the simulation (read even while a solve is current). The axes are the body's own (its keyed rotation); going through a wormhole turns
     /// them by Carry, which this frame leaves out.</summary>
     public BodyFrame? BodyAt(string layerId, double t)
     {
+        // always the simulation, even while a solve is current: a solve keeps no Carry, and a camera riding a body
+        // through a wormhole needs the body's own map and an unbroken line in the chart it started in
         EnsureDynamics();
-        if (Motion is not { } mo || mo.IndexOf(layerId) is not (var i and >= 0)) return null;
-        var s = mo.At(i, t);
-        var (ez, ex) = mo is Dynamics d ? (d.StateOf(i, t).Ez, d.StateOf(i, t).Ex)
-            : _scene.Layers.Items.OfType<MeshLayer>().FirstOrDefault(m => m.Id == layerId) is { } m ? Axes(KeyedTransform(m, t)) : (D3.Axis(2), D3.Axis(0));
-        var through = mo is Dynamics dd && s.Carry is not null ? dd.LastCrossing(i, t) : null;
-        if (s.Carry is not { } carry) return new BodyFrame(s.X, s.V, ex, D3.Cross(ez, ex), ez, null, through);
-        var back = carry.Inverse();
-        return new BodyFrame(back.Point(s.X), back.Vector(s.V), ex, D3.Cross(ez, ex), ez, carry, through);
+        if (_dynamics is not { } d || d.IndexOf(layerId) is not (var i and >= 0)) return null;
+        var s = d.At(i, t); var st = d.StateOf(i, t);
+        var (x, v) = d.StartChartAt(i, t);
+        var through = s.Carry is not null ? d.LastCrossing(i, t) : null;
+        return new BodyFrame(x, v, st.Ex, D3.Cross(st.Ez, st.Ex), st.Ez, s.Carry, through);
     }
+
 
     /// <summary>
     /// The pose of a camera attached to a layer, in the chart the body started in: <paramref name="rest"/>'s position is
@@ -221,11 +221,11 @@ public sealed class SceneSimulation : IDisposable
     const double RideLookahead = 10;
 
     /// <summary>A layer's body's n-th wormhole crossing (counted from 0), looked for up to <see cref="RideLookahead"/>
-    /// past film time t; null when there is none, or the motion is a solve (which keeps no crossings).</summary>
+    /// past film time t, in the simulation (also while a solve is current: a solve keeps no crossings); null when there is none.</summary>
     public Crossing? CrossingOf(string layerId, int n, double t)
     {
         EnsureDynamics();
-        return Motion is Dynamics d && d.IndexOf(layerId) is var i and >= 0 ? d.CrossingOf(i, n, t + RideLookahead) : null;
+        return _dynamics is { } d && d.IndexOf(layerId) is var i and >= 0 ? d.CrossingOf(i, n, t + RideLookahead) : null;
     }
 
     static (D3 Ez, D3 Ex) Axes(Matrix4x4 o2w) =>

@@ -239,6 +239,31 @@ public sealed class Dynamics : Relativity.IMotion
         return new BodySample(x, a.V * (1 - s) + b.V * s, near.Mass, a.ProperTime + (b.ProperTime - a.ProperTime) * s, near.Swallowed, near.Sheet, near.Absent, near.Turn, near.Carry);
     }
 
+    /// <summary>A body's centre and velocity at a film time in the chart it started in: each sample mapped back by its
+    /// own Carry⁻¹, then interpolated as <see cref="At"/> does. Across a crossing the two samples are then on one unbroken
+    /// line, so this runs on smoothly where At has to hold the nearer sample.</summary>
+    public (D3 X, D3 V) StartChartAt(int body, double t)
+    {
+        t = Math.Max(0, t);
+        var k = (int)Math.Floor(t * Rate);
+        Extend(k + 1);
+        static (D3 X, D3 V) Back(BodySample s)
+        {
+            if (s.Carry is not { } c) return (s.X, s.V);
+            var r = c.Inverse(); return (r.Point(s.X), r.Vector(s.V));
+        }
+        if (k + 1 >= _samples.Count) return Back(_samples[^1][body]);
+        var a = _samples[k][body]; var b = _samples[k + 1][body];
+        if (a.Carry == b.Carry) return Back(At(body, t));
+        var s = t * Rate - k; var h = 1.0 / Rate;
+        var (xa, va) = Back(a); var (xb, vb) = Back(b);
+        // a body that is nowhere for a while (a later far side) has no line to follow
+        if (a.Absent != b.Absent) return s < .5 ? (xa, va) : (xb, vb);
+        double s2 = s * s, s3 = s2 * s;
+        double h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+        return (xa * h00 + va * (h10 * h) + xb * h01 + vb * (h11 * h), va * (1 - s) + vb * s);
+    }
+
     void Record()
     {
         var row = new BodySample[_b.Length];
