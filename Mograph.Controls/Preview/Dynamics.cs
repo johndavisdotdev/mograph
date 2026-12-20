@@ -324,8 +324,8 @@ public sealed class Dynamics : Relativity.IMotion
         return o;
     }
 
-    /// <summary>Ruling DB: a body wider than hole j's horizon (a star) is not a point to it. It feels the hole through a
-    /// Plummer-softened potential, a = ExtendedSoftening × its radius (which holds its centre of mass for a path through
+    /// <summary>Rulings DB, DF: a body wider than hole j's horizon (a star) is not a point to it. It feels the hole's
+    /// linearised harmonic-gauge field (Harmonic) with a Plummer-softened potential, a = ExtendedSoftening × its radius (which holds its centre of mass for a path through
     /// it), and the hole never captures it.</summary>
     public const double ExtendedSoftening = 0.6;
 
@@ -428,15 +428,14 @@ public sealed class Dynamics : Relativity.IMotion
         {
             if (j == self || (self >= _nb && _ball[j] == self - _nb)) continue;
             var (xj, uj) = From(j, _x, _u);
-            var (f, l) = Source(j, xb, T, xj, uj, _sheet[self] == -(j + 1), Soft(self, j, T / _c));
-            if (f == 0) continue;
-            for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) g[m, n] += f * l[m] * l[n];
+            if (Term(j, xb, T, xj, uj, _sheet[self] == -(j + 1), Soft(self, j, T / _c)) is not { } k) continue;
+            for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) g[m, n] += k[m, n];
         }
         return g;
     }
 
     /// <summary>One source's f and covector l at x: its Kerr–Schild field in its rest frame, boosted to velocity u.</summary>
-    (double F, double[] L) Source(int j, D3 x, double T, D3 xj, D3 uj, bool negative = false, double soft = 0)
+    (double F, double[] L) Source(int j, D3 x, double T, D3 xj, D3 uj, bool negative = false)
     {
         var st = _b[j].At(T / _c);
         var M = Mass(j, T / _c); if (M <= 0) return (0, []);
@@ -454,7 +453,6 @@ public sealed class Dynamics : Relativity.IMotion
         if (negative && hole && a > 0) r = -r;                   // the other side of the ring's disc
         var f = 2 * M * r * r * r / (r * r * r * r + a2 * qz * qz);
         if (!hole && r < st.Radius) f *= r * r * r / (st.Radius * st.Radius * st.Radius);
-        if (hole && soft > 0) f *= r / Math.Sqrt(r * r + soft * soft);      // Plummer: 2M/√(r² + a²) for a non-spinning hole
         var den = r * r + a2;
         var k = ex * ((r * qx + a * qy) / den) + ey * ((r * qy - a * qx) / den) + ez * (qz / r);
         // boost the covector (1, k) from the rest frame back: l₀ = γ(1 − k·v), l = k⊥ + γ(k·n)n − γv
@@ -466,6 +464,35 @@ public sealed class Dynamics : Relativity.IMotion
             return (f, [l0, ls.X, ls.Y, ls.Z]);
         }
         return (f, [1, k.X, k.Y, k.Z]);
+    }
+
+    /// <summary>Source j's metric perturbation at x: its Kerr–Schild f l l, or, for a body that feels it softened
+    /// (soft &gt; 0, Ruling DF), its linearised field in harmonic gauge. Null: nothing there.</summary>
+    double[,]? Term(int j, D3 x, double T, D3 xj, D3 uj, bool negative, double soft)
+    {
+        if (soft > 0) return Harmonic(Mass(j, T / _c), x - xj, uj, soft);
+        var (f, l) = Source(j, x, T, xj, uj, negative);
+        if (f == 0) return null;
+        var k = new double[4, 4];
+        for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) k[m, n] = f * l[m] * l[n];
+        return k;
+    }
+
+    /// <summary>The linearised field of a mass M moving uniformly at u (fraction of c), d from it, in harmonic gauge:
+    /// the static h = (2Φ)(η + 2UU) with Φ = M/√(r′² + a²) (Plummer), boosted, so h_μν = 2Φ (η_μν + 2U_μU_ν), U_μ =
+    /// γ(−1, u), and r′ the rest-frame distance (lab-simultaneous: d⊥² + γ²d∥²). Time-symmetric, unlike the ingoing
+    /// Kerr–Schild form, so a pass leaves the momentum a field of this strength can give and no more.</summary>
+    static double[,]? Harmonic(double M, D3 d, D3 u, double a)
+    {
+        if (M <= 0) return null;
+        var v2 = Math.Min(D3.Dot(u, u), .999999); var g = 1 / Math.Sqrt(1 - v2);
+        var dpar = v2 > 1e-14 ? D3.Dot(d, u) / Math.Sqrt(v2) : 0;
+        var r2 = D3.Dot(d, d) + (g * g - 1) * dpar * dpar;
+        var phi = M / Math.Sqrt(r2 + a * a);
+        double[] U = [-g, g * u.X, g * u.Y, g * u.Z];
+        var h = new double[4, 4];
+        for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) h[m, n] = 2 * phi * ((m == n ? (m == 0 ? -1 : 1) : 0) + 2 * U[m] * U[n]);
+        return h;
     }
 
     static double Norm(double[,] g, D3 u)
@@ -516,20 +543,18 @@ public sealed class Dynamics : Relativity.IMotion
             if (j == i || (i >= _nb && _ball[j] == i - _nb)) continue;
             var neg = _sheet[i] == -(j + 1); var soft = Soft(i, j, T / _c);
             var (xj, uj) = From(j, xs, us);
-            var (f, l) = Source(j, Bp(x), T, xj, uj, neg, soft);
-            if (f == 0) continue;
-            for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) g[m, n] += f * l[m] * l[n];
+            if (Term(j, Bp(x), T, xj, uj, neg, soft) is not { } k0) continue;
+            for (var m = 0; m < 4; m++) for (var n = 0; n < 4; n++) g[m, n] += k0[m, n];
             var dist = (x - xj).Length;
             var h = Math.Max(1e-5, 1e-4 * dist);
             for (var ax = 0; ax < 3; ax++)
             {
                 var e = D3.Axis(ax) * h;
-                var (fp, lp) = Source(j, Bp(x + e), T, xj, uj, neg, soft);
-                var (fm, lm) = Source(j, Bp(x - e), T, xj, uj, neg, soft);
+                var kp = Term(j, Bp(x + e), T, xj, uj, neg, soft); var km = Term(j, Bp(x - e), T, xj, uj, neg, soft);
                 for (var m = 0; m < 4; m++)
                     for (var n = 0; n < 4; n++)
                     {
-                        var p = (fp == 0 ? 0 : fp * lp[m] * lp[n]); var q = (fm == 0 ? 0 : fm * lm[m] * lm[n]);
+                        var p = kp?[m, n] ?? 0; var q = km?[m, n] ?? 0;
                         var dk = (p - q) / (2 * h);
                         dg[ax + 1, m, n] += dk;
                         dg[0, m, n] -= (uj[ax] - frameU[ax]) * dk;          // the field is carried along with its source
