@@ -17,6 +17,11 @@ public interface IRenderScene
     /// <summary>Stops of exposure.</summary>
     double Exposure { get; set; }
     bool Grade { get; set; }
+    /// <summary>Meter every frame (<see cref="ExposureMeter"/>) in place of <see cref="Exposure"/>: the headless frames'
+    /// auto-exposure. The preview does not meter.</summary>
+    bool AutoExposure => false;
+    /// <summary>The kernel's tone curve.</summary>
+    ToneCurve Tone => ToneCurve.Aces;
     /// <summary>Draw the editor's ground grid.</summary>
     bool ShowGuides { get; set; }
     /// <summary>Scene units per film second; always finite, clamped to [0.5, 1e6] when set (see <see cref="RenderScene.ClampLightSpeed"/>).</summary>

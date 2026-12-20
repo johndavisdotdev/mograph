@@ -10,6 +10,8 @@ public sealed class HeadlessScene : IRenderScene
     public double Time { get; set; }
     public double Exposure { get; set; }
     public bool Grade { get; set; } = true;
+    public bool AutoExposure { get; set; }
+    public ToneCurve Tone { get; set; }
     public bool ShowGuides { get; set; } = true;
     double _lightSpeed = RenderScene.DefaultLightSpeed;
     public double LightSpeed { get => _lightSpeed; set => _lightSpeed = RenderScene.ClampLightSpeed(value); }

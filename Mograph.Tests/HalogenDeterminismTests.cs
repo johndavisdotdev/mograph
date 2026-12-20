@@ -17,11 +17,13 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
     const double PlanetScale = 4, StarDistance = 300;
     static readonly double ObjR = MeshImporter.Primitive("primitive:sphere").Positions.Max(p => p.Length());
 
-    static (HeadlessScene Scene, PlanetLayer P) Scene(double cover)
+    /// <summary>The halogen planet (scale 4) and its star mesh (scale <paramref name="starScale"/>), no grade; metered
+    /// (Ruling DQ: the meter, not a hand exposure) through the filmic curve.</summary>
+    internal static (HeadlessScene Scene, PlanetLayer P) Scene(double cover, double starScale = 20)
     {
-        var scene = new HeadlessScene { Camera = default, Time = 0, ShowGuides = false, Grade = false };
+        var scene = new HeadlessScene { Camera = default, Time = 0, ShowGuides = false, Grade = false, AutoExposure = true, Tone = ToneCurve.Filmic };
         var star = new MeshLayer(MeshImporter.Primitive("primitive:sphere")) { Name = "Star" };
-        star.Params().First(p => p.Id == "scale").Set(20);
+        star.Params().First(p => p.Id == "scale").Set(starScale);
         var planet = new MeshLayer(MeshImporter.Primitive("primitive:sphere")) { Name = "Planet" };
         planet.Params().First(p => p.Id == "scale").Set(PlanetScale);
         scene.Layers.Add(star); scene.Layers.Add(planet);
@@ -34,9 +36,9 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
         return (scene, p);
     }
 
-    static Vec3 World(D3 radii) => new(radii.X * ObjR * PlanetScale, radii.Y * ObjR * PlanetScale, radii.Z * ObjR * PlanetScale);
+    internal static Vec3 World(D3 radii) => new(radii.X * ObjR * PlanetScale, radii.Y * ObjR * PlanetScale, radii.Z * ObjR * PlanetScale);
 
-    static KerrCamera Camera(Vec3 at, D3 forward, D3 up, double fov)
+    internal static KerrCamera Camera(Vec3 at, D3 forward, D3 up, double fov)
     {
         var f = forward.Normalized;
         var u = (up - f * D3.Dot(up, f)).Normalized;
@@ -46,7 +48,7 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
         return c with { Roll = roll * 180 / Math.PI };
     }
 
-    static void PlaceStar(HeadlessScene scene, Vec3 cam, D3 toStar, double teff)
+    internal static void PlaceStar(HeadlessScene scene, Vec3 cam, D3 toStar, double teff)
     {
         var star = scene.Layers.Items.OfType<MeshLayer>().First(x => x.Name == "Star");
         star.SetTranslate(new Vector3((float)(cam.X + toStar.X * StarDistance), (float)(cam.Y + toStar.Y * StarDistance), (float)(cam.Z + toStar.Z * StarDistance)));
@@ -62,7 +64,7 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
     }
 
 
-    static (HeadlessScene Scene, string Name) T5Pose()
+    internal static (HeadlessScene Scene, string Name) T5Pose()
     {
         var (scene, p) = Scene(0);
         var w = HalogenPack.WorldOf(p); double R = w.RadiusKm;
@@ -88,11 +90,10 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
         var toStar = (E * Math.Cos(Rad(55)) + N * Math.Sin(Rad(55))) * Math.Cos(Rad(12)) + q * Math.Sin(Rad(12));
         scene.Camera = Camera(cam, fwd, q, 48);
         PlaceStar(scene, cam, toStar, 6500);
-        scene.Exposure = .76;
         return (scene, "Task 5's pose");
     }
 
-    static (HeadlessScene Scene, string Name) StormFront()
+    internal static (HeadlessScene Scene, string Name) StormFront()
     {
         // the report's storm-front still: from 10 km at (0.7942, 0.4988, 0.3472), looking along azimuth 180° and 1° up,
         // the star 140° round and 20° up; cover 0.3
@@ -108,7 +109,6 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
         var toStar = hs * Math.Cos(A(20)) + q0 * Math.Sin(A(20));
         scene.Camera = Camera(cam, fwd, q0, 55);
         PlaceStar(scene, cam, toStar, 6500);
-        scene.Exposure = .76;
         return (scene, "the storm front");
     }
 
@@ -159,7 +159,8 @@ public class HalogenDeterminismTests(ITestOutputHelper log)
         if (!OperatingSystem.IsMacOS()) return;
         const int W = 960, H = 540;
         var (scene, _) = StormFront();
-        scene.Exposure = .14;                                // Task 7's still's own metered exposure
+        // its steps are calibrated on Task 7's still as it was made: exposure .14 by hand, Kerr's per-channel curve
+        scene.AutoExposure = false; scene.Tone = ToneCurve.Aces; scene.Exposure = .14;
         using var r = new FrameRenderer();
         var f = (await r.RenderAsync(scene, new FrameSettings(W, H, Final: true, Numerical: false))).Bgra;
         var col = new double[W];

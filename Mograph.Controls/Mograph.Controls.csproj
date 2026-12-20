@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Preview\Kerr.metal" LogicalName="Mograph.Controls.Kerr.metal" />
+    <EmbeddedResource Include="Preview\Tone.metal" LogicalName="Mograph.Controls.Tone.metal" />
     <EmbeddedResource Include="Preview\Bodies\Bodies.metal" LogicalName="Mograph.Controls.Bodies.metal" />
     <EmbeddedResource Include="Preview\Bodies\Halogen.metal" LogicalName="Mograph.Controls.Halogen.metal" />
     <EmbeddedResource Include="Preview\Bodies\HalogenProbe.metal" LogicalName="Mograph.Controls.HalogenProbe.metal" />

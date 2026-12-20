@@ -95,7 +95,7 @@ mutable struct QdmaTransport <: EngineTransport
     const queues::Vector{QdmaQueue}            # provisioned by this transport
     const expected_pdi::Union{Nothing,String}
     const allow_unverified::Bool
-    const restore_qmax::Union{Nothing,Int}     # qmax before provisioning, if this transport changed it
+    restore_qmax::Union{Nothing,Int}           # qmax before provisioning, set once this transport has changed it
     verified::Bool
     closed::Bool
 end
@@ -194,8 +194,9 @@ end
                    allow_unverified_image = false, ring_size_index = 0, timeout_ms = 10_000) -> QdmaTransport
 
 Finds the card (`card`: any dma-ctl spelling of one of its functions, or nothing for the first card), provisions
-`queues` bidirectional memory-mapped QDMA queues on its DMA function (assigning queues with qmax first if the
-function has fewer than needed and none in use; the old qmax is restored on close), and verifies the engine image.
+verifies the engine image (reading only PF0 BAR0: with the wrong image nothing is changed), then provisions `queues`
+bidirectional memory-mapped QDMA queues on its DMA function (assigning queues with qmax first if the function has
+fewer than needed and none in use; the old qmax is restored on close).
 Close it to stop and delete the queues and restore qmax.
 """
 function open_transport(; card::Union{Nothing,AbstractString} = nothing,
@@ -220,22 +221,23 @@ function open_transport(; card::Union{Nothing,AbstractString} = nothing,
         dmafn.qdma.mm_enabled || throw(ArgumentError("$(name(dmafn)): memory-mapped DMA is not enabled in the QDMA IP"))
         m = AccelerationV80.queues(dmafn)
         info = qdma_info(m)
-        restore = nothing
-        if info.queue_count < queues
-            any(inuse, list_queues(m)) &&
-                throw(ArgumentError("$(name(dmafn)) has qmax = $(info.queue_count) with queues in use; cannot raise it to $queues"))
-            restore = info.queue_count
-        end
+        raise = info.queue_count < queues
+        raise && any(inuse, list_queues(m)) &&
+            throw(ArgumentError("$(name(dmafn)) has qmax = $(info.queue_count) with queues in use; cannot raise it to $queues"))
         # from here on `close(t)` undoes whatever was done: queues it holds, qmax, the card's connections
-        t = QdmaTransport(c, c.functions[regfn], m, QdmaQueue[], expected_pdi, allow_unverified_image, restore, false, false)
-        restore === nothing || set_qmax!(m, queues)
+        t = QdmaTransport(c, c.functions[regfn], m, QdmaQueue[], expected_pdi, allow_unverified_image, nothing, false, false)
+        # the image first (PF0 BAR0 only): with the wrong image, nothing on the card has been changed
+        verify_image!(t)
+        if raise
+            set_qmax!(m, queues)
+            t.restore_qmax = info.queue_count       # only now is there something to put back
+        end
         free = free_queue_indices(m)
         length(free) >= queues || throw(ArgumentError("$(name(dmafn)): only $(length(free)) free queues, need $queues"))
         opts = QdmaQueueOptions(ring_size_index = ring_size_index)
         for k in free[1:queues]
             push!(t.queues, connect(m, k; directions = BIDIRECTIONAL, options = opts, timeout_ms = timeout_ms))
         end
-        verify_image!(t)
         t
     catch
         t === nothing ? close(c) : close(t)

@@ -140,6 +140,14 @@ public sealed class FrameRenderer : IDisposable
         return await RenderOnMetalAsync(scene, settings);
     }
 
+    /// <summary>The meter's reading for the last frame rendered with <see cref="IRenderScene.AutoExposure"/>; null after
+    /// one without.</summary>
+    public MeterReading? LastMeter { get; private set; }
+
+    /// <summary>The frame's linear radiance before exposure, tone curve or clamp: the meter's pass, at the settings' size.
+    /// Four floats a pixel (rgb and 1), rows top down.</summary>
+    public Task<(float[] Rgba, int Width, int Height)> RenderLinearAsync(IRenderScene scene, FrameSettings settings) => throw new NotImplementedException();
+
     [SupportedOSPlatform("macos")]
     async Task<(byte[] Bgra, int Width, int Height, string Summary)> RenderOnMetalAsync(IRenderScene scene, FrameSettings settings)
     {
