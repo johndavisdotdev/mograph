@@ -942,8 +942,9 @@ static float halEroFade(float depthKm, float aboveFloorKm) {
 }
 
 /// The basin depth (km) at a unit direction, read bilinearly from the plane published after the lake levels in the same
-/// buffer: lake.w is its offset, and it is the lake map decimated by halEroDepthStep, so a cell is 23.7 km. Zero where
-/// the ground drains freely. HalogenErosion.PlaneKm.
+/// buffer: lake.w is its offset, and it is the lake map's own Depth (the one flood that found the levels, Rulings AW and
+/// AO) with each halEroDepthStep × halEroDepthStep block of cells averaged, so a cell is 23.7 km and the grid is the lake
+/// map's divided by halEroDepthStep. Zero where the ground drains freely. HalogenErosion.Plane, .PlaneKm.
 static float halEroDepthAt(constant World& W, device const float* lakes, float3 q) {
     int wid = W.lake.y / halEroDepthStep, hgt = W.lake.z / halEroDepthStep;
     if (wid <= 0 || hgt <= 0 || W.lake.w < 0) return 0.f;
@@ -1031,8 +1032,11 @@ static float halEroDepthAtD(constant World& W, device const float* lakes, HalD3 
 
 /// Whether the erosion filter cuts this world (Ruling BO): the planet layer's switch, phys[4].z (HalogenWorld.Erosion,
 /// which the twin reads too — it places the camera), and a basin-depth plane to read the fade from. A world block with no
-/// plane (lake.w < 0) erodes nothing: full erosion is not what an unread fade means. A zeroed block is off.
-static bool halErodes(constant World& W) { return W.phys[4].z > .5f && W.lake.w >= 0; }
+/// plane (lake.w < 0, or no lake grid to derive its size from) erodes nothing: full erosion is not what an unread fade
+/// means. A zeroed block is off.
+static bool halErodes(constant World& W) {
+    return W.phys[4].z > .5f && W.lake.w >= 0 && W.lake.y >= halEroDepthStep && W.lake.z >= halEroDepthStep;
+}
 
 /// The erosion delta (km) added to the base height at a unit direction q: the gradient pass, then the ladder of extruded
 /// sines laid across it. Returns a change in height, never a height — and never a rise, because (1 − cos) is one-sided,

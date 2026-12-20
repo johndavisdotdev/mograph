@@ -92,9 +92,9 @@ public static class HalogenErosion
     public const float AmpLoKm = .000075f;
     /// <summary>The amplitude floor's top (km): see <see cref="AmpLoKm"/>.</summary>
     public const float AmpHiKm = .0003f;
-    /// <summary>The basin-depth plane is the lake grid coarsened by this in each axis (3600×1800 → 900×450): depth
-    /// below local base level is a basin-scale quantity, and this keeps the plane at 1.6 MB a world beside the lake
-    /// map's 26 MB.</summary>
+    /// <summary>The basin-depth plane is the lake map's <see cref="HalogenLakes.Map.Depth"/> coarsened by this in each
+    /// axis (3600×1800 → 900×450, <see cref="Plane"/>): depth below local base level is a basin-scale quantity, and this
+    /// keeps the plane at 1.6 MB a world beside the lake map's 26 MB.</summary>
     public const int DepthStep = 4;
     /// <summary>The gully cells' layer index on the lattice (the terrain's other layers are 0 … 13).</summary>
     public const int LGully = 14;
@@ -159,87 +159,59 @@ public static class HalogenErosion
     }
 
     /// <summary>
-    /// The basin depth at a sample, as the fade reads it: the plane's value and nothing else.
-    ///
-    /// <para><b>The sub-cell part is not supplied, and Task 6 must decide it rather than inherit it (Ruling BH).</b> The
-    /// plane's cells are 23.7 km, so it cannot see a hollow smaller than that (Ruling AY). The cheap proxy this task
-    /// tried — how far the sample lies under the land surface, that is the height field with its detail octaves left
-    /// off — <b>is not a depth at all</b>: <c>land − full</c> is the detail term negated, a zero-mean noise with
-    /// structure down to 1.2 m, and not the height above a local minimum it looks like. Using it multiplied a
-    /// kilometre-scale carve by a metre-scale mask and put a 1.8 km cliff inside 50 m of ground: the measured slope over
-    /// a 50 m baseline went from 1.392 to <b>32.658</b> against the march's bound of 3, which is the test that caught
-    /// it (HalogenStrataTests.Slopes_StayUnderTheMarchsBound). Whatever multiplies this filter's delta has to be smooth
-    /// at the gully's own scale, which no fine-octave quantity is.</para>
-    ///
-    /// <para>What stands in for it meanwhile is the amplitude law: the gullies are proportional to the slope, and the
-    /// floor of a hollow is flat, so a sub-grid hollow gets little carve on its own account. And because the filter only
-    /// lowers ground (see <see cref="Lift"/>) it cannot raise a rim and close a new basin — it can only deepen one that
-    /// is there, which is second order. An honest sub-cell depth costs one more land-height evaluation: probe the land
-    /// height one coarse wavelength <em>down</em> the gradient and take <c>max(0, h(probe) − h(q))</c>, which is
-    /// positive exactly where the downhill direction reverses and is smooth at that wavelength. It is left undone
-    /// because it roughly doubles the filter's cost and this task's cost budget is a hard constraint; the measurement is
-    /// in the task report.</para>
+    /// The basin-depth plane the gullies fade by, with the grid it is on: <see cref="HalogenLakes.Map.Depth"/> coarsened
+    /// by <see cref="DepthStep"/> (<see cref="Plane"/>).
+    /// <para><b>What it cannot see (Ruling AY), and who supplies it (Ruling BP).</b> The plane's cells are 23.7 km and
+    /// the lake map's 5.9 km, so a hollow smaller than that is not in it. The fade's basin term only acts in basins at
+    /// least <see cref="BasinKm"/> deep, which the lake grid resolves, and the amplitude law covers the rest: the gullies
+    /// are proportional to the slope and the floor of a hollow is flat, and because the filter only lowers ground it
+    /// cannot raise a rim and close a new basin. A sub-cell depth is Task 6's to build for its gas pools, which do need
+    /// it. (The cheap proxy Task 5b tried — how far the sample lies under the land surface, the detail octaves left off —
+    /// is not a depth at all: it is the detail term negated, a zero-mean noise with structure down to 1.2 m, and as a
+    /// mask it put a 1.8 km cliff inside 50 m of ground, HalogenStrataTests.Slopes_StayUnderTheMarchsBound. Whatever
+    /// multiplies this filter's delta has to be smooth at the gully's own scale.)</para>
     /// </summary>
-    public static double DepthKm(double planeKm, double landKm, double fullKm) => planeKm;
-
-    /// <summary>The basin-depth plane the gullies fade by, with the grid it was built on.</summary>
     public readonly record struct DepthPlane(float[] Km, int Width, int Height)
     {
-        /// <summary>No plane: every sample reads a depth of 0 and keeps its gullies, which is what the field looks like
-        /// before the first flood has run.</summary>
-        public static readonly DepthPlane None = new([], 0, 0);
         /// <summary>The plane's depth (km) at a unit direction.</summary>
         public double At(D3 q) => PlaneKm(Km, Width, Height, q);
     }
 
     /// <summary>
-    /// The basin-depth plane for a world: the un-eroded height field flooded once, <see cref="HalogenLakes.Map.Depth"/>
-    /// taken from that flood.
-    /// <para>The grid is the lake map's coarsened by <see cref="DepthStep"/> (900×450, cells 23.7 km), which is 1.6 MB a
-    /// world against the lake map's 26 MB and is the scale a closed basin has anyway. It is a separate flood from the lake
-    /// map's, and has to be: this one floods the field <em>without</em> the filter, because the filter's fade is what it
-    /// produces, while the lake map floods the field <em>with</em> it. Ruling AW forbids flooding one field twice to get
-    /// its depth and its levels separately, and neither flood does that — each takes both from its own single pass.</para>
+    /// The basin-depth plane of a lake map: its <see cref="HalogenLakes.Map.Depth"/>, each <see cref="DepthStep"/> ×
+    /// <see cref="DepthStep"/> block of cells averaged into one. Rulings AW and AO: the lake map's one priority flood
+    /// yields the levels and the depth together, for the gas pools and this fade alike, and nothing floods the planet a
+    /// second time. The block mean keeps the plane smooth at its 23.7 km; the grid is the lake map's divided by
+    /// <see cref="DepthStep"/>, which is how the shader finds it (from lake.y and lake.z), so the two cannot disagree
+    /// about its size.
+    /// <para>It is the un-eroded field's depth although the lake map floods the field the shader marches, gullies and
+    /// all: at the lake grid's footprint the band limit has closed every gully octave (they close from 4.6 km, the grid is
+    /// 5.9 km), so the two fields are one — <c>HalogenErosionTests.LakeMap_SeesNoGullies</c>.</para>
     /// </summary>
-    public static DepthPlane Build(HalogenWorld w, int width, int height)
+    public static DepthPlane Plane(HalogenLakes.Map map)
     {
-        var fp = HalogenLakes.Footprint(height);
-        var hs = new float[width * height];
-        Parallel.For(0, height, j =>
-        {
-            for (var i = 0; i < width; i++)
-                hs[j * width + i] = (float)HalogenTerrain.BaseHeightKm(w, HalogenLakes.Direction(width, height, i, j), fp);
-        });
-        var low = 0;
-        for (var i = 1; i < hs.Length; i++) if (hs[i] < hs[low]) low = i;
-        var filled = HalogenLakes.Fill(hs, width, height, true, [low]);
-        var depth = new float[hs.Length];
-        for (var i = 0; i < hs.Length; i++) depth[i] = filled[i] - hs[i];
-        return new DepthPlane(depth, width, height);
+        const int k = DepthStep;
+        if (map.Width % k != 0 || map.Height % k != 0)
+            throw new ArgumentException($"a {map.Width}×{map.Height} lake map is not a whole number of {k}×{k} blocks", nameof(map));
+        int w = map.Width / k, h = map.Height / k;
+        var km = new float[w * h];
+        for (var j = 0; j < h; j++)
+            for (var i = 0; i < w; i++)
+            {
+                double sum = 0;
+                for (var b = 0; b < k; b++)
+                    for (var a = 0; a < k; a++) sum += map.Depth[(j * k + b) * map.Width + i * k + a];
+                km[j * w + i] = (float)(sum / (k * k));
+            }
+        return new DepthPlane(km, w, h);
     }
 
-    /// <summary>The cached plane for a world. Named apart from <see cref="Of"/> so that the filter's one use of it reads
-    /// as what it is: a lookup, never a build triggered from inside a height evaluation.</summary>
-    static DepthPlane PlaneOf(HalogenWorld w) => Of(w);
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HalogenLakes.Map, object> Planes = new();
 
-    static readonly Lock Gate = new();
-    static readonly Dictionary<HalogenWorld, DepthPlane> Cached = [];
-    static readonly Queue<HalogenWorld> Order = new();
-
-    /// <summary>The plane for a world, built once and kept for four worlds, the way <see cref="HalogenLakes.Of"/> keeps
-    /// its maps: a world is its own key, so the 405,000 twin evaluations are paid on the first frame and never again.</summary>
-    public static DepthPlane Of(HalogenWorld w, int width = 3600 / DepthStep, int height = 1800 / DepthStep)
-    {
-        lock (Gate)
-        {
-            if (Cached.TryGetValue(w, out var hit) && hit.Width == width && hit.Height == height) return hit;
-            var p = Build(w, width, height);
-            Cached[w] = p;
-            Order.Enqueue(w);
-            while (Order.Count > 4) Cached.Remove(Order.Dequeue());
-            return p;
-        }
-    }
+    /// <summary>The plane for a world: <see cref="Plane"/> of <see cref="HalogenLakes.Of"/>'s map, built once for each
+    /// map and kept as long as the map is.</summary>
+    public static DepthPlane Of(HalogenWorld w) =>
+        (DepthPlane)Planes.GetValue(HalogenLakes.Of(w), m => Plane(m));
 
     /// <summary>The depth plane sampled at a unit direction, bilinearly, longitude wrapping and latitude clamped — the
     /// same addressing as <c>halLevelAt</c>'s, without its sentinel (every cell of the plane holds a depth, zero where
@@ -314,7 +286,7 @@ public static class HalogenErosion
         // every octave, and where the ground lies BasinKm or more under its local base level — which zeroes the fade
         // whatever the land height, so it is decided before the land height is read
         if (Band(0, fp) <= 0) return 0;
-        var depth = PlaneOf(w).At(q);
+        var depth = Of(w).At(q);
         if (depth >= BasinKm) return 0;
         var fade = Fade(depth, landKm + (float)w.RiftKm + 1);
         if (fade <= 0) return 0;

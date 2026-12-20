@@ -124,10 +124,15 @@ public static class HalogenLakes
     /// <summary>The world's heights on the grid, at a footprint of one cell, from the twin — the same numbers the shader
     /// marches at that footprint, the eroded field and all (see <see cref="HalogenTerrain.GroundAt"/>). At the default
     /// grid's cell, 5.9 km, the band limit has closed every gully octave (they close from 4.6 km), so the lakes stand in
-    /// the field the gullies are cut into and not in the gullies.</summary>
+    /// the field the gullies are cut into and not in the gullies — and the map's <see cref="Map.Depth"/> is the
+    /// un-eroded field's, which is what the erosion fade reads (<see cref="HalogenErosion.Plane"/>). A grid fine enough to
+    /// open a gully band would flood a field the fade had already cut, so it is refused.</summary>
     public static float[] Heights(HalogenWorld w, int width, int height)
     {
         var fp = Footprint(height);
+        if (HalogenErosion.Band(0, fp) > 0)
+            throw new ArgumentOutOfRangeException(nameof(height), $"{height} rows is a {fp * w.RadiusKm:0.0} km footprint, under "
+                + "the 4.6 km at which the gully bands close: the lake map would flood the field its own depth erodes");
         var hs = new float[width * height];
         Parallel.For(0, height, j =>
         {
@@ -167,10 +172,12 @@ public static class HalogenLakes
     /// <summary>
     /// The map for a world, built once. A world is its own key — <see cref="HalogenWorld"/> is a value, seed and all — so
     /// the whole scene's worth of marching the twin 6.5 million times is paid on the first frame that shows the planet and
-    /// never again. Four worlds are kept.
+    /// never again. Four worlds are kept. The erosion switch is not part of the key: the map is the same with the filter
+    /// on or off, since at its footprint the filter lays nothing (see <see cref="Heights"/>).
     /// </summary>
     public static Map Of(HalogenWorld w, int width = 3600, int height = 1800)
     {
+        if (w.Erosion != 1) w = w with { Erosion = 1 };
         lock (Gate)
         {
             if (Cached.TryGetValue(w, out var hit) && hit.Width == width && hit.Height == height) return hit;

@@ -226,7 +226,7 @@ public class HalogenLakesTests(ITestOutputHelper log)
         foreach (var c in wet) level[c] = lake;
 
         var g = HalogenPack.Pack(W, 11);
-        g.Lake = new LookInfo { X = 0, Y = gw, Z = gh, W = 0 };
+        g.Lake = new LookInfo { X = 0, Y = gw, Z = gh, W = -1 };                // levels only: no basin-depth plane
         // the four cells' own centres, a dry cell's centre two cells away, and the point halfway between a wet centre
         // and the dry cell east of it — on the boundary of the map's cells, where a plain bilinear would halve the level
         var pts = new List<(string what, D3 q, bool pool)>();
@@ -314,7 +314,7 @@ public class HalogenLakesTests(ITestOutputHelper log)
             $"{wrong} of {freeCells} ({100.0 * wrong / Math.Max(freeCells, 1):0.0}%) stand above the fine ground");
 
         var g = HalogenPack.Pack(W, 3100);
-        g.Lake = new LookInfo { X = 0, Y = m.Width, Z = m.Height, W = 0 };
+        g.Lake = new LookInfo { X = 0, Y = m.Width, Z = m.Height, W = -1 };    // levels only: no basin-depth plane
         // the ground's altitude handed over as it is: a float point at the surface carries its own only to 0.40 m, an
         // ulp of its length, and the bound below is a tenth of a metre
         var input = new List<Vector4>();
@@ -382,7 +382,7 @@ public class HalogenLakesTests(ITestOutputHelper log)
         for (var k = 0; k < ws.Length; k++)
         {
             gs[k] = HalogenPack.Pack(ws[k], 3100);
-            gs[k].Lake = new LookInfo { X = lakes.Count, Y = gw, Z = gh, W = 0 };
+            gs[k].Lake = new LookInfo { X = lakes.Count, Y = gw, Z = gh, W = -1 };   // levels only
             for (var c = 0; c < gw * gh; c++) lakes.Add((float)Spill(c));
         }
 

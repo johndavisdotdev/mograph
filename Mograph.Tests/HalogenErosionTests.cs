@@ -327,6 +327,33 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public void BasinDepth_IsTheLakeMapsOwn_NotASecondFlood()
+    {
+        // Rulings AW and AO: the lake map's one priority flood yields the levels and the depth together, for the gas pools
+        // and the erosion fade alike — "do not flood the planet a second time". The fade's plane is therefore the lake
+        // map's Depth coarsened by DepthStep (a block mean, which keeps it smooth at the plane's 23.7 km), its grid is the
+        // lake map's divided by DepthStep, and every cell is that block's mean exactly.
+        var map = HalogenLakes.Of(W);
+        var plane = HalogenErosion.Of(W);
+        const int k = HalogenErosion.DepthStep;
+        Assert.Equal(map.Width / k, plane.Width);
+        Assert.Equal(map.Height / k, plane.Height);
+        double worst = 0;
+        for (var j = 0; j < plane.Height; j++)
+            for (var i = 0; i < plane.Width; i++)
+            {
+                double sum = 0;
+                for (var b = 0; b < k; b++)
+                    for (var a = 0; a < k; a++) sum += map.Depth[(j * k + b) * map.Width + i * k + a];
+                // the plane holds floats, as the lake map does: the block's mean rounded once
+                worst = Math.Max(worst, Math.Abs(plane.Km[j * plane.Width + i] - (float)(sum / (k * k))));
+            }
+        log.WriteLine($" the plane ({plane.Width}×{plane.Height}) against the lake map's Depth ({map.Width}×{map.Height}) "
+            + $"block by block: worst {worst * 1e6:0.000} mm");
+        Assert.True(worst == 0, $"the plane is {worst * 1000:0.000} m off the lake map's own depth");
+    }
+
+    [Fact]
     public void Erosion_IsAbsent_OnFlatGround_InBasins_AndAtTheFieldsFloor()
     {
         // three suppressions. The amplitude is proportional to the slope, so level ground keeps no gullies and (this is
@@ -675,54 +702,49 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
-    public void PondedFraction_IsMeasuredAfterTheFilter_AndDoesNotFall()
+    public void LakeMap_SeesNoGullies()
     {
-        // The brief asked for this to fall well below Task 5's 30.4%. It does not, at any grid resolution, and the
-        // reason is structural rather than a matter of tuning — see the task report. A fade that is a function of the
-        // height alone lowers the ground by c·f(h); for a basin of depth Δ to open, the carve has to vary by more than Δ
-        // over a height range of Δ, which is to say |c·f′| ≥ 1 — the carve would have to be steeper than the terrain it
-        // is carving, and would invert it. The filter is point-wise by construction (the published design reads no
-        // neighbours), and whether a basin drains is decided at its saddles, where the slope, and so this filter's
-        // amplitude, is at its smallest. What the filter does do is take the median ponded cell shallower.
-        //
-        // The assertion is therefore the one the measurement supports: the fraction does not get worse and the depths do
-        // get smaller. The allowance is the grid's own spread between resolutions, not a bound fitted to a wish.
-        foreach (var (wd, ht) in ((int, int)[])[(900, 450), (1800, 900)])
+        // What the ponded-fraction comparison of Task 5b's first rounds actually showed, asserted as what it is: the lake
+        // map is independent of the erosion filter by construction. At the lake grid's footprint (one 5.9 km cell) the
+        // band limit has closed every gully octave — they close from 4.6 km — so the eroded field and the base field are
+        // one field there, bit for bit, and the map's levels and depths are the base field's. The erosion fade reads that
+        // depth (HalogenErosion.Plane), and it is the un-eroded field's because of this; Task 6's gas pools read it too.
+        // (The ponded fraction itself is therefore not the filter's to change: 30.4% of cells at 900×450 and 33.7% at
+        // 1800×900 with the filter on or off, which is this identity and not a measurement. Ruling BK withdrew the
+        // brief's target for it.)
+        var map = HalogenLakes.Of(W);
+        var fp = HalogenLakes.Footprint(map.Height);
+        Assert.Equal(0, HalogenErosion.Band(0, fp));                 // the coarsest octave's band, and so every one's
+        var cells = new List<(int I, int J)>();
+        for (var j = 0; j < map.Height; j += 10)
+            for (var i = 0; i < map.Width; i += 10) cells.Add((i + j / 10 % 10, j + i / 10 % 10));
+        var differ = 0;
+        Parallel.ForEach(cells, c =>
         {
-            var fp = HalogenLakes.Footprint(ht);
-            var hb = new float[wd * ht];
-            var ha = new float[wd * ht];
-            Parallel.For(0, ht, j =>
-            {
-                for (var i = 0; i < wd; i++)
-                {
-                    var q = HalogenLakes.Direction(wd, ht, i, j);
-                    hb[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, false).Km;
-                    ha[j * wd + i] = (float)HalogenTerrain.GroundAt(W, q, fp, true).Km;
-                }
-            });
-            double pb = 0, pa = 0, mb = 0, ma = 0;
-            foreach (var (name, hs) in ((string, float[])[])[("before", hb), ("after ", ha)])
-            {
-                var low = 0;
-                for (var i = 1; i < hs.Length; i++) if (hs[i] < hs[low]) low = i;
-                var filled = HalogenLakes.Fill(hs, wd, ht, true, [low]);
-                var depths = new List<float>();
-                for (var i = 0; i < hs.Length; i++) if (filled[i] > hs[i]) depths.Add(filled[i] - hs[i]);
-                depths.Sort();
-                var frac = 100.0 * depths.Count / hs.Length;
-                var med = depths[depths.Count / 2] * 1000;
-                log.WriteLine($" {wd}×{ht}, cells {fp * R:0.0} km, {name}: {frac:0.0}% of cells pond, median depth {med:0} m, "
-                    + $"90th {depths[depths.Count * 9 / 10] * 1000:0} m");
-                if (name == "before") { pb = frac; mb = med; } else { pa = frac; ma = med; }
-            }
-            // the only claim the measurement supports: the filter does not make the ponding worse. The depths are
-            // recorded, not asserted — they move by about a per cent either way between resolutions.
-            Assert.True(pa <= pb + .3, $"the ponded fraction rose from {pb:0.0}% to {pa:0.0}%");
-            _ = (mb, ma);
-        }
+            var q = HalogenLakes.Direction(map.Width, map.Height, c.I, c.J);
+            var on = HalogenTerrain.GroundAt(W, q, fp, true);
+            if (on.ErosionKm != 0 || on.Km != HalogenTerrain.GroundAt(W, q, fp, false).Km) Interlocked.Increment(ref differ);
+        });
+        // and the contrast that gives it teeth: at half the grid's cell the coarsest band is open, and there the filter
+        // does cut — so the identity above is the band limit's doing, not a filter that never runs
+        var open = 0;
+        Parallel.ForEach(cells.Take(2000), c =>
+        {
+            var q = HalogenLakes.Direction(map.Width, map.Height, c.I, c.J);
+            if (HalogenTerrain.GroundAt(W, q, fp / 2, true).ErosionKm != 0) Interlocked.Increment(ref open);
+        });
+        log.WriteLine($" the lake grid's {map.Width}×{map.Height} cells ({fp * R:0.00} km): eroded against base height at "
+            + $"{cells.Count} of them, {differ} differ; at half that footprint (band 0 open to {HalogenErosion.Band(0, fp / 2):0.00}) "
+            + $"the filter cuts {open} of 2000");
+        Assert.Equal(0, differ);
+        Assert.True(open > 1000, $"only {open} of 2000 cells are cut at half the grid's footprint");
+        // the whole map, built with the filter switched off, is the same map
+        var bare = HalogenLakes.Build(W with { Erosion = 0 });
+        Assert.Equal(map.Depth, bare.Depth);
+        Assert.Equal(map.Spill, bare.Spill);
+        // and a grid fine enough to open a gully band is refused rather than flooded
+        Assert.Throws<ArgumentOutOfRangeException>(() => HalogenLakes.Heights(W, 7200, 3600));
     }
-
 
     // ───────────────────── the shader and the twin ─────────────────────
 

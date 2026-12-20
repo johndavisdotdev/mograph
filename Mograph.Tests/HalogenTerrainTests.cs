@@ -56,17 +56,15 @@ public class HalogenTerrainTests(ITestOutputHelper log)
     /// shader reads the fade from, as BodyLooks publishes it.
     /// <para>The lake levels that precede it in a frame's buffer are not here — no height reads them — but Lake.Y and
     /// Lake.Z must still be the lake map's own dimensions, because the shader derives the plane's grid from them by
-    /// HalogenErosion.DepthStep. Without this every GPU height would read a depth of zero, keep its gullies in the
-    /// basins the twin takes them out of, and disagree with the twin by up to 1.7 km.</para>
+    /// HalogenErosion.DepthStep. Without a plane at all (Lake.W &lt; 0) the shader erodes nothing (Ruling BO), and with
+    /// the wrong grid it would read the wrong basins and disagree with the twin by up to 1.7 km.</para>
     /// </summary>
     internal static float[] Plane(GpuWorld[] gs)
     {
+        var map = HalogenLakes.Of(W);
         var plane = HalogenErosion.Of(W);
         for (var i = 0; i < gs.Length; i++)
-            gs[i].Lake = new LookInfo
-            {
-                X = 0, Y = plane.Width * HalogenErosion.DepthStep, Z = plane.Height * HalogenErosion.DepthStep, W = 0,
-            };
+            gs[i].Lake = new LookInfo { X = 0, Y = map.Width, Z = map.Height, W = 0 };
         return plane.Km;
     }
 
