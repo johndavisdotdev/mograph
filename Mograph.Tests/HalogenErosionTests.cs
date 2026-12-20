@@ -510,13 +510,14 @@ public class HalogenErosionTests(ITestOutputHelper log)
     /// periodogram or a local-minimum count of it is reading its own aliasing. At one spacing the band limit removes
     /// exactly what the sampling cannot represent, which is what makes these two statistics mean anything.</para>
     /// </summary>
-    static double[] Transect(Random rng, int n, double arcKm, bool erode)
+    static double[] Transect(Random rng, int n, double arcKm, bool erode, HalogenWorld? world = null)
     {
         var q = RandomDir(rng);
         var (e, _) = Frame(q);
         var fp = arcKm / n / R;
         var h = new double[n];
-        Parallel.For(0, n, i => h[i] = H(Step(q, e, (i - n * .5) * arcKm / n / R), fp, erode));
+        var w = world ?? W;
+        Parallel.For(0, n, i => h[i] = HalogenTerrain.GroundAt(w, Step(q, e, (i - n * .5) * arcKm / n / R), fp, erode).Km);
         return h;
     }
 
@@ -532,18 +533,12 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
-    public void SlopeAngles_AreThresholdHillslopes_NotASmoothBlanket()
+    public void SlopeAngles_StayUnderTheMarchBound()
     {
-        // Burbank et al., "Bedrock incision, rock uplift and threshold hillslopes in the northwestern Himalayas",
-        // Nature 379 (1996) 505–510: where rivers incise faster than hillslopes can diffuse, the slopes stand at a
-        // threshold angle set by rock mass strength and the distribution piles up against it rather than spreading.
-        // Talus angles measured on HiRISE transects are 28.0–33.4° on Earth and 16.7–24.7° on Mars (research_notes,
-        // "simulated_erosion_geomorphology"). What this asks of the filter is that it move weight into that band without
-        // pushing the tail past the march's own slope bound.
+        // A guard for the march, not a terrain statistic (the statistic against Mars is SlopeAngles_SpanMarsRange): the
+        // eroded field's steepest slope over a 100 m baseline must stay under the slope bound the march's step assumes.
         foreach (var erode in (bool[])[false, true])
         {
-            var bins = new int[19];                                 // 0–5°, 5–10°, … 90°+
-            var angles = new List<double>();
             var r2 = new Random(8181);
             var qs = Enumerable.Range(0, 6000).Select(_ => RandomDir(r2)).ToArray();
             var degs = new double[qs.Length];
@@ -556,90 +551,185 @@ public class HalogenErosionTests(ITestOutputHelper log)
                     gy = (H(Step(q, e2, d / R), 0, erode) - H(Step(q, e2, -d / R), 0, erode)) / (2 * d);
                 degs[i] = Math.Atan(Math.Sqrt(gx * gx + gy * gy)) * 180 / Math.PI;
             });
-            foreach (var deg in degs) { angles.Add(deg); bins[Math.Min((int)(deg / 5), 18)]++; }
-            angles.Sort();
-            var steep = angles.Where(x => x > 10).ToList();
-            var mode = 2;
-            for (var b = 3; b < bins.Length; b++) if (bins[b] > bins[mode]) mode = b;
-            log.WriteLine($" {(erode ? "eroded" : "before")}: slope over 100 m — median {angles[angles.Count / 2]:0.00}°, "
-                + $"90th {angles[angles.Count * 9 / 10]:0.0}°, 99th {angles[angles.Count * 99 / 100]:0.0}°, max {angles[^1]:0.0}°; "
-                + $"over 10°: {100.0 * steep.Count / angles.Count:0.0}% (median of those {steep[steep.Count / 2]:0.0}°); "
-                + $"modal bin above 10°: {mode * 5}–{mode * 5 + 5}°");
-            Assert.True(angles[^1] < Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI,
-                $"the steepest slope {angles[^1]:0.0}° is past the march's bound");
+            Array.Sort(degs);
+            log.WriteLine($" {(erode ? "eroded" : "before")}: slope over 100 m — median {degs[degs.Length / 2]:0.00}°, "
+                + $"90th {degs[degs.Length * 9 / 10]:0.0}°, 99th {degs[degs.Length * 99 / 100]:0.0}°, max {degs[^1]:0.0}°, "
+                + $"against the march's bound of {Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI:0.0}°");
+            Assert.True(degs[^1] < Math.Atan(HalogenTerrain.SlopeBound) * 180 / Math.PI,
+                $"the steepest slope {degs[^1]:0.0}° is past the march's bound");
         }
     }
 
     [Fact]
-    public void Hypsometry_StaysInTheMatureRange()
+    public void SlopeAngles_SpanMarsRange_AtMolasSpacing()
     {
-        // Strahler, "Hypsometric (area-altitude) analysis of erosional topography", GSA Bulletin 63 (1952) 1117–1142:
-        // the normalised area–altitude curve and its integral separate a young landscape (convex, integral over ~0.6)
-        // from a mature one (S-shaped, ~0.35–0.6) and a monadnock stage (concave, under ~0.35). A filter that removes
-        // mass from sloping ground should lower the integral, and must not drive it out of the range entirely.
-        const int n = 40000;
-        var rng = new Random(2552);
-        var qs = Enumerable.Range(0, n).Select(_ => RandomDir(rng)).ToArray();
+        // Aharonson, Zuber and Rothman, "Statistics of Mars' topography from the Mars Orbiter Laser Altimeter: slopes,
+        // correlations, and physical models", JGR 106 (E10) (2001) 23723–23735, doi:10.1029/2000JE001403: slopes by a
+        // three-point central difference along MOLA's tracks (shots about 300 m apart, so a 600 m baseline); RMS slope in
+        // 35 km windows runs from 0.2–0.8° on the northern plains to 3–10° in the southern highlands. Measured the same way
+        // here: 600 windows of 35 km along random great circles, 300 m apart, each height at a footprint of one spacing.
+        // This is the base field's statistic — the gully band is 3–48 km and mostly coarser than this baseline — so it is
+        // asserted with the filter off and on: the central 80% of the windows must lie inside Mars' range, smoothest plains
+        // to roughest highlands. The split between the two regimes is recorded, not asserted.
+        const int windows = 600, n = 118;
+        const double spacing = .3;
         foreach (var erode in (bool[])[false, true])
         {
-            var hs = new double[n];
-            Parallel.For(0, n, i => hs[i] = H(qs[i], 0, erode));
-            Array.Sort(hs);
-            double lo = hs[0], hiH = hs[^1], integral = 0;
-            for (var i = 0; i < n; i++) integral += (hs[i] - lo) / (hiH - lo);
-            integral /= n;
-            var curve = string.Join("  ", new[] { 0, 10, 25, 50, 75, 90, 100 }
-                .Select(p => $"{p}%:{hs[Math.Min(n - 1, p * n / 100)]:0.0}"));
-            log.WriteLine($" {(erode ? "eroded" : "before")}: {lo:0.00} to {hiH:0.00} km, hypsometric integral {integral:0.000}; "
-                + $"altitude by area fraction (km) {curve}");
-            Assert.True(integral is > .2 and < .8, $"the hypsometric integral is {integral:0.000}");
+            var rng = new Random(77);
+            var rms = new double[windows];
+            for (var k = 0; k < windows; k++)
+            {
+                var h = Transect(rng, n, n * spacing, erode);
+                double s2 = 0;
+                for (var i = 1; i < n - 1; i++)
+                {
+                    var t = (h[i + 1] - h[i - 1]) / (2 * spacing);
+                    s2 += t * t;
+                }
+                rms[k] = Math.Atan(Math.Sqrt(s2 / (n - 2))) * 180 / Math.PI;
+            }
+            Array.Sort(rms);
+            double p10 = rms[windows / 10], p50 = rms[windows / 2], p90 = rms[windows * 9 / 10];
+            double plains = rms.Count(x => x is >= .2 and <= .8) / (double)windows;
+            double highlands = rms.Count(x => x is >= 3 and <= 10) / (double)windows;
+            log.WriteLine($" {(erode ? "eroded" : "before")}: RMS slope in 35 km windows at 300 m spacing — 10th {p10:0.00}°, median "
+                + $"{p50:0.00}°, 90th {p90:0.00}°, max {rms[^1]:0.00}°; {100 * plains:0.0}% of windows in the northern plains' "
+                + $"0.2–0.8°, {100 * highlands:0.0}% in the southern highlands' 3–10° (Aharonson et al. 2001)");
+            Assert.True(p10 >= .2 && p90 <= 10,
+                $"the central 80% of 35 km windows runs {p10:0.00}–{p90:0.00}°, outside Mars' 0.2–10° (Aharonson et al. 2001)");
         }
     }
 
     [Fact]
-    public void PowerSpectrum_IsSelfAffine_AndTheFilterActsInItsOwnBand()
+    public void Hypsometry_PerDrainageBasin_IsMars()
     {
-        // Turcotte, "Fractals and Chaos in Geology and Geophysics" (2nd edn, 1997), ch. 7, and Perron, Kirchner and
-        // Dietrich, "Spectral signatures of characteristic spatial scales and nonfractal structure in landscapes",
-        // JGR 113 (2008) F04003: real topography is approximately self-affine, its one-dimensional power spectrum
-        // falling as a power law with an exponent near 2 over the fluvial range, and departures from the power law mark
-        // characteristic scales. Two things are asked here. The terrain must stay self-affine with the filter on; and
-        // the filter's own contribution must be where it was designed to be — concentrated in its octave band, with
-        // nothing below the finest octave it has.
-        const int n = 4096;
-        const double arcKm = 500;                                   // 122 m between samples: 244 m to 500 km
-        const int transects = 10;
-        var rng = new Random(606);
-        var powBefore = new double[n / 2];
-        var powAfter = new double[n / 2];
-        var powDelta = new double[n / 2];
-        for (var t = 0; t < transects; t++)
+        // Strahler, "Hypsometric (area-altitude) analysis of erosional topography", GSA Bulletin 63 (1952) 1117–1142: the
+        // hypsometric integral HI = (mean − min) / (max − min) is a property of one drainage basin, not of a planet.
+        // Fang, Luo, Howard, Craddock et al., EPSL (2025), doi:10.1016/j.epsl.2025.119226, supplementary Table S1: 1135
+        // Martian valley-network basins on the MOLA–HRSC 200 m DEM (mean area 29,736 ± 65,104 km²) have HI 0.48 ± 0.11
+        // (mean ± sd); humid Earth basins 0.29 ± 0.13, the Moon 0.47 ± 0.08; HI alone, they note, is weakly diagnostic.
+        // Measured per basin here: the lake grid's base heights (5.9 km cells) split into the catchments of their sinks,
+        // a sink shallower than PersistKm merged across its lowest saddle into the older basin it spills to; basins of at
+        // least MinKm2; each one's HI from 512 heights at random points in it at Fang's 200 m footprint. This is the base
+        // field's statistic and the filter must do it no harm: the mean basin HI with the filter off and on must each lie
+        // within one standard deviation of Mars'.
+        const double persistKm = .1, minKm2 = 1000, fpKm = .2;
+        const int samples = 512, take = 300;
+        var map = HalogenLakes.Of(W);
+        int gw = map.Width, gh = map.Height;
+        var hs = new float[gw * gh];
+        for (var i = 0; i < hs.Length; i++) hs[i] = map.Spill[i] - map.Depth[i];
+        var label = Basins(hs, gw, gh, persistKm);
+        double CellKm2(int j) => R * R * (2 * Math.PI / gw) * (Math.PI / gh) * Math.Cos(-Math.PI / 2 + (j + .5) * Math.PI / gh);
+        var area = new double[hs.Length];
+        for (var c = 0; c < hs.Length; c++) area[label[c]] += CellKm2(c / gw);
+        var roots = Enumerable.Range(0, hs.Length).Where(c => label[c] == c && area[c] >= minKm2).ToArray();
+        var areas = roots.Select(r => area[r]).OrderBy(a => a).ToArray();
+        var mean = areas.Average();
+        var sd = Math.Sqrt(areas.Sum(a => (a - mean) * (a - mean)) / (areas.Length - 1));
+        log.WriteLine($" {roots.Length} basins of at least {minKm2:0} km² (sinks under {persistKm * 1000:0} m merged): area "
+            + $"{mean:0} ± {sd:0} km² (mean ± sd), median {areas[areas.Length / 2]:0}, largest {areas[^1]:0}; they cover "
+            + $"{100 * areas.Sum() / (4 * Math.PI * R * R):0.0}% of the planet (Fang et al.'s Mars basins: 29,736 ± 65,104 km²)");
+        var pick = (int[])roots.Clone();
+        new Random(2552).Shuffle(pick);
+        pick = pick.Take(take).ToArray();
+        var index = new Dictionary<int, int>();
+        for (var b = 0; b < pick.Length; b++) index[pick[b]] = b;
+        var cells = pick.Select(_ => new List<int>()).ToArray();
+        for (var c = 0; c < hs.Length; c++) if (index.TryGetValue(label[c], out var b)) cells[b].Add(c);
+        var hiGrid = new double[pick.Length];
+        var hiOff = new double[pick.Length];
+        var hiOn = new double[pick.Length];
+        Parallel.For(0, pick.Length, b =>
         {
-            var seed = rng.Next();
-            foreach (var (which, acc) in ((int, double[])[])[(0, powBefore), (1, powAfter), (2, powDelta)])
+            var cs = cells[b];
+            double gmin = double.MaxValue, gmax = double.MinValue, gsum = 0, gw8 = 0;
+            foreach (var c in cs)
             {
-                var h = which == 2 ? TransectDelta(new Random(seed), n, arcKm) : Transect(new Random(seed), n, arcKm, which == 1);
-                var mean = h.Average();
-                for (var i = 0; i < n; i++) h[i] -= mean;
-                var (re, im) = Fft(h);
-                for (var i = 1; i < n / 2; i++) acc[i] += (re[i] * re[i] + im[i] * im[i]) / transects;
+                var a = CellKm2(c / gw);
+                gmin = Math.Min(gmin, hs[c]); gmax = Math.Max(gmax, hs[c]); gsum += a * hs[c]; gw8 += a;
             }
-        }
-        double Slope(double[] p, double loKm, double hiKm)
+            hiGrid[b] = (gsum / gw8 - gmin) / (gmax - gmin);
+            var rng = new Random(b * 7919 + 1);
+            var qs = new D3[samples];
+            for (var k = 0; k < samples;)
+            {
+                var c = cs[rng.Next(cs.Count)];
+                int i = c % gw, j = c / gw;
+                var lat = -Math.PI / 2 + (j + rng.NextDouble()) * Math.PI / gh;
+                if (rng.NextDouble() > Math.Cos(lat)) continue;      // area-weighted: cells shrink toward the poles
+                var lon = (i + rng.NextDouble()) * 2 * Math.PI / gw;
+                qs[k++] = new D3(Math.Cos(lat) * Math.Cos(lon), Math.Cos(lat) * Math.Sin(lon), Math.Sin(lat));
+            }
+            foreach (var erode in (bool[])[false, true])
+            {
+                double lo = double.MaxValue, hi = double.MinValue, sum = 0;
+                foreach (var q in qs)
+                {
+                    var z = H(q, fpKm / R, erode);
+                    lo = Math.Min(lo, z); hi = Math.Max(hi, z); sum += z;
+                }
+                (erode ? hiOn : hiOff)[b] = (sum / samples - lo) / (hi - lo);
+            }
+        });
+        string Stat(double[] v)
         {
-            double sx = 0, sy = 0, sxx = 0, sxy = 0;
-            var m = 0;
-            for (var i = 1; i < n / 2; i++)
-            {
-                var lam = arcKm / i;
-                if (lam < loKm || lam > hiKm || p[i] <= 0) continue;
-                double x = Math.Log(1 / lam), y = Math.Log(p[i]);
-                sx += x; sy += y; sxx += x * x; sxy += x * y; m++;
-            }
-            return m < 4 ? double.NaN : -(m * sxy - sx * sy) / (m * sxx - sx * sx);
+            var m = v.Average();
+            var s = Math.Sqrt(v.Sum(x => (x - m) * (x - m)) / (v.Length - 1));
+            return $"{m:0.000} ± {s:0.000} (young > 0.6: {100.0 * v.Count(x => x > .6) / v.Length:0}%, mature: "
+                + $"{100.0 * v.Count(x => x is >= .35 and <= .6) / v.Length:0}%, monadnock < 0.35: {100.0 * v.Count(x => x < .35) / v.Length:0}%)";
         }
-        double bBefore = Slope(powBefore, 3, 48), bAfter = Slope(powAfter, 3, 48);
-        double cBefore = Slope(powBefore, 60, 250), cAfter = Slope(powAfter, 60, 250);
+        log.WriteLine($" basin HI over {pick.Length} of them — 5.9 km grid: {Stat(hiGrid)}; 200 m, before: {Stat(hiOff)}; "
+            + $"200 m, eroded: {Stat(hiOn)}; mean change {hiOn.Zip(hiOff).Average(p => p.First - p.Second):+0.0000;-0.0000}, "
+            + $"largest {hiOn.Zip(hiOff).Max(p => Math.Abs(p.First - p.Second)):0.0000}. Mars: 0.48 ± 0.11 (Fang et al. 2025)");
+        foreach (var (name, v) in ((string, double[])[])[("before", hiOff), ("eroded", hiOn)])
+            Assert.True(Math.Abs(v.Average() - .48) <= .11,
+                $"{name}: the mean basin HI is {v.Average():0.000}, outside Mars' 0.48 ± 0.11 (Fang et al. 2025)");
+    }
+
+    [Fact]
+    public void PowerSpectrum_HasMarsShape()
+    {
+        // Aharonson, Zuber and Rothman (2001), above: periodograms of MOLA's profiles fall as k^−β with β ≈ 3.4 at
+        // 0.7–7 km in both the cratered south and the northern lowlands, and β ≈ 2.0–2.1 (south) and ≈ 1.4 (north) at
+        // 20–200 km — Mars' spectrum steepens toward short wavelengths, which they could reproduce only by adding cratering
+        // to a self-affine field. Measured the same way here — 1-D periodograms along great circles, each detrended and
+        // Hann-tapered so the mismatch of a profile's two ends does not leak a k^−2 of its own — 500 km at 122 m for the
+        // short band and 2,000 km at 488 m for the long. The base field's statistic, asserted with the filter off and on
+        // as the two published facts: the long-wavelength exponent inside the range of Mars' two regions, and the short
+        // one steeper than the long.
+        const int n = 4096, transects = 10;
+        var misses = new List<string>();
+        foreach (var erode in (bool[])[false, true])
+        {
+            var which = erode ? "eroded" : "before";
+            var shortPow = Periodogram(new Random(606), n, 500, transects, erode);
+            var longPow = Periodogram(new Random(707), n, 2000, transects, erode);
+            double bShort = SpectralSlope(shortPow, 500, .7, 7), bLong = SpectralSlope(longPow, 2000, 20, 200);
+            log.WriteLine($" {which}: β = {bShort:0.00} at 0.7–7 km (Mars ≈ 3.4), {bLong:0.00} at 20–200 km "
+                + $"(Mars 1.4 north to 2.0–2.1 south); also {SpectralSlope(shortPow, 500, 3, 48):0.00} over the gully band, 3–48 km");
+            if (bLong is < 1.4 or > 2.1)
+                misses.Add($"{which}: β at 20–200 km is {bLong:0.00}, outside Mars' 1.4–2.1 (Aharonson et al. 2001)");
+            if (bShort <= bLong)
+                misses.Add($"{which}: β at 0.7–7 km is {bShort:0.00}, not steeper than the {bLong:0.00} at 20–200 km as Mars' is "
+                    + "(3.4 against 1.4–2.1; Aharonson et al. 2001)");
+        }
+        Assert.True(misses.Count == 0, string.Join("; ", misses));
+    }
+
+    [Fact]
+    public void PowerSpectrum_TheFilterActsInItsOwnBand()
+    {
+        // Not a terrain statistic but the filter's own spectrum (the terrain's against Mars is PowerSpectrum_HasMarsShape):
+        // its contribution must be where it was designed to be, with nothing below the finest octave it has, and it must
+        // not restructure the band above its reach. Same periodograms as there: 500 km at 122 m, detrended and tapered.
+        const int n = 4096, transects = 10;
+        const double arcKm = 500;
+        var powBefore = Periodogram(new Random(606), n, arcKm, transects, false);
+        var powAfter = Periodogram(new Random(606), n, arcKm, transects, true);
+        var powDelta = Periodogram(new Random(606), n, arcKm, transects, true, delta: true);
+        double bBefore = SpectralSlope(powBefore, arcKm, 3, 48), bAfter = SpectralSlope(powAfter, arcKm, 3, 48);
+        double cBefore = SpectralSlope(powBefore, arcKm, 60, 250), cAfter = SpectralSlope(powAfter, arcKm, 60, 250);
         double inBand = 0, below = 0, all = 0, gain = 0;
         var ng = 0;
         for (var i = 1; i < n / 2; i++)
@@ -654,51 +744,56 @@ public class HalogenErosionTests(ITestOutputHelper log)
         log.WriteLine($" the filter's own power: {100 * inBand / all:0.0}% of it in the gully band, {100 * below / all:0.0}% below "
             + $"3 km (its finest octave), the rest in the envelope above 48 km; the terrain's power in the band is "
             + $"{gain / ng:0.00} times what it was");
-        Assert.True(bAfter is > 1 and < 3.5, $"the eroded spectral exponent is {bAfter:0.00}, outside the self-affine range");
         Assert.True(Math.Abs(cAfter - cBefore) < .25, "the filter must not restructure the band it does not reach");
         // The claim that matters for the march is the fine end: the filter adds nothing below the finest octave it has,
         // so the footprint fade is the whole story about what it contributes at any scale and a ray that has faded the
-        // last octave out has faded the filter out. The coarse end is a different matter and is recorded, not asserted:
-        // most of the delta's variance sits ABOVE the band, because the amplitude is proportional to the land's slope
-        // and the slope varies at the land's own 100 km scale — the gullies ride an envelope that is itself a large
-        // feature. That is why the terrain's power in the gully band barely moves (ratio above): what the filter adds
-        // there is small against what the ridged multifractal already puts at 3–48 km. It shows in the relief, not in
-        // the variance, because it is one-sided and the eye reads the shape of a groove, not its energy.
+        // last octave out has faded the filter out. The coarse end is recorded, not asserted: most of the delta's variance
+        // sits ABOVE the band, because the amplitude is proportional to the land's slope and the slope varies at the land's
+        // own 100 km scale — the gullies ride an envelope that is itself a large feature.
         Assert.True(below / all < .02, $"{100 * below / all:0.0}% of the filter's power is finer than its finest octave");
     }
 
     [Fact]
-    public void DrainageDensity_RisesWhereTheFilterActs()
+    public void DrainageDensity_IsMartian_AndTheFilterMovesItThere()
     {
-        // Horton, "Erosional development of streams and their drainage basins", GSA Bulletin 56 (1945) 275–370, defines
-        // drainage density as channel length over basin area; Tucker, Catani, Rinaldo and Bras, "Statistical analysis of
-        // drainage density from digital terrain data", Geomorphology 36 (2001) 187–202, measure it on DEMs and report
-        // values of order 1–20 km⁻¹ for fluvial landscapes, strongly dependent on the resolution channels are picked at.
-        // A transect crossing a landscape of density D meets about 2D valleys per km, so counting prominent local minima
-        // along great circles is a resolution-matched proxy. What this records is the before and after; the absolute
-        // depends on the 100 m prominence threshold.
-        const int n = 8192;
-        const double arcKm = 800;
-        const double promKm = .1;
-        (double Prominent, double Monotone) Count(bool erode)
+        // Luo and Stepinski, "Computer-generated global map of valley networks on Mars", JGR 114 (2009) E11010,
+        // doi:10.1029/2009JE003357: valleys mapped from the MOLA MEGDR (128 px/°, 463 m at the equator) give a dissection
+        // density over Mars' dissected terrain of 0.062 ± 0.041 km⁻¹ (mean ± sd), effective range 0–0.12 km⁻¹, against
+        // 0.16 for Earth's landmass by the same method. Image-based maps count fewer valleys and are a different
+        // measurement, not this one's scale: Carr and Chuang, JGR 102 (1997), doi:10.1029/97JE00113, 0.0032 km⁻¹ on
+        // Noachian terrain from Viking; Hynek, Beach and Hoke, JGR 115 (2010) E09008, doi:10.1029/2009JE003548, about twice
+        // Carr's from THEMIS. Measured here at the MEGDR's spacing: 16 great circles of 1,000 km sampled every 463 m at a
+        // footprint of one spacing; a valley is a local minimum at least 20 m below the lower of its two cols along the
+        // line (about the shallowest valleys HRSC DEMs resolve: Ansan et al., JGR 113 (2008), doi:10.1029/2007JE002986);
+        // and by Cauchy–Crofton a network of length L in area A that random lines cross N_L times per unit length has
+        // L / A = (π/2) N_L. The count is a proxy and counts every hollow, not only valleys, so the base field has a
+        // density of its own. The filter must bring the eroded field inside Mars' spread and nearer Mars' mean than the
+        // base field is — with the filter off the two are one field, and the second assertion fails.
+        const int n = 2160, transects = 16;
+        const double spacing = .463, mean = .062, sd = .041;
+        var world = W;
+        double[] Density(bool erode)
         {
             var r2 = new Random(4404);
-            double v = 0, m = 0;
-            for (var t = 0; t < 8; t++)
+            var counts = new double[3];
+            for (var t = 0; t < transects; t++)
             {
-                var h = Transect(r2, n, arcKm, erode);
-                v += Minima(h, promKm);
-                m += Minima(h, promKm, monotone: true);
+                var h = Transect(r2, n, n * spacing, erode, world);
+                counts[0] += Minima(h, .02);
+                counts[1] += Minima(h, .05);
+                counts[2] += Minima(h, .1);
             }
-            return (v / (8 * arcKm), m / (8 * arcKm));
+            return [.. counts.Select(c => Math.PI / 2 * c / (transects * n * spacing))];
         }
-        var (before, monoBefore) = Count(false);
-        var (after, monoAfter) = Count(true);
-        log.WriteLine($" (counted as the rise of each wall to its first crest instead: {monoBefore:0.0000} before, {monoAfter:0.0000} after)");
-        log.WriteLine($" valleys of at least {promKm * 1000:0} m prominence per km of transect: {before:0.0000} before, "
-            + $"{after:0.0000} after ({100 * (after / before - 1):+0.0;-0.0}%) — a drainage density near {before / 2:0.0000} "
-            + $"and {after / 2:0.0000} km⁻¹, against the 1–20 km⁻¹ that Tucker et al. report for fluvial landscapes");
-        Assert.True(after > before, "the filter is supposed to cut valleys");
+        var before = Density(false);
+        var after = Density(true);
+        log.WriteLine($" drainage density at 463 m, valleys at least 20 m deep: {before[0]:0.0000} km⁻¹ before, {after[0]:0.0000} "
+            + $"eroded ({100 * (after[0] / before[0] - 1):+0;-0}%); at least 50 m: {before[1]:0.0000} → {after[1]:0.0000}; at least "
+            + $"100 m: {before[2]:0.0000} → {after[2]:0.0000}. Mars' dissected terrain: {mean} ± {sd} (Luo and Stepinski 2009)");
+        Assert.True(Math.Abs(after[0] - mean) <= sd,
+            $"the eroded drainage density {after[0]:0.0000} km⁻¹ is outside Mars' {mean} ± {sd} (Luo and Stepinski 2009)");
+        Assert.True(Math.Abs(after[0] - mean) < Math.Abs(before[0] - mean),
+            $"the eroded drainage density {after[0]:0.0000} km⁻¹ is no nearer Mars' {mean} than the base field's {before[0]:0.0000}");
     }
 
     [Fact]
@@ -837,8 +932,6 @@ public class HalogenErosionTests(ITestOutputHelper log)
 
     // ────────────────────────────── small tools ──────────────────────────────
 
-    /// <summary>Local minima of a series whose prominence — the smaller of the two climbs out of them — is at least
-    /// <paramref name="prom"/>.</summary>
     /// <summary>Local minima of a transect whose topographic prominence is at least <paramref name="prom"/>: from the
     /// minimum, walk each way until the ground first goes lower than it (or the transect ends); the highest point passed
     /// is that side's col, and the lower of the two cols, less the minimum, is the prominence — the depth of water the
@@ -864,6 +957,98 @@ public class HalogenErosionTests(ITestOutputHelper log)
             if (Math.Min(left, right) - h[i] >= prom) n++;
         }
         return n;
+    }
+
+    /// <summary>The mean periodogram of <paramref name="count"/> transects (or of their erosion deltas), each detrended by
+    /// least squares and Hann-tapered: an untapered profile's two ends do not meet, and the jump leaks a k^−2 spectrum of
+    /// its own over everything steeper.</summary>
+    static double[] Periodogram(Random rng, int n, double arcKm, int count, bool erode, bool delta = false)
+    {
+        var pow = new double[n / 2];
+        for (var t = 0; t < count; t++)
+        {
+            var seed = rng.Next();
+            var h = delta ? TransectDelta(new Random(seed), n, arcKm) : Transect(new Random(seed), n, arcKm, erode);
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            for (var i = 0; i < n; i++) { sx += i; sy += h[i]; sxx += (double)i * i; sxy += i * h[i]; }
+            var slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+            var icpt = (sy - slope * sx) / n;
+            for (var i = 0; i < n; i++) h[i] = (h[i] - icpt - slope * i) * (.5 - .5 * Math.Cos(2 * Math.PI * i / (n - 1)));
+            var (re, im) = Fft(h);
+            for (var i = 1; i < n / 2; i++) pow[i] += (re[i] * re[i] + im[i] * im[i]) / count;
+        }
+        return pow;
+    }
+
+    /// <summary>The exponent β of a periodogram's power law, P ∝ k^−β, fitted by least squares in log–log over the
+    /// wavelengths <paramref name="loKm"/> to <paramref name="hiKm"/>.</summary>
+    static double SpectralSlope(double[] pow, double arcKm, double loKm, double hiKm)
+    {
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        var m = 0;
+        for (var i = 1; i < pow.Length; i++)
+        {
+            var lam = arcKm / i;
+            if (lam < loKm || lam > hiKm || pow[i] <= 0) continue;
+            double x = Math.Log(1 / lam), y = Math.Log(pow[i]);
+            sx += x; sy += y; sxx += x * x; sxy += x * y; m++;
+        }
+        return m < 4 ? double.NaN : -(m * sxy - sx * sy) / (m * sxx - sx * sx);
+    }
+
+    /// <summary>Drainage basins on a latitude–longitude grid (columns wrap; rows stop at the poles), as the catchments of
+    /// the grid's sinks: cells are taken lowest first and each joins the basin of the neighbours already taken — a flood
+    /// from every sink at once. Where two basins meet, the younger (higher-floored) one is merged into the older if it is
+    /// shallower there than <paramref name="persistKm"/>, and otherwise kept as a basin of its own for good: a sink that
+    /// spills over a lip lower than that is a hollow in its neighbour's basin, not a basin. Returns each cell's basin as
+    /// the index of the cell that roots it.</summary>
+    static int[] Basins(float[] h, int w, int ht, double persistKm)
+    {
+        var n = h.Length;
+        var order = new int[n];
+        for (var i = 0; i < n; i++) order[i] = i;
+        Array.Sort((float[])h.Clone(), order);
+        var parent = new int[n];
+        Array.Fill(parent, -1);
+        var floor = new float[n];
+        var kept = new bool[n];
+        int Find(int x)
+        {
+            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+            return x;
+        }
+        var roots = new int[8];
+        foreach (var c in order)
+        {
+            int ci = c % w, cj = c / w, nr = 0;
+            for (var dj = -1; dj <= 1; dj++)
+            {
+                var j = cj + dj;
+                if (j < 0 || j >= ht) continue;
+                for (var di = -1; di <= 1; di++)
+                {
+                    if (di == 0 && dj == 0) continue;
+                    var nb = j * w + (ci + di + w) % w;
+                    if (parent[nb] < 0) continue;
+                    var r = Find(nb);
+                    if (Array.IndexOf(roots, r, 0, nr) < 0) roots[nr++] = r;
+                }
+            }
+            if (nr == 0) { parent[c] = c; floor[c] = h[c]; continue; }
+            var o = roots[0];
+            for (var k = 1; k < nr; k++) if (floor[roots[k]] < floor[o]) o = roots[k];
+            for (var k = 0; k < nr; k++)
+            {
+                var r = roots[k];
+                if (r == o) continue;
+                if (!kept[r] && h[c] - floor[r] < persistKm) parent[r] = o;
+                else kept[r] = true;
+            }
+            parent[c] = o;
+        }
+        var label = new int[n];
+        for (var c = 0; c < n; c++) label[c] = Find(c);
+        return label;
     }
 
     /// <summary>A radix-2 FFT of a real series whose length is a power of two.</summary>
