@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Gargantua, take two (RHI-2045): the v2 project, part 1 — the world, the hole's route, the aim loop, the timeline,
-and the `orbit`, `surface` and `trip` cameras. Writes gargantua-v2.json and paths.json next to this script.
+"""Gargantua, take two (RHI-2045): the v2 project — the world, the hole's route, the aim loop, the timeline, and the
+six cameras: `orbit`, `surface` and `trip` (part 1), `hole`, `wide` and `swarm` (part 2). Writes gargantua-v2.json and
+paths.json next to this script.
 
-    python3 -I films/gargantua/make_v2.py --mograph "$ART/bin/Mograph.Cli/debug/mograph.dll"
+    python3 -I films/gargantua/make_v2.py --mograph "$ART/bin/Mograph.Cli/debug/mograph.dll" [--reuse-paths]
+
+--reuse-paths reads the paths.json already written instead of running `mograph paths` (the world of stage 1 is
+deterministic, so it is the same run as long as nothing before the camera stage changed).
 
 Three stages:
   1. World: the layers, the wormhole, the hole and the collapse keys, and the predicted timeline.
@@ -58,8 +62,29 @@ CHANGED.
   past its end) at altitude(s) (19 km here); the look eases to the star and the horizon and the fov from 45° to 70°.
   trip: surface's keys to the split, then the Bézier flight (a world path, written as planet-frame offsets
   o = w + (γ−1)(w·β̂)β̂ from paths.json's planet), looking at B, and from exit to exit + 3 s along the hole's flight.
-- Exposure placeholders: +6.5 for orbit and surface; the first film's ramp for trip (Task 7's meter replaces them).
-  hole and swarm (−12.5) and wide (−6) are written when Task 6 adds those cameras.
+- Exposure placeholders: +6.5 for orbit and surface; the first film's ramp for trip; −12.5 for hole and swarm and −6
+  for wide (Task 7's meter replaces them).
+
+PART 2: THE HOLE, WIDE AND SWARM CAMERAS.
+- hole (attached to bh, constant curves): HOLE_CAM_M = 10 M behind the hole, along −v̂ projected onto its disk plane
+  (⟂ the hole's Ez), raised HOLE_CAM_ELEV = 5° towards +Ez; the look along v̂; fov 60°. Offset and look are written in
+  bh's axes, R = Rz·Ry·Rx from its rx, ry, rz (the axes BodyAt reports); the offset is a rest-frame one, which CameraOn
+  contracts. v̂ lies 17.1° out of the disk plane (the hole's rotate), so the hole sits 22.1° below the frame's centre.
+  The camera crosses the throat 0.27 s after the hole, carried by the hole's own map (Ruling CK), and flies into the
+  star 0.28 s after it: through the placeholder's fade the renderer draws its view from inside the star's sphere.
+- wide (attached to planetbody, WIDE_DIST = 40 units out, fov 65°): to pass + 5 s on the star's side, the offset
+  −b̂ raised WIDE_RAISE = 15° out of the B–star line, away from the axis, looking at B (the planet 15° below it, in the
+  lower third; A 4° above B). Over pass + 5…35 s the offset turns 180° (smoothstep) about k = o × â, in the plane of the
+  offset and the axis, and the look eases onto the planet's limb over the first 5 s and off it over the last 5. After
+  that it is on B's side, the look turned from the planet's centre towards the star by the angle that puts the planet's
+  centre at WIDE_PLANET_Y = −0.55 of the half-height, the star above it.
+- swarm (unattached; Keystone placeholder until the engine work): the station B + n_s·(Rho0 + Δρ), n_s = Q(cos 45° x̂_f +
+  sin 45° ẑ_f), Δρ = 0.00177 units (1.50 km) for a proper height of SWARM_KM = 3 km above the mid-throat sphere. Every look
+  lies in the (x̂_f, ẑ_f) plane: the calm's tangent towards the exit pole pitched 10° down (up n_s), an ease over
+  enterA − 1…exit + 1 onto the exit point, then onto B's centre over exit + 1…exit + 2 (the collapse starts 0.24 s before
+  exit + 1, so B's centre is held from exit + 2 to pinch + 1), then over pinch + 1…pinch + 4 along the axis after the
+  receding hole. NOTE: with the mouths' spin axis along the hole's axis (Ruling CV), the exit pole is on the spin axis,
+  so this station is 45° from the spin axis, between the pole and the throat's equator.
 
 TUNED (each value as used): PASS_MKM = 0.5 (measured p = 0.4783 Mkm, inside 0.45–0.55: unchanged); altitude() unchanged
 (the surface camera's lowest clearance is 3.26 km, at 33.8 s); the orbit opening's limb point, 26.94° from v̂, is found
@@ -173,6 +198,21 @@ DISK_RATE = C / M_HOLE
 EXPOSURE_LOW_PASS = 6.5
 EXPOSURE_FINALE = -12.5
 EXPOSURE = {"orbit": 6.5, "surface": 6.5, "hole": -12.5, "swarm": -12.5, "wide": -6.0}   # trip: the ramp
+HOLE_CAM_M = 10.0                        # the hole camera: 10 M behind the hole, along −v̂ in its disk plane,
+HOLE_CAM_ELEV = 5.0                      # raised 5° towards the hole's +Ez
+HOLE_FOV = 60.0
+WIDE_DIST = 40.0                         # the wide camera: 40 units from the planet's centre
+WIDE_FOV = 65.0
+WIDE_RAISE = 15.0                        # degrees out of the B–star line, away from the axis
+WIDE_TURN = (5.0, 35.0)                  # the 180° swing round the planet, seconds after the pass
+WIDE_EASE = 5.0                          # the look's eases onto the limb and off it, at either end of the swing
+WIDE_PLANET_Y = -0.55                    # after the swing: the planet's centre this far down the frame (lower third)
+SWARM_LAT = 45.0                         # the swarm's station: n_s = cos·x̂_f + sin·ẑ_f, 45° from the exit pole
+SWARM_KM = 3.0                           # proper height above mouth B's mid-throat sphere
+SWARM_PITCH = 10.0                       # the calm's look: tangent towards the exit pole, pitched down into the throat
+SWARM_FOV = 60.0
+SWARM_TO_CENTRE = 1.0                    # seconds: the look's ease from the exit point to B's centre, from exit + 1
+SWARM_TO_AXIS = 3.0                      # seconds: the ease from B's centre to the axis, from pinch + 1
 
 # ═══════════════════════════════ helpers (the port) ═══════════════════════════════
 def clamp(x, a, b): return a if x < a else b if x > b else x
@@ -607,8 +647,9 @@ def compress(keys, fixed=(), tol=1e-9):
         out.append(keys[j - 1]); a = j - 1; slope = (vj - keys[a][1]) / (tj - keys[a][0])
     out.append(keys[-1]); return out
 
-def cam_curves(cid, ts, pos, look, fov, fixed=()):
-    """Linear 30 Hz curves for a camera: pos (planet-frame offsets), look [(f, u)], fov [deg]."""
+def cam_curves(cid, ts, pos, look, fov, fixed=(), attach="planetbody"):
+    """Linear 30 Hz curves for a camera: pos (offsets in the attach layer's body axes, or world points when attach is
+    None), look [(f, u)] in the same axes, fov [deg]."""
     ang = [camera_angles(f, u) for f, u in look]
     yaw = unwrap_deg([a[0] for a in ang]); pitch = [a[1] for a in ang]; roll = unwrap_deg([a[2] for a in ang])
     out = []
@@ -616,7 +657,8 @@ def cam_curves(cid, ts, pos, look, fov, fixed=()):
                        ("yaw", yaw), ("pitch", pitch), ("roll", roll), ("fov", fov)):
         out.append(curve(f"cam.{cid}.{comp}", compress(list(zip(ts, vals)), fixed)))
     rest = {"pos": [R6(pos[0][i], 9) for i in range(3)], "yaw": R6(yaw[0], 9), "pitch": R6(pitch[0], 9), "roll": R6(roll[0], 9),
-            "fov": R6(fov[0], 9), "attach": "planetbody"}
+            "fov": R6(fov[0], 9)}
+    if attach: rest["attach"] = attach
     return out, rest
 
 def key_times(end, extra=()):
@@ -748,6 +790,104 @@ def trip_track(w, P, ts, split, surf, exit_t):
         look.append((F, U)); fov.append(FOV)
     return pos, look, fov
 
+def hole_camera(w):
+    """The hole camera (constant, attached to bh): HOLE_CAM_M behind the hole along −v̂ projected onto its disk plane,
+    raised HOLE_CAM_ELEV towards its +Ez, looking along v̂; offset and look written in bh's axes (R = Rz·Ry·Rx from its
+    rx, ry, rz: the axes BodyAt reports)."""
+    rx, ry, rz = w["hole_rot"]
+    R = matmul(matmul(rot("z", R6(rz)), rot("y", R6(ry))), rot("x", R6(rx)))
+    Rt = [[R[j][i] for j in range(3)] for i in range(3)]
+    v_b = nrm(matvec(Rt, nrm(w["hole_v"])))
+    ez = (0.0, 0.0, 1.0)
+    back = mul(nrm(sub(v_b, mul(ez, dot(v_b, ez)))), -1.0)
+    e = math.radians(HOLE_CAM_ELEV)
+    off = mul(add(mul(back, math.cos(e)), mul(ez, math.sin(e))), HOLE_CAM_M * M_HOLE)
+    return off, (v_b, ez), math.degrees(math.asin(clamp(dot(v_b, ez), -1, 1)))
+
+def wide_camera(w, P, ts, pass_t, star):
+    """The wide camera (attached to planetbody, WIDE_DIST from its centre). To pass + WIDE_TURN[0]: on the star's side,
+    raised WIDE_RAISE out of the B–star line (away from the axis), looking at B. Then the offset turns 180° about the
+    planet (smoothstep over WIDE_TURN) in the plane of the offset and the axis, the look easing onto the planet's limb and
+    off it again; then on B's side, the look turned from the planet's centre towards the star so that the planet's centre
+    sits at WIDE_PLANET_Y in the frame, the star above it."""
+    g = w["g"]; B = g["B"]; a = g["a"]
+    b_hat = nrm(B)                                           # B from the planet at 0 (the planet has barely moved by the pass)
+    n_hat = mul(nrm(sub(a, mul(b_hat, dot(a, b_hat)))), -1.0)  # out of the B–star line, away from the axis
+    r = math.radians(WIDE_RAISE)
+    o1 = mul(add(mul(b_hat, -math.cos(r)), mul(n_hat, math.sin(r))), WIDE_DIST)
+    k = nrm(cross(o1, a))
+    def turn(v, th):                                         # Rodrigues about k (k ⟂ v for every v used here)
+        return add(add(mul(v, math.cos(th)), mul(cross(k, v), math.sin(th))), mul(k, dot(k, v) * (1 - math.cos(th))))
+    q1 = nrm(sub(sub(B, o1), mul(nrm(mul(o1, -1.0)), dot(sub(B, o1), nrm(mul(o1, -1.0))))))   # ⟂ p̂, towards B
+    t0, t1 = pass_t + WIDE_TURN[0], pass_t + WIDE_TURN[1]
+    beta_s = math.atan(-WIDE_PLANET_Y * math.tan(math.radians(WIDE_FOV / 2)))
+    def frame(F, U):
+        F = nrm(F); return F, nrm(sub(U, mul(F, dot(U, F))))
+    def towards(p_hat, target, ang):                         # p̂ turned by ang towards target; up away from the planet
+        q = nrm(sub(target, mul(p_hat, dot(target, p_hat))))
+        return frame(add(mul(p_hat, math.cos(ang)), mul(q, math.sin(ang))), add(mul(p_hat, -math.sin(ang)), mul(q, math.cos(ang))))
+    def blend(L1, L2, wgt):
+        return frame(slerp(L1[0], L2[0], wgt), slerp(L1[1], L2[1], wgt))
+    pos, look, fov = [], [], []
+    for t in ts:
+        th = math.pi * sstep((t - t0) / (t1 - t0))
+        o = turn(o1, th); p_hat = nrm(mul(o, -1.0))
+        planet = P.at("planetbody", t); cam = add(planet, o)
+        pos.append(uncontracted(o, P.vel("planetbody", t)))
+        to_b = nrm(sub(B, cam))
+        LB = frame(to_b, mul(p_hat, -1.0))
+        ang_r = math.asin(R_P / WIDE_DIST)
+        LL = towards(p_hat, turn(q1, th), ang_r)
+        LS = towards(p_hat, nrm(sub(P.at("starbody", t), cam)), beta_s)
+        L = blend(blend(LB, LL, sstep((t - t0) / WIDE_EASE)), LS, sstep((t - (t1 - WIDE_EASE)) / WIDE_EASE))
+        look.append(L); fov.append(WIDE_FOV)
+    return pos, look, fov
+
+def swarm_station(w):
+    """Keystone placeholder station: B + n_s·(Rho0 + Δρ), n_s = Q(cos·x̂_f + sin·ẑ_f) at SWARM_LAT, with Δρ giving a proper
+    height SWARM_KM above the mid-throat sphere, (ρ − ρ₀) + (b²/4)(1/ρ₀ − 1/ρ). Returns the station, Δρ and the frame."""
+    g = w["g"]; Q = g["Q"]; b = MOUTH_R; rho0 = b / 2; h = SWARM_KM * KM
+    lo, hi = rho0, rho0 + h
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if (mid - rho0) + b * b / 4 * (1 / rho0 - 1 / mid) < h: lo = mid
+        else: hi = mid
+    d_rho = (lo + hi) / 2 - rho0
+    L = math.radians(SWARM_LAT)
+    n_s = matvec(Q, (math.cos(L), 0.0, math.sin(L)))
+    return add(g["B"], mul(n_s, rho0 + d_rho)), d_rho, n_s
+
+def swarm_camera(w, ts, tl):
+    """The swarm (unattached; mouth B is keyed and still). Every look lies in the (x̂_f, ẑ_f) plane through the station:
+    F(θ) = Q(cos θ x̂_f + sin θ ẑ_f), up F(θ + 90°). The calm, to enterA − 1: tangent towards the exit pole pitched
+    SWARM_PITCH down (θ = lat − 90° − pitch); to exit + 1 it eases onto the hole's exit point (B + Rho0 along the axis);
+    from exit + 1, over SWARM_TO_CENTRE, to B's centre (θ = lat − 180°: the collapse falls after exit + 1 by
+    about 0.24 s, so B's centre is held from then to pinch + 1); then, over SWARM_TO_AXIS, along the axis after the
+    receding hole (θ = 0)."""
+    g = w["g"]; Q = g["Q"]; rho0 = MOUTH_R / 2
+    station, d_rho, n_s = swarm_station(w)
+    lat = SWARM_LAT
+    rc = rho0 + d_rho
+    e_f = (rho0 - rc * math.cos(math.radians(lat)), -rc * math.sin(math.radians(lat)))   # exit point − station, (x_f, z_f)
+    th_calm = lat - 90.0 - SWARM_PITCH
+    th_exit = math.degrees(math.atan2(e_f[1], e_f[0]))
+    th_centre = lat - 180.0
+    th_axis = 0.0
+    enterA, exit_t, pinch = tl["enterA"], tl["exit"], tl["pinch"]
+    def theta(t):
+        th = th_calm
+        th += (th_exit - th_calm) * sstep((t - (enterA - 1)) / (exit_t + 1 - (enterA - 1)))
+        th += (th_centre - th_exit) * sstep((t - (exit_t + 1)) / SWARM_TO_CENTRE)
+        th += (th_axis - th_centre) * sstep((t - (pinch + 1)) / SWARM_TO_AXIS)
+        return th
+    def F(th):
+        r = math.radians(th); return matvec(Q, (math.cos(r), 0.0, math.sin(r)))
+    pos, look, fov = [], [], []
+    for t in ts:
+        th = theta(t)
+        pos.append(station); look.append((F(th), F(th + 90.0))); fov.append(SWARM_FOV)
+    return pos, look, fov, dict(station=station, d_rho=d_rho, n_s=n_s, th=(th_calm, th_exit, th_centre, th_axis))
+
 def stage_cameras(w, P, m, misses):
     g = w["g"]; split = g["t_dep"]
     # the trip starts where the planet has the low pass at the split (the hole's pull has moved the planet a little)
@@ -765,9 +905,15 @@ def stage_cameras(w, P, m, misses):
               collapse=R6(w["T_enter"] + COLLAPSE_START), pinch=R6(w["T_enter"] + COLLAPSE_PINCH),
               flat=R6(w["T_enter"] + COLLAPSE_PINCH + SETTLE), **{"pass": R6(m["pass_t"])}, star=R6(star), end=R6(end))
     trip = trip_track(w, P, ts, split, surf, m["exit"])
+    h_off, h_look, h_vtilt = hole_camera(w)
+    hole = ([h_off, h_off], [h_look, h_look], [HOLE_FOV, HOLE_FOV])
+    wide = wide_camera(w, P, ts, m["pass_t"], star)
+    *swarm, sw = swarm_camera(w, ts, tl)
     curves, cameras = [], {}
-    for cid, (pos, look, fov) in (("orbit", o), ("surface", surf), ("trip", trip)):
-        cc, rest = cam_curves(cid, ts, pos, look, fov, fixed=[split])
+    for cid, (pos, look, fov), cts, attach in (("orbit", o, ts, "planetbody"), ("surface", surf, ts, "planetbody"),
+                                               ("trip", trip, ts, "planetbody"), ("hole", hole, [0.0, end], "bh"),
+                                               ("wide", wide, ts, "planetbody"), ("swarm", swarm, ts, None)):
+        cc, rest = cam_curves(cid, cts, pos, look, fov, fixed=[split], attach=attach)
         curves += cc; cameras[cid] = rest
     curves.append(curve("exposure.orbit", [(0, EXPOSURE["orbit"]), (end, EXPOSURE["orbit"])]))
     curves.append(curve("exposure.surface", [(0, EXPOSURE["surface"]), (end, EXPOSURE["surface"])]))
@@ -775,6 +921,8 @@ def stage_cameras(w, P, m, misses):
     ramp = [(0.0, EXPOSURE_LOW_PASS)] + [(e0 + 0.5 * k, EXPOSURE_LOW_PASS + (EXPOSURE_FINALE - EXPOSURE_LOW_PASS) * sstep(0.5 * k / (e1 - e0)))
                                           for k in range(int(math.floor((e1 - e0) / 0.5 + 1e-9)) + 1)] + [(end, EXPOSURE_FINALE)]
     curves.append(curve("exposure.trip", ramp, nd=4))
+    for cid in ("hole", "wide", "swarm"):                    # placeholders until Task 7's meter
+        curves.append(curve(f"exposure.{cid}", [(0, EXPOSURE[cid]), (end, EXPOSURE[cid])]))
     star_keys = [curve("layer.star.brightness", [(star, STAR_BRIGHTNESS), (star + 1, 0.0)]),
                  curve("layer.star.radiusKm", [(star, R_STAR_KM), (star + 1, STAR_RADIUS_FLOOR_KM)])]
     legacy = dict(cameras["surface"]); legacy.pop("attach")
@@ -802,6 +950,15 @@ def stage_cameras(w, P, m, misses):
     print(f"the star's kick, |Δv| between star − 60 s and star + 60 s: {star_kick(P, star):.0f} km/s")
     hv = ", ".join(f"{norm(P.vel('bh', t)) / C:.4f}" for t in (m["exit"] - 5, m["exit"] + 1, m["exit"] + 5, m["pass_t"], star - 5))
     print(f"the hole's speed (c) at exit − 5 s, exit + 1 s, exit + 5 s, the pass and star − 5 s: {hv}")
+    print(f"[hole] offset {norm(h_off) / M_HOLE:.2f} M in bh's axes ({h_off[0]:.4f}, {h_off[1]:.4f}, {h_off[2]:.4f}); v̂ is {h_vtilt:.2f}° out of "
+          f"the disk plane, so the hole sits {HOLE_CAM_ELEV + h_vtilt:.2f}° below the look; it reaches the star "
+          f"{HOLE_CAM_M * M_HOLE / norm(P.vel('bh', star - 5)):.3f} s after the hole")
+    wf = [abs(F[2]) for F, _ in wide[1]]; sf = [abs(F[2]) for F, _ in swarm[1]]
+    print(f"[wide] {WIDE_DIST:.0f} units out, fov {WIDE_FOV:.0f}°; the swing over pass + {WIDE_TURN[0]:.0f}…{WIDE_TURN[1]:.0f} s; "
+          f"largest |F·ẑ| {max(wf):.3f}")
+    print(f"[swarm] station {SWARM_LAT:.0f}° from the exit pole, Δρ = {sw['d_rho']:.6f} units = {sw['d_rho'] * UNIT_KM:.3f} km for "
+          f"{SWARM_KM:.1f} km proper; looks θ = " + ", ".join(f"{x:.1f}°" for x in sw["th"]) + f" (calm, exit point, centre, axis); "
+          f"largest |F·ẑ| {max(sf):.3f}")
     return tl
 
 # ═══════════════════════════════ main ═══════════════════════════════
@@ -809,6 +966,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mograph", required=True, help="the mograph CLI dll")
     ap.add_argument("--stage", type=int, default=3, help="stop after this stage (1, 2 or 3)")
+    ap.add_argument("--reuse-paths", action="store_true",
+                    help="read the paths.json already written (from this same world) instead of running mograph paths")
     args = ap.parse_args()
 
     # Stage 1: the world
@@ -828,7 +987,9 @@ def main():
     # Stage 2: paths and aim
     offset = (0.0, 0.0, 0.0); misses = []
     for run in range(1, AIM_RUNS + 1):
-        P = run_paths(args.mograph)
+        if args.reuse_paths and run == 1:
+            with open(PATHS) as fh: P = Paths(json.load(fh))
+        else: P = run_paths(args.mograph)
         miss, t_star, k = star_miss(P); misses.append(norm(miss))
         print(f"[aim] run {run}: star miss {norm(miss):.3f} units ({norm(miss) / R_STAR:.4f} star radii) at {t_star:.3f} s, "
               f"vector ({miss[0]:.3f}, {miss[1]:.3f}, {miss[2]:.3f})")

@@ -563,4 +563,151 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
         }
         log.WriteLine($"hover altitude {lo:0.000}–{hi:0.000} km");
     }
+
+    // ── the hole, wide and swarm cameras ─────────────────────────────────────────────────────────────────────────
+    /// <summary>The rest-frame offset whose contraction along v is w (as CameraOn contracts an attached camera's offset).</summary>
+    static D3 Uncontract(D3 w, D3 v)
+    {
+        var s = v.Length; if (s <= 0) return w;
+        var bh = v * (1 / s); var b = Math.Min(s / C, 1 - 1e-12);
+        return w + bh * ((1 / Math.Sqrt(1 - b * b) - 1) * D3.Dot(w, bh));
+    }
+
+    static double Deg(D3 a, D3 b) => Math.Acos(Math.Clamp(D3.Dot(a.Normalized, b.Normalized), -1, 1)) * 180 / Math.PI;
+
+    /// <summary>Place the active camera at film time t as a frame does (the curves applied, the layers compiled, the camera
+    /// tracked from 0 to t), CPU only; then put the shared scene back at 0 with its first camera active.</summary>
+    static async Task<T> AsCompiled<T>(string camera, IEnumerable<double> times, Func<double, T, T> each, T seed)
+    {
+        var (scene, anim) = (F.Scene, F.Anim); var was = anim.ActiveCamera;
+        using var r = new FrameRenderer();
+        try
+        {
+            anim.ActiveCamera = camera;
+            foreach (var t in times)
+            {
+                scene.Time = t; anim.Apply(t, scene);
+                await r.CompileAsync(scene, false, false);
+                seed = each(t, seed);
+            }
+            return seed;
+        }
+        finally { anim.ActiveCamera = was; scene.Time = 0; anim.Apply(0, scene); }
+    }
+
+    [Fact]
+    public async Task HoleCamera_RidesTenMBehind_AboveTheDisk()
+    {
+        Open();
+        var enterA = EnterA(); var exit = Exit();
+        var (dlo, dhi, elo, ehi, fmax) = (double.MaxValue, 0.0, double.MaxValue, double.MinValue, 0.0);
+        for (var t = 0.0; t <= enterA - 1; t += 1)
+        {
+            var f = Body("bh", t); var c = Cam("hole", t);
+            var rest = Uncontract(P(c.Position) - f.X, f.V);
+            var d = rest.Length / M;
+            var el = Math.Asin(Math.Clamp(D3.Dot(rest.Normalized, f.Ez.Normalized), -1, 1)) * 180 / Math.PI;
+            var fw = Deg(P(KerrMath.Basis(c).F), f.V);
+            (dlo, dhi, elo, ehi, fmax) = (Math.Min(dlo, d), Math.Max(dhi, d), Math.Min(elo, el), Math.Max(ehi, el), Math.Max(fmax, fw));
+            Assert.InRange(d, 9, 11);
+            Assert.InRange(el, 2, 8);
+            Assert.True(fw < 15, $"the hole camera looks {fw:0.0}° off the hole's velocity at {t} s");
+        }
+        log.WriteLine($"before the crossing: {dlo:0.000}–{dhi:0.000} M behind, {elo:0.00}–{ehi:0.00}° above the disk, forward within {fmax:0.00}° of v");
+
+        // Ruling CK, the landing jump: where the camera's own path meets mouth A's mid-throat sphere (xc), the throat's
+        // identification would take it to Own(xc); riding the hole it is carried by the hole's map instead, Body(xc)
+        var bc = Body("bh", exit).Through!.Value; var am = Mouth('a');
+        double Gap(double t) => (CamAt("hole", t) - am).Length - Rho0(t);
+        var tc = bc.Time; while (Gap(tc) > 0) tc += 1 / 240.0;
+        var (lo, hi) = (tc - 1 / 240.0, tc);
+        for (var i = 0; i < 60; i++) { var mid = (lo + hi) / 2; if (Gap(mid) > 0) lo = mid; else hi = mid; }
+        var xc = CamAt("hole", hi);
+        var (own, ride) = (Rigid.Through(bc.Throat, bc.Side, xc), Rigid.Through(bc.Throat, bc.Side, bc.At));
+        var fc = P(KerrMath.Basis(Cam("hole", hi)).F);
+        log.WriteLine($"Ruling CK: the camera reaches mid-throat at {hi:0.0000} s ({hi - bc.Time:0.0000} s after the hole), {(xc - bc.At).Length:0.00} units from the hole's crossing point; " +
+            $"landing jump {(own.Point(xc) - ride.Point(xc)).Length:0.000} units, its forward turned {Deg(own.Vector(fc), ride.Vector(fc)):0.000}°");
+
+        // after the exit, as a frame places it: carried through the throat by the hole's own map, the offset rigid
+        await AsCompiled("hole", Enumerable.Range(1, 5).Select(k => exit + k), (t, _) =>
+        {
+            var (x, fw, _, _) = FrameRenderer.Carried(F.Scene);
+            var f = Body("bh", t); var drawn = X("bh", t); var dv = V("bh", t);
+            var carried = D3.From(x);
+            var rest = Uncontract(carried - drawn, dv);
+            var a = Deg(D3.From(fw), dv);
+            log.WriteLine($"exit + {t - exit:0} s: {rest.Length / M:0.000} M behind the drawn hole, forward {a:0.00}° off its velocity ({(f.Carry is null ? "not carried" : "carried by the hole's map")})");
+            Assert.InRange(rest.Length / M, 9, 11);
+            Assert.True(a < 15, $"the carried hole camera looks {a:0.0}° off the hole's velocity at {t:0.000} s");
+            return 0;
+        }, 0);
+    }
+
+    [Fact]
+    public void Wide_KeepsThePlanet_LooksAtB_ThenTurnsToTheStar()
+    {
+        Open();
+        var (pass, star) = (Timeline("pass"), Timeline("star"));
+        var (a, b) = (Mouth('a'), Mouth('b'));
+        bool In((double X, double Y, bool Front) q) => q.Front && Math.Abs(q.X) <= 1 && Math.Abs(q.Y) <= 1;
+        var (minB, minA, minS) = (double.MaxValue, double.MaxValue, double.MaxValue);
+        for (var t = 0.0; t <= End; t += 1)
+        {
+            var c = Cam("wide", t); var o = P(c.Position); var p = X("planetbody", t);
+            var qp = Frustum.Project(c, p, Aspect);
+            Assert.True(In(qp), $"the planet's centre is out of the wide frame at {t} s ({qp.X:0.00}, {qp.Y:0.00}, front {qp.Front})");
+            var ap = Math.Asin(Math.Min(1, R / (p - o).Length)) * 180 / Math.PI;
+            if (t <= pass)
+                foreach (var (name, m) in new[] { ("B", b), ("A", a) })
+                {
+                    var q = Frustum.Project(c, m, Aspect);
+                    Assert.True(In(q), $"mouth {name} is out of the wide frame at {t} s ({q.X:0.00}, {q.Y:0.00})");
+                    var sep = Deg(m - o, p - o) - ap;
+                    if (name == "B") minB = Math.Min(minB, sep); else minA = Math.Min(minA, sep);
+                    Assert.True(sep > 2, $"mouth {name} is {sep:0.00}° from the planet's limb at {t} s");
+                }
+            if (t >= star - 20)
+            {
+                var s = X("starbody", t); var q = Frustum.Project(c, s, Aspect);
+                Assert.True(In(q), $"the star's centre is out of the wide frame at {t} s ({q.X:0.00}, {q.Y:0.00})");
+                if (t < star)
+                {
+                    var sep = Deg(s - o, p - o) - ap - Math.Asin(Math.Min(1, RStar / (s - o).Length)) * 180 / Math.PI;
+                    minS = Math.Min(minS, sep);
+                    Assert.True(sep > 0, $"the planet covers the star at {t} s ({sep:0.00}°)");
+                }
+            }
+        }
+        log.WriteLine($"wide: B at least {minB:0.00}° and A {minA:0.00}° beyond the planet's limb to the pass; the star's limb at least {minS:0.00}° clear of the planet's from star − 20 s");
+    }
+
+    [Fact]
+    public async Task Swarm_HoldsAPatchOfMouthBsThroat()
+    {
+        Open();
+        var collapse = Timeline("collapse"); var b = Mouth('b');
+        Assert.Null(F.Anim.AttachedTo("swarm"));
+        var (hlo, hhi, cov) = (double.MaxValue, 0.0, 1.0);
+        var times = new List<double>();
+        for (var t = 0.0; t < collapse; t += 1) times.Add(t);
+        foreach (var t in times)
+        {
+            var c = Cam("swarm", t); var o = P(c.Position);
+            var bt = (F.Anim.LayerValue(Wormhole, "radius", t) ?? Wormhole.Radius);
+            var len = F.Anim.LayerValue(Wormhole, "length", t) ?? 0;
+            var st = Wormhole.State(C) with { B = bt, L = len };
+            var (rho, rho0) = ((o - b).Length, bt / 2);
+            // proper height above mid-throat: the exterior's s(ρ) = ρ − b²/4ρ from the mouth's surface, plus half the throat
+            var h = ((rho - rho0) + bt * bt / 4 * (1 / rho0 - 1 / rho) + len / 2) * UnitKm;
+            (hlo, hhi) = (Math.Min(hlo, h), Math.Max(hhi, h));
+            Assert.InRange(h, 0.3, 5);
+            var n = 0;
+            for (var j = 0; j < 48; j++) for (var i = 0; i < 64; i++) if (Frustum.HitsSphere(o, Frustum.Ray(c, i, j, 64, 48), b, st.RhoIn)) n++;
+            cov = Math.Min(cov, n / (64.0 * 48));
+            Assert.True(n >= .1 * 64 * 48, $"the swarm sees mouth B's throat in {n / (64.0 * 48):P1} of its frame at {t} s");
+        }
+        log.WriteLine($"swarm: {hlo:0.000}–{hhi:0.000} km above B's mid-throat; the throat fills at least {cov:P1} of the frame");
+        var fast = await AsCompiled("swarm", times.Where((_, k) => k % 10 == 0).Append(times[^1]), (t, any) => any || F.Scene.Place.Superluminal, false);
+        Assert.False(fast, "the swarm's station is faster than light: a static observer cannot hold it");
+    }
 }
