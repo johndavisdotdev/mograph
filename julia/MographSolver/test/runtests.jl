@@ -1,0 +1,21 @@
+using Test, MographSolver
+include("backend.jl"); const MS = MographSolver
+include("helpers.jl")
+@info "MographSolver tests" backend = BACKEND_NAME float = FT
+include("kernels_bssn.jl")
+include("kernels_other.jl")
+include("grids.jl")
+include("evolve.jl")
+include("horizons.jl")
+include("wormholes.jl")
+include("solve.jl")
+include("saved.jl")
+include("stage3_inputs.jl")
+include("momentum.jl")
+include("spin.jl")
+include("drainhole.jl")
+include("spin_unequal.jl")
+include("offset.jl")
+include("moving.jl")
+include("against_csharp.jl")
+include("solve_against_csharp.jl")

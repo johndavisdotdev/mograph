@@ -1,0 +1,108 @@
+{
+ "format": "mograph-project/2",
+ "saved": "2026-12-14T00:00:00",
+ "music": null,
+ "camera": {
+  "pos": [
+   1499.28852678248,
+   0.0,
+   8.132176088268011
+  ],
+  "yaw": 180,
+  "pitch": -7,
+  "roll": 0,
+  "fov": 55
+ },
+ "scene": {
+  "exposure": 0,
+  "grade": false,
+  "grid": false,
+  "lightSpeed": 10.0
+ },
+ "layers": [
+  {
+   "id": "starmesh",
+   "kind": "mesh",
+   "path": "primitive:sphere",
+   "name": "Red dwarf (body)",
+   "visible": true,
+   "motion": "keyframed",
+   "params": {
+    "scale": 30.0,
+    "mass": 0.01,
+    "rz": 0
+   }
+  },
+  {
+   "id": "planetmesh",
+   "kind": "mesh",
+   "path": "primitive:sphere",
+   "name": "Planet (body)",
+   "visible": true,
+   "motion": "free",
+   "params": {
+    "scale": 8.0,
+    "mass": 1e-05,
+    "tx": 1500.0,
+    "ty": 0.0,
+    "tz": 0.0,
+    "vy": 0.025819888974716113,
+    "rx": 98.0,
+    "rz": 80.0
+   }
+  },
+  {
+   "id": "star",
+   "kind": "star",
+   "target": "starmesh",
+   "name": "Red dwarf",
+   "visible": true,
+   "params": {
+    "temperature": 3100,
+    "brightness": 3000,
+    "radiusKm": 150000,
+    "granuleContrast": 70,
+    "granuleSize": 300,
+    "spots": 0.08,
+    "spotContrast": 500,
+    "chromosphere": 1,
+    "corona": 1,
+    "seed": 3
+   }
+  },
+  {
+   "id": "planet",
+   "kind": "planet",
+   "target": "planetmesh",
+   "name": "Planet",
+   "visible": true,
+   "params": {
+    "radiusKm": 6371,
+    "ocean": 0.6,
+    "relief": 6,
+    "ice": 0.5,
+    "vegetation": 0.5,
+    "atmosphereKm": 100,
+    "density": 1,
+    "haze": 1,
+    "clouds": 0.5,
+    "cloudKm": 4,
+    "cloudOpacity": 1,
+    "seed": 7
+   }
+  },
+  {
+   "id": "stars",
+   "kind": "stars",
+   "name": "Stars",
+   "visible": true,
+   "params": {
+    "brightness": 1
+   }
+  }
+ ],
+ "animation": {
+  "format": "kerr-camera/2",
+  "curves": []
+ }
+}

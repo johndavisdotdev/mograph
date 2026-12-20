@@ -3,7 +3,10 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -11,9 +14,32 @@
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Themes.Fluent2" />
     <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Dock.Avalonia" />
+    <PackageReference Include="Dock.Avalonia.Themes.Fluent" />
+    <PackageReference Include="Dock.Model.Mvvm" />
+    <PackageReference Include="Microsoft.Agents.AI" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <PackageReference Include="Anthropic" />
     <PackageReference Include="AvaloniaUI.DiagnosticsSupport">
       <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
       <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
     </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the app's window, run headless in tests (no window on the screen) -->
+    <InternalsVisibleTo Include="Mograph.AppTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Mograph.Controls\Mograph.Controls.csproj" />
+    <!-- the agent chat panel (an Avalonia port of assistant-ui) -->
+    <ProjectReference Include="/Users/john/doolittle/desktop/Lattice.Controls/Lattice.Controls.csproj" />
+    <!-- the shader editor; brings libgpui_avalonia_editor.dylib along (built with cargo) -->
+    <ProjectReference Include="/Users/john/gpui-avalonia-editor/Gpui.Avalonia.Editor/Gpui.Avalonia.Editor.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the Metal language server the shader editor starts; built from /Users/john/metal-lsp -->
+    <None Include="..\Mograph.Controls\metal-lsp" Link="metal-lsp" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

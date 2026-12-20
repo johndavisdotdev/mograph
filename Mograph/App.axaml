@@ -1,10 +1,15 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Mograph.App"
-             RequestedThemeVariant="Default">
+             xmlns:dock="using:Dock.Avalonia.Themes.Fluent"
+             xmlns:lattice="https://github.com/rhiannon-ai-llc/lattice-desktop"
+             RequestedThemeVariant="Dark">
              <!-- "Default" ThemeVariant follows system theme variant. "Dark" or "Light" are other available options. -->
 
     <Application.Styles>
         <Fluent2Theme />
+        <dock:DockFluentTheme />
+        <!-- the assistant tab's chat controls -->
+        <lattice:LatticeTheme />
     </Application.Styles>
 </Application>

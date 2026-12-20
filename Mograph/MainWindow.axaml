@@ -2,8 +2,140 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+        xmlns:pv="using:Mograph.Controls.Preview"
+        xmlns:tl="using:Mograph.Controls.Timeline"
+        xmlns:an="using:Mograph.Controls.Animation"
+        xmlns:ly="using:Mograph.Controls.Layers"
+        mc:Ignorable="d" d:DesignWidth="1440" d:DesignHeight="900"
         x:Class="Mograph.MainWindow"
-        Title="Mograph">
-    Welcome to Avalonia!
+        Title="Mograph — Kerr preview" Width="1440" Height="900" MinWidth="960" MinHeight="620"
+        Background="#121213">
+    <Window.Styles>
+        <Style Selector="TextBlock.label">
+            <Setter Property="Foreground" Value="#7c7c83" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.value">
+            <Setter Property="Foreground" Value="#c0c0c3" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontFamily" Value="Menlo, Consolas, monospace" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.head">
+            <Setter Property="Foreground" Value="#f2f2f4" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,14,0,6" />
+        </Style>
+        <Style Selector="Slider">
+            <Setter Property="Margin" Value="0,-10,0,-6" />
+        </Style>
+        <Style Selector="Button.key">
+            <Setter Property="Padding" Value="5,0" />
+            <Setter Property="Margin" Value="6,0,0,0" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="MinHeight" Value="18" />
+            <Setter Property="Foreground" Value="#9d84ff" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.small">
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="*,Auto,256,Auto">
+        <!-- the dock: the viewport, with Layers / Inspector and Scene panels docked on the right (built in MainWindow.Dock.cs) -->
+        <ContentControl x:Name="DockHost" />
+        <!-- parts handed to the dock at startup -->
+        <Panel x:Name="Parts" IsVisible="False">
+            <Panel x:Name="Viewport">
+                <pv:KerrPreview x:Name="Preview" />
+                <Border Background="#99000000" CornerRadius="4" Padding="8,5" Margin="10" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+                    <TextBlock Text="{Binding #Preview.Status}" FontFamily="Menlo, Consolas, monospace" FontSize="11" Foreground="#c0c0c3" />
+                </Border>
+                <Border x:Name="EditedBadge" Background="#cc7a52ff" CornerRadius="4" Padding="8,4" Margin="10" HorizontalAlignment="Right" VerticalAlignment="Top" IsVisible="False" IsHitTestVisible="False">
+                    <TextBlock Text="Camera edited · press K to key it" FontSize="11" Foreground="#f2f2f4" />
+                </Border>
+                <Border Background="#99000000" CornerRadius="4" Padding="8,5" Margin="10" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False">
+                    <TextBlock x:Name="HelpText" FontSize="11" Foreground="#9a9aa1" />
+                </Border>
+            </Panel>
+
+            <Border x:Name="ScenePanel" Background="#19191a">
+                <ScrollViewer>
+                    <StackPanel Margin="14,4,14,14">
+                        <TextBlock Classes="head" Text="Camera" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                            <ToggleButton x:Name="OrbitButton" Content="Orbit" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Classes="small" />
+                            <ToggleButton x:Name="FlyButton" Grid.Column="1" Content="Fly" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Classes="small" />
+                        </Grid>
+                        <ComboBox x:Name="PresetBox" PlaceholderText="Jump to a view…" HorizontalAlignment="Stretch" Margin="0,8,0,4" />
+                        <Grid ColumnDefinitions="*,Auto"><TextBlock Classes="label" Text="Field of view" /><TextBlock x:Name="FovText" Grid.Column="1" Classes="value" /></Grid>
+                        <Slider x:Name="FovSlider" Minimum="10" Maximum="110" />
+                        <Grid ColumnDefinitions="*,Auto"><TextBlock Classes="label" Text="Roll" /><TextBlock x:Name="RollText" Grid.Column="1" Classes="value" /></Grid>
+                        <Slider x:Name="RollSlider" Minimum="-180" Maximum="180" />
+                        <Grid ColumnDefinitions="*,Auto"><TextBlock Classes="label" Text="Fly speed" /><TextBlock Grid.Column="1" Classes="value" Text="{Binding #Preview.FlySpeed, StringFormat={}{0:0.00}×}" /></Grid>
+                        <Slider Minimum="0.1" Maximum="4" Value="{Binding #Preview.FlySpeed}" />
+
+                        <TextBlock Classes="head" Text="Render" />
+                        <Grid ColumnDefinitions="*,Auto,Auto"><TextBlock Classes="label" Text="Exposure" /><TextBlock Grid.Column="1" Classes="value" Text="{Binding #Preview.Exposure, StringFormat={}{0:+0.0;-0.0;0.0} EV}" /><Button Grid.Column="2" Classes="key" Tag="exposure" Content="◆" ToolTip.Tip="Key exposure at the playhead" /></Grid>
+                        <Slider Minimum="-4" Maximum="4" Value="{Binding #Preview.Exposure}" />
+                        <WrapPanel Margin="0,4,0,0">
+                            <CheckBox Content="Warm grade" IsChecked="{Binding #Preview.Grade}" Margin="0,0,10,0" />
+                            <CheckBox Content="Coordinate plane" IsChecked="{Binding #Preview.ShowGuides}" ToolTip.Tip="Show or hide the x/y/z axes and the grid on z = 0. Saved with the project; never in exported frames. Shortcut: G" />
+                        </WrapPanel>
+                        <Grid ColumnDefinitions="Auto,*" Margin="0,6,0,0">
+                            <TextBlock Classes="label" Text="Quality" Margin="0,0,10,0" />
+                            <ComboBox x:Name="QualityBox" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,8,0,0" ToolTip.Tip="How far light goes in a second of film, in scene units. Light takes time to arrive, so each object is seen as it was when its light left: delays, time dilation, an infalling object freezing at the horizon. Light is never instant here: the field equations need a finite speed of light. Saved with the project."><TextBlock Classes="label" Text="Light speed" /><TextBlock x:Name="LightSpeedText" Grid.Column="1" Classes="value" /></Grid>
+                        <Slider x:Name="LightSpeedSlider" Minimum="0.5" Maximum="100" Value="{Binding #Preview.LightSpeed}" />
+                        <Border Classes="section" Margin="0,8,0,0" ToolTip.Tip="Solves Einstein's field equations over the whole film on the GPU (BSSN with moving punctures for black holes, general-relativistic fluid for other massive meshes). Gravitational waves, inspiral, mergers, tidal disruption and collapse come out of the solution. Until a solve is current the viewport uses the fast approximation.">
+                            <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="*,Auto"><TextBlock Classes="label" Text="Spacetime" /><TextBlock x:Name="SolveStatusText" Grid.Column="1" Classes="value" Text="not solved" /></Grid>
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <ComboBox x:Name="SolveQualityBox" HorizontalAlignment="Stretch" SelectedIndex="0"><ComboBoxItem Content="Draft (176³)" /><ComboBoxItem Content="Normal (208³)" /><ComboBoxItem Content="High (256³)" /></ComboBox>
+                                    <Button x:Name="SolveButton" Grid.Column="1" Content="Solve" Classes="small" Margin="6,0,0,0" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,Auto" ToolTip.Tip="How many seconds of film to solve, from the start. The cost grows with it; after the solved span bodies coast in straight lines."><TextBlock Classes="label" Text="Solve span (s)" /><NumericUpDown x:Name="SolveSpanBox" Grid.Column="1" Minimum="1" Maximum="3600" Increment="5" Value="20" FormatString="0" Width="110" /></Grid>
+                                <ProgressBar x:Name="SolveProgress" Minimum="0" Maximum="1" Height="4" IsVisible="False" />
+                            </StackPanel>
+                        </Border>
+                        <CheckBox Content="Final renders solve the field equations" IsChecked="{Binding #Preview.RenderNumerical}" ToolTip.Tip="Final renders trace light through the solved spacetime (when a solve is current; otherwise through the geometry solved from the constraint equations at that instant) instead of adding the bodies' fields. The viewport always uses the fast approximation." />
+                        <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding #Preview.RenderNumerical}"><TextBlock Classes="label" Text="Field grid" /><TextBlock Grid.Column="1" Classes="value" Text="{Binding #Preview.FieldResolution, StringFormat={}{0}³}" /></Grid>
+                        <Slider Minimum="32" Maximum="192" TickFrequency="16" IsSnapToTickEnabled="True" Value="{Binding #Preview.FieldResolution}" IsVisible="{Binding #Preview.RenderNumerical}" />
+                        <Button x:Name="RenderFrameButton" Content="Render frame…" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,6,0,0" ToolTip.Tip="A final render of this frame with these settings, saved as a PNG" />
+
+                        <TextBlock Classes="head" Text="Keys" />
+                        <CheckBox x:Name="FollowBox" Content="Keys drive the scene" IsChecked="True" />
+                        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="4" Margin="0,6">
+                            <Button x:Name="PrevKeyButton" Content="◀︎ [" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Previous key ([)" />
+                            <Button x:Name="AddKeyButton" Grid.Column="1" Content="Key K" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Key all camera properties at the playhead (K)" />
+                            <Button x:Name="DeleteKeyButton" Grid.Column="2" Content="Delete" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Delete every property's key at the selected time (⌫)" />
+                            <Button x:Name="NextKeyButton" Grid.Column="3" Content="] ▶︎" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Next key (])" />
+                        </Grid>
+                        <ListBox x:Name="KeyList" MaxHeight="190" Background="#141415" FontFamily="Menlo, Consolas, monospace" FontSize="11" />
+
+                        <TextBlock Classes="head" Text="Files" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="6" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+                            <Button x:Name="OpenButton" Content="Open JSON…" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="A Mograph project (layers and keys), a kerr-cues/1 cue sheet, or kerr-camera/1 or /2 animation" />
+                            <Button x:Name="MusicButton" Grid.Column="1" Content="Load music…" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="A WAV file, drawn as a waveform on the Music track" />
+                            <Button x:Name="SaveProjectButton" Grid.Row="2" Grid.ColumnSpan="2" Content="Save project…" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Save the layers, scene settings and every curve as a mograph-project/1 file; open it again with Open JSON" />
+                            <Button x:Name="ExportButton" Grid.Row="1" Grid.ColumnSpan="2" Content="Export animation…" Classes="small" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Save kerr-camera/2 JSON (curves, key poses and every frame baked) for the offline renderer" />
+                        </Grid>
+                        <TextBlock x:Name="StatusText" Classes="label" TextWrapping="Wrap" Margin="0,8,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+            <ly:LayersPanel x:Name="LayersView" />
+            <ly:LayerInspector x:Name="InspectorView" />
+        </Panel>
+
+        <tl:TransportBar x:Name="Transport" Grid.Row="1" Target="{Binding #Timeline}" />
+        <tl:TimelineView x:Name="Timeline" Grid.Row="2" />
+        <an:AnimationPanel x:Name="Animation" Grid.Row="3" EditorHeight="240" />
+    </Grid>
 </Window>

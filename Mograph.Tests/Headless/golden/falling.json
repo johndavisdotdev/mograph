@@ -1,0 +1,253 @@
+{
+  "format": "mograph-project/2",
+  "saved": "2026-12-18T00:00:00",
+  "music": null,
+  "camera": {
+    "pos": [
+      3,
+      -16,
+      5
+    ],
+    "yaw": 100.6197,
+    "pitch": -17.0742,
+    "roll": 0,
+    "fov": 50
+  },
+  "scene": {
+    "exposure": 0,
+    "grade": true,
+    "grid": false,
+    "lightSpeed": 10
+  },
+  "layers": [
+    {
+      "id": "ball0001",
+      "name": "Left ball",
+      "visible": true,
+      "kind": "mesh",
+      "path": "primitive:sphere",
+      "motion": "free",
+      "params": {
+        "tx": -5,
+        "ty": 0,
+        "tz": 0,
+        "scale": 1,
+        "mass": 0.2,
+        "vx": 0,
+        "vy": 0.6,
+        "vz": 0
+      }
+    },
+    {
+      "id": "ball0002",
+      "name": "Right ball",
+      "visible": true,
+      "kind": "mesh",
+      "path": "primitive:sphere",
+      "motion": "free",
+      "params": {
+        "tx": 5,
+        "ty": 0,
+        "tz": 0,
+        "scale": 1,
+        "mass": 0.2,
+        "vx": 0,
+        "vy": -0.6,
+        "vz": 0
+      }
+    }
+  ],
+  "animation": {
+    "format": "kerr-camera/2",
+    "fps": 30,
+    "duration": 182,
+    "curves": [
+      {
+        "id": "cam.x",
+        "keys": [
+          {
+            "t": 0,
+            "v": 3,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": -2,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.y",
+        "keys": [
+          {
+            "t": 0,
+            "v": -16,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": -13,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.z",
+        "keys": [
+          {
+            "t": 0,
+            "v": 5,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 4,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.yaw",
+        "keys": [
+          {
+            "t": 0,
+            "v": 100.6197,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 81.2538,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.pitch",
+        "keys": [
+          {
+            "t": 0,
+            "v": -17.0742,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": -16.9153,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "exposure",
+        "keys": [
+          {
+            "t": 0,
+            "v": 0,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 0.3,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

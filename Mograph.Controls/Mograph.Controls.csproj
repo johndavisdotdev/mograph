@@ -13,7 +13,35 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Mograph.Tests" />
+    <InternalsVisibleTo Include="mograph" />
+  </ItemGroup>
+
+  <!-- a debug build remembers the source tree it came from, so one built elsewhere (another artifacts path) still finds
+       what the repository builds, such as the Julia solver's library; a release build carries no local path -->
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>MographSourceRoot</_Parameter1>
+      <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Preview\Kerr.metal" LogicalName="Mograph.Controls.Kerr.metal" />
+    <EmbeddedResource Include="Preview\Bodies\Bodies.metal" LogicalName="Mograph.Controls.Bodies.metal" />
+    <EmbeddedResource Include="Preview\Bodies\Halogen.metal" LogicalName="Mograph.Controls.Halogen.metal" />
+    <EmbeddedResource Include="Preview\Bodies\HalogenProbe.metal" LogicalName="Mograph.Controls.HalogenProbe.metal" />
+    <EmbeddedResource Include="Preview\Bodies\look-tables.txt" LogicalName="Mograph.Controls.look-tables.txt" />
+    <EmbeddedResource Include="Preview\Bodies\halogen-tables.txt" LogicalName="Mograph.Controls.halogen-tables.txt" />
+    <EmbeddedResource Include="Preview\Relativity\NR.metal" LogicalName="Mograph.Controls.Relativity.NR.metal" />
+    <EmbeddedResource Include="Preview\Spacetimes\*.metal" LogicalName="Mograph.Controls.Spacetimes.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="metal-lsp" />
+    <Content Include="metal-lsp">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,17 @@
+<Project DefaultTargets="Build">
+  <!-- Julia Package: built with julia/Julia.Project.targets (see there for targets). -->
+  <PropertyGroup>
+    <JuliaKind>Package</JuliaKind>
+    <JuliaPlatforms>OSX;Linux;Windows</JuliaPlatforms>
+  </PropertyGroup>
+  <Import Project="../Julia.Project.targets" />
+
+  <!-- The C library the app loads (PackageCompiler, about ten minutes): dotnet msbuild -t:JuliaBuildLibrary.
+       Output goes to julia/build/mographsolver unless -p:JuliaLibraryOut=<dir>. -->
+  <Target Name="JuliaBuildLibrary" DependsOnTargets="JuliaCheck" Condition="'$(JuliaSupported)' == 'true'">
+    <PropertyGroup>
+      <_JuliaBuildRun>$(_JuliaEnv)"$(JuliaExe)" --startup-file=no --threads=8 --project="$(JuliaRoot)env-build"</_JuliaBuildRun>
+    </PropertyGroup>
+    <Exec Command="$(_JuliaBuildRun) &quot;$(JuliaRoot)build.jl&quot; $(JuliaLibraryOut)" WorkingDirectory="$(JuliaRoot)" />
+  </Target>
+</Project>

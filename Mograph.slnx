@@ -1,4 +1,15 @@
 <Solution>
+  <Configurations>
+    <!-- Julia packages and environments: julia/Julia.Project.targets holds the build logic. -->
+    <ProjectType TypeId="82d7f73d-182c-416d-b801-686b4d089df0" Name="Julia" Extension=".juliaproj" IsBuildable="true" />
+  </Configurations>
+  <Folder Name="/Acceleration/">
+    <Project Path="Acceleration/Darwin.V80.Demo/Darwin.V80.Demo.csproj">
+      <Deploy />
+    </Project>
+    <Project Path="Acceleration/Darwin.V80Lib.Native/Darwin.V80Lib.Native.csproj" />
+    <Project Path="Acceleration/Darwin.V80Lib/Darwin.V80Lib.csproj" />
+  </Folder>
   <Folder Name="/eng/">
     <File Path="Directory.Build.props" />
     <File Path="Directory.Packages.props" />
@@ -10,6 +21,19 @@
     <File Path=".gitignore" />
     <File Path=".editorconfig" />
   </Folder>
+  <Folder Name="/julia/">
+    <File Path="julia/Julia.Project.targets" />
+    <File Path="julia/build.jl" />
+    <Project Path="julia/env-build/EnvBuild.juliaproj" />
+    <Project Path="julia/env-cuda/EnvCuda.juliaproj" />
+    <Project Path="julia/env-metal/EnvMetal.juliaproj" />
+    <Project Path="julia/MographLook/MographLook.juliaproj" />
+    <Project Path="julia/MographSolver/MographSolver.juliaproj" />
+    <Project Path="julia/MographSolverLib/MographSolverLib.juliaproj" />
+  </Folder>
+  <Project Path="Mograph.Cli/Mograph.Cli.csproj" />
   <Project Path="Mograph.Controls/Mograph.Controls.csproj" />
   <Project Path="Mograph/Mograph.csproj" />
+  <Project Path="Mograph.Tests/Mograph.Tests.csproj" />
+  <Project Path="Mograph.AppTests/Mograph.AppTests.csproj" />
 </Solution>

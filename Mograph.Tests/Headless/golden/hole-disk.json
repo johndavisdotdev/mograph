@@ -1,0 +1,254 @@
+{
+  "format": "mograph-project/2",
+  "saved": "2026-12-18T00:00:00",
+  "music": null,
+  "camera": {
+    "pos": [
+      34,
+      -30,
+      8
+    ],
+    "yaw": 138.5763,
+    "pitch": -10.0059,
+    "roll": 0,
+    "fov": 50
+  },
+  "scene": {
+    "exposure": 0,
+    "grade": true,
+    "grid": false,
+    "lightSpeed": 10
+  },
+  "layers": [
+    {
+      "id": "hole0001",
+      "name": "Black hole",
+      "visible": true,
+      "kind": "mesh",
+      "path": "primitive:sphere",
+      "motion": "keyframed",
+      "params": {
+        "scale": 0.5,
+        "mass": 1,
+        "spin": 0.6
+      }
+    },
+    {
+      "id": "disk0001",
+      "name": "Accretion disk",
+      "visible": true,
+      "kind": "disk",
+      "target": "hole0001",
+      "params": {
+        "opacity": 1,
+        "outer": 24,
+        "temperature": 6500,
+        "rate": 4,
+        "doppler": 1
+      }
+    },
+    {
+      "id": "star0001",
+      "name": "Stars",
+      "visible": true,
+      "kind": "stars",
+      "params": {
+        "opacity": 1,
+        "brightness": 1
+      }
+    }
+  ],
+  "animation": {
+    "format": "kerr-camera/2",
+    "fps": 30,
+    "duration": 182,
+    "curves": [
+      {
+        "id": "cam.x",
+        "keys": [
+          {
+            "t": 0,
+            "v": 34,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 28,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.y",
+        "keys": [
+          {
+            "t": 0,
+            "v": -30,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": -26,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.z",
+        "keys": [
+          {
+            "t": 0,
+            "v": 8,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 6,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.yaw",
+        "keys": [
+          {
+            "t": 0,
+            "v": 138.5763,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 137.1211,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "cam.pitch",
+        "keys": [
+          {
+            "t": 0,
+            "v": -10.0059,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": -8.9241,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      {
+        "id": "exposure",
+        "keys": [
+          {
+            "t": 0,
+            "v": 0,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          },
+          {
+            "t": 4,
+            "v": 0.5,
+            "interp": "smooth",
+            "in": [
+              0,
+              0
+            ],
+            "out": [
+              0,
+              0
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

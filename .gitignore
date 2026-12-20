@@ -485,3 +485,39 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# ---------------------------------------------------------------------------
+# Mograph: large output artifacts
+# Projects and their manifests stay tracked: *.csproj, *.slnx, Directory.*.props,
+# *.juliaproj, Julia.Project.targets, Project.toml and Manifest.toml.
+# ---------------------------------------------------------------------------
+
+# The Julia solver: the built library and its log (julia/build.jl)
+julia/build/
+julia/build.log
+
+# Julia coverage and allocation tracking
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+
+# Rendered films and frames (mograph film --out, half-written .partial files)
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.y4m
+*.partial.*
+*.exr
+
+# Raw solver and render dumps (light/snapshot/grid buffers)
+*.bin
+
+# Render stills written for reports (test goldens under Mograph.Tests stay tracked)
+reports/stills/
+
+# Native app bundles, packages and debug symbols
+Acceleration/*/out/
+*.dSYM/
+*.pkg
+*.dmg

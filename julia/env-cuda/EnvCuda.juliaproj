@@ -1,0 +1,8 @@
+<Project DefaultTargets="Build">
+  <!-- Julia Environment: built with julia/Julia.Project.targets (see there for targets). -->
+  <PropertyGroup>
+    <JuliaKind>Environment</JuliaKind>
+    <JuliaPlatforms>Linux;Windows</JuliaPlatforms>
+  </PropertyGroup>
+  <Import Project="../Julia.Project.targets" />
+</Project>

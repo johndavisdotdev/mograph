@@ -1,0 +1,77 @@
+<Project>
+  <!--
+    Shared build logic for the .juliaproj projects (a custom MSBuild project type, registered in Mograph.slnx).
+
+    Each .juliaproj sets these before importing this file:
+      JuliaKind       Package (has src/ and test/) or Environment (a Project.toml only)
+      JuliaPlatforms  the OSes it can instantiate on: any mix of OSX;Linux;Windows (default: all)
+
+    Targets:
+      Build                checks julia and Project.toml; cheap, so `dotnet build Mograph.slnx` stays fast.
+                           Pass -p:JuliaInstantiateOnBuild=true to instantiate as part of Build.
+      JuliaInstantiate     Pkg.instantiate() for this project
+      JuliaPrecompile      Pkg.precompile()
+      JuliaTest            Pkg.test() (packages only)
+      VSTest               no-op unless -p:JuliaRunTests=true, so `dotnet test Mograph.slnx` runs only .NET tests by default
+      Restore, Clean       no-ops: Julia has its own package manager, and nothing here writes build output
+
+    Julia always runs with a scrubbed environment (env -i on macOS and Linux): only HOME, USER, PATH, TMPDIR and LANG
+    pass through, so no secret in the caller's environment can reach a Julia process or its logs.
+  -->
+
+  <PropertyGroup>
+    <JuliaKind Condition="'$(JuliaKind)' == ''">Package</JuliaKind>
+    <JuliaPlatforms Condition="'$(JuliaPlatforms)' == ''">OSX;Linux;Windows</JuliaPlatforms>
+    <JuliaExe Condition="'$(JuliaExe)' == ''">julia</JuliaExe>
+    <JuliaThreads Condition="'$(JuliaThreads)' == ''">auto</JuliaThreads>
+    <JuliaProjectDir>$(MSBuildProjectDirectory)</JuliaProjectDir>
+    <JuliaRoot>$(MSBuildThisFileDirectory)</JuliaRoot>
+
+    <_JuliaOS Condition="$([MSBuild]::IsOSPlatform('OSX'))">OSX</_JuliaOS>
+    <_JuliaOS Condition="$([MSBuild]::IsOSPlatform('Linux'))">Linux</_JuliaOS>
+    <_JuliaOS Condition="$([MSBuild]::IsOSPlatform('Windows'))">Windows</_JuliaOS>
+    <JuliaSupported>false</JuliaSupported>
+    <JuliaSupported Condition="$([System.String]::Copy(';$(JuliaPlatforms);').Contains(';$(_JuliaOS);'))">true</JuliaSupported>
+
+    <_JuliaEnv Condition="'$(_JuliaOS)' != 'Windows'">env -i HOME="$(HOME)" USER="$(USER)" PATH="$(PATH)" TMPDIR="$(TMPDIR)" LANG=en_US.UTF-8 </_JuliaEnv>
+    <_JuliaRun>$(_JuliaEnv)"$(JuliaExe)" --startup-file=no --threads=$(JuliaThreads) --project="$(JuliaProjectDir)"</_JuliaRun>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="**/*.jl;**/*.toml" Exclude="**/Manifest*.toml" />
+  </ItemGroup>
+
+  <Target Name="JuliaCheck">
+    <Error Condition="!Exists('$(JuliaProjectDir)/Project.toml')" Text="$(MSBuildProjectName): no Project.toml in $(JuliaProjectDir)." />
+    <Message Condition="'$(JuliaSupported)' != 'true'" Importance="high"
+             Text="$(MSBuildProjectName): skipped, $(JuliaPlatforms) only (this machine is $(_JuliaOS))." />
+    <Exec Condition="'$(JuliaSupported)' == 'true'" Command="&quot;$(JuliaExe)&quot; --version" ConsoleToMSBuild="true"
+          StandardOutputImportance="low" IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="_JuliaFound" />
+    </Exec>
+    <Warning Condition="'$(JuliaSupported)' == 'true' and '$(_JuliaFound)' != '0'"
+             Text="$(MSBuildProjectName): julia was not found on PATH; install it with juliaup, or pass -p:JuliaExe=/path/to/julia." />
+  </Target>
+
+  <Target Name="JuliaInstantiate" DependsOnTargets="JuliaCheck" Condition="'$(JuliaSupported)' == 'true'">
+    <Exec Command="$(_JuliaRun) -e &quot;using Pkg; Pkg.instantiate()&quot;" WorkingDirectory="$(JuliaProjectDir)" />
+  </Target>
+
+  <Target Name="JuliaPrecompile" DependsOnTargets="JuliaInstantiate" Condition="'$(JuliaSupported)' == 'true'">
+    <Exec Command="$(_JuliaRun) -e &quot;using Pkg; Pkg.precompile()&quot;" WorkingDirectory="$(JuliaProjectDir)" />
+  </Target>
+
+  <Target Name="JuliaTest" DependsOnTargets="JuliaInstantiate" Condition="'$(JuliaSupported)' == 'true' and '$(JuliaKind)' == 'Package'">
+    <Exec Command="$(_JuliaRun) -e &quot;using Pkg; Pkg.test()&quot;" WorkingDirectory="$(JuliaProjectDir)" />
+  </Target>
+
+  <Target Name="Build" DependsOnTargets="JuliaCheck">
+    <CallTarget Condition="'$(JuliaInstantiateOnBuild)' == 'true'" Targets="JuliaInstantiate" />
+  </Target>
+  <Target Name="Rebuild" DependsOnTargets="Clean;Build" />
+  <Target Name="Clean" />
+  <Target Name="Restore" />
+  <Target Name="VSTest">
+    <CallTarget Condition="'$(JuliaRunTests)' == 'true'" Targets="JuliaTest" />
+  </Target>
+</Project>
