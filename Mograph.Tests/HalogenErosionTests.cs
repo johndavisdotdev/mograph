@@ -809,37 +809,143 @@ public class HalogenErosionTests(ITestOutputHelper log)
     [Fact]
     public void PowerSpectrum_TheFilterActsInItsOwnBand()
     {
-        // Not a terrain statistic but the filter's own spectrum (the terrain's against Mars is PowerSpectrum_HasMarsShape):
-        // its contribution must be where it was designed to be, with nothing below the finest octave it has, and it must
-        // not restructure the band above its reach. Same periodograms as there: 500 km at 122 m, detrended and tapered.
-        const int n = 4096, transects = 10;
-        const double arcKm = 500;
-        var powBefore = Periodogram(new Random(606), n, arcKm, transects, false);
-        var powAfter = Periodogram(new Random(606), n, arcKm, transects, true);
+        // Not a terrain statistic but the filter's own spectrum (the terrain's against Mars is PowerSpectrum_Highlands_
+        // AreRegionA): its gullies must lie where its ladder puts them, and it must leave the band above its reach as it
+        // found it. The ladder (Ruling BL): octaves HalogenErosion.From to From + Octaves − 1, cells of 5.8 km down to
+        // 0.34 km, one stripe a cell. A gully is seen by its slope, not its depth (HalogenErosion.Weight), and the gain,
+        // 0.5 an octave against the lacunarity 2.03, gives every octave nearly the same slope; so the spectra here are
+        // weighed in slope, k²·P(k). In height the coarsest octave holds three quarters and the finest 0.3%, so an octave
+        // too many or too few would not show.
+        // A line sees an octave's stripes at their own wavelength only where it crosses them square: at an angle θ it sees
+        // the cell c stretched to c/cos θ. And each cell's blend of its eight corners' stripes modulates the stripe at the
+        // cell's own frequency, which puts some of it at half c. So along a line each octave spreads over the octave either
+        // side of its cell, and the whole ladder from half the finest cell to twice the coarsest: 0.17 km to 11.8 km. The
+        // spectrum of the whole delta cannot tell a ladder laid one octave off from the true one (laid one octave coarse,
+        // its extra octave put 8% of the band's slope power over it), so the octaves are taken one at a time.
+        // Octave j alone is the ladder (HalogenErosion.Gullies, the land gradient held) at the footprint that closes j + 1
+        // and keeps j whole, less the ladder at the footprint that closes j (HalogenErosion.Band: the bands of j and j − 1
+        // overlap nowhere). Along ten great circles of 200 km sampled every 24 m (Nyquist 49 m), each detrended and
+        // tapered, asserted:
+        // - every octave is there: its slope power is over half the octaves' mean;
+        // - no octave is coarser than its cell: the share of its slope power over a lacunarity coarser than its cell is
+        //   under twice what the stripes put there by crossing the line obliquely. The line sees the cell stretched past
+        //   L·c where cos θ < 1/L, θ over 60.5°, and there sees the slope times cos θ; over directions uniform in θ that is
+        //   ∫cos²θ from arccos(1/L) to π/2 over π/4, 5.5% of an octave's stripe slope power. Twice it leaves as much again
+        //   for the blend's modulation. An octave laid one coarse puts its main stripes there. (Not its fine side: the
+        //   blend's half-cell band is a third to a half of every octave's slope power there, and a ladder laid fine, or
+        //   stripes too fine, show in the whole delta's leakage below.)
+        // - nothing is finer than the finest octave: the ladder with every band whole is the ladder at the footprint that
+        //   closes an octave past the finest, to the bit;
+        // - and the leakage of the whole delta (the fade too), finer than 0.17 km and over 11.8–23.9 km, is each under one
+        //   octave's share of the band's slope power.
+        // (Coarser still the delta has a large envelope in height — the carve is proportional to the land's slope, which
+        // varies at the land's own scale — but next to none in slope.) And the reach: the terrain's exponent over Mars'
+        // long band, 20–200 km (PowerSpectrum_Highlands_AreRegionA's 2,000 km great circles), moves by less than 0.25
+        // with the filter on.
+        const int n = 8192, transects = 10;
+        const double arcKm = 200;
+        const double L = HalogenTerrain.Lacunarity;
+        const int octaves = HalogenErosion.Octaves;
+        var coarsest = R / HalogenErosion.PowFrom;
+        var finest = coarsest / Math.Pow(L, octaves - 1);
+        double lo = finest / L, hi = coarsest * L;                     // the whole ladder along a line
+
+        // octave by octave
+        var octPow = new double[octaves][];
+        for (var j = 0; j < octaves; j++) octPow[j] = new double[n / 2];
+        double extra = 0;
+        var rng = new Random(606);
+        for (var t = 0; t < transects; t++)
+        {
+            var lad = LadderTransects(new Random(rng.Next()), n, arcKm, out var whole);
+            for (var j = 0; j < octaves; j++) AddPower(octPow[j], lad[j + 1].Zip(lad[j], (a, b) => a - b).ToArray(), transects);
+            extra = Math.Max(extra, whole.Zip(lad[octaves], (a, b) => Math.Abs(a - b)).Max());
+        }
+        var octSlope = new double[octaves];
+        var coarseTail = new double[octaves];
+        for (var j = 0; j < octaves; j++)
+        {
+            var cell = coarsest / Math.Pow(L, j);
+            double sw = 0, swTail = 0;
+            for (var i = 1; i < n / 2; i++)
+            {
+                var lam = arcKm / i;
+                var x = Math.Log(lam / cell) / Math.Log(L);            // octaves from the cell, coarser positive
+                if (Math.Abs(x) > 3) continue;
+                var slope = octPow[j][i] / (lam * lam);                // k²·P(k), k = 1/λ: the 4π² cancels in every ratio
+                sw += slope;
+                if (x >= 1) swTail += slope;
+            }
+            octSlope[j] = sw; coarseTail[j] = swTail / sw;
+        }
+        var meanSlope = octSlope.Average();
+        var oblique = Math.Acos(1 / L);
+        var obliqueTail = (Math.PI / 4 - (oblique / 2 + Math.Sin(2 * oblique) / 4)) / (Math.PI / 4);
+        log.WriteLine(" the octaves one at a time: " + string.Join("; ", Enumerable.Range(0, octaves).Select(j =>
+            $"cell {coarsest / Math.Pow(L, j):0.000} km: slope power {octSlope[j] / meanSlope:0.00} of the mean, "
+            + $"{100 * coarseTail[j]:0.0}% of it over a lacunarity coarser than the cell")) + $" (the oblique crossings' "
+            + $"{100 * obliqueTail:0.0}%); past the finest, the ladder moves by {extra:E1} km");
+
+        // the whole delta
         var powDelta = Periodogram(new Random(606), n, arcKm, transects, true, delta: true);
-        double bBefore = SpectralSlope(powBefore, arcKm, 3, 48), bAfter = SpectralSlope(powAfter, arcKm, 3, 48);
-        double cBefore = SpectralSlope(powBefore, arcKm, 60, 250), cAfter = SpectralSlope(powAfter, arcKm, 60, 250);
-        double inBand = 0, below = 0, all = 0, gain = 0;
-        var ng = 0;
+        double band = 0, below = 0, above = 0;
         for (var i = 1; i < n / 2; i++)
         {
             var lam = arcKm / i;
-            all += powDelta[i];
-            if (lam is >= 3 and <= 48) { inBand += powDelta[i]; if (powBefore[i] > 0) { gain += powAfter[i] / powBefore[i]; ng++; } }
-            if (lam < 3) below += powDelta[i];
+            var slope = powDelta[i] / (lam * lam);
+            if (lam < lo) below += slope;
+            else if (lam <= hi) band += slope;
+            else if (lam <= hi * L) above += slope;
         }
-        log.WriteLine($" spectral exponent β over the gully band (3–48 km): {bBefore:0.00} before, {bAfter:0.00} after; over "
-            + $"60–250 km, which the filter does not reach: {cBefore:0.00} before, {cAfter:0.00} after");
-        log.WriteLine($" the filter's own power: {100 * inBand / all:0.0}% of it in the gully band, {100 * below / all:0.0}% below "
-            + $"3 km (its finest octave), the rest in the envelope above 48 km; the terrain's power in the band is "
-            + $"{gain / ng:0.00} times what it was");
+        var share = 1.0 / octaves;
+        var longBefore = Periodogram(new Random(707), 4096, 2000, transects, false);
+        var longAfter = Periodogram(new Random(707), 4096, 2000, transects, true);
+        double cBefore = SpectralSlope(longBefore, 2000, 20, 200), cAfter = SpectralSlope(longAfter, 2000, 20, 200);
+        log.WriteLine($" the whole delta's slope power, against the ladder's band along a line ({lo * 1000:0} m to {hi:0.00} km): "
+            + $"{100 * below / band:0.0}% finer, {100 * above / band:0.0}% over the octave coarser; one octave's share is "
+            + $"{100 * share:0}%");
+        log.WriteLine($" β at 20–200 km: {cBefore:0.00} before, {cAfter:0.00} after");
+        Assert.True(extra == 0, $"the ladder moves by {extra:E1} km past its finest octave");
+        Assert.True(below / band < share,
+            $"{100 * below / band:0.0}% of the filter's slope power is finer than its band, at least an octave's share");
+        Assert.True(above / band < share,
+            $"{100 * above / band:0.0}% of the filter's slope power is in the octave coarser than its band, at least an octave's share");
+        for (var j = 0; j < octaves; j++)
+        {
+            Assert.True(octSlope[j] > meanSlope / 2,
+                $"octave {j} (cell {coarsest / Math.Pow(L, j):0.000} km) holds {octSlope[j] / meanSlope:0.00} of the octaves' mean slope power");
+            Assert.True(coarseTail[j] < 2 * obliqueTail,
+                $"octave {j} puts {100 * coarseTail[j]:0.0}% of its slope power over a lacunarity coarser than its cell, past "
+                + $"twice the oblique crossings' {100 * obliqueTail:0.0}%: it is laid coarser than its cell");
+        }
         Assert.True(Math.Abs(cAfter - cBefore) < .25, "the filter must not restructure the band it does not reach");
-        // The claim that matters for the march is the fine end: the filter adds nothing below the finest octave it has,
-        // so the footprint fade is the whole story about what it contributes at any scale and a ray that has faded the
-        // last octave out has faded the filter out. The coarse end is recorded, not asserted: most of the delta's variance
-        // sits ABOVE the band, because the amplitude is proportional to the land's slope and the slope varies at the land's
-        // own 100 km scale — the gullies ride an envelope that is itself a large feature.
-        Assert.True(below / all < .02, $"{100 * below / all:0.0}% of the filter's power is finer than its finest octave");
+    }
+
+    /// <summary>The gully ladder (<see cref="HalogenErosion.Gullies"/>, before the fade, the land gradient held at each
+    /// sample) along a random great circle, at the footprints that close octave 0, 1, … Octaves in turn
+    /// (<see cref="HalogenErosion.Band"/>: midway between octave j's closing and octave j − 1's last whole footprint), and in
+    /// <paramref name="whole"/> at a footprint of one spacing, where every band is whole. Element j + 1 less element j is
+    /// octave j alone.</summary>
+    static double[][] LadderTransects(Random rng, int n, double arcKm, out double[] whole)
+    {
+        var q = RandomDir(rng);
+        var (e, _) = Frame(q);
+        var fpWhole = arcKm / n / R;
+        const int octaves = HalogenErosion.Octaves;
+        var lad = new double[octaves + 1][];
+        for (var l = 0; l <= octaves; l++) lad[l] = new double[n];
+        var all = new double[n];
+        Parallel.For(0, n, i =>
+        {
+            var p = Step(q, e, (i - n * .5) * arcKm / n / R);
+            var g0 = HalogenTerrain.LandGradient(W, p, fpWhole, out _);
+            var g = g0 - p * D3.Dot(p, g0);
+            for (var l = 0; l <= octaves; l++)
+                lad[l][i] = HalogenErosion.Gullies(W, p, 2.015 / (2.5 * HalogenErosion.PowFrom * Math.Pow(HalogenTerrain.Lacunarity, l)), g, out _);
+            all[i] = HalogenErosion.Gullies(W, p, fpWhole, g, out _);
+        });
+        whole = all;
+        return lad;
     }
 
     [Fact]
