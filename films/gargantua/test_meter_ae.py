@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Tests for meter_ae.py (standard library only). Run: python3 -I films/gargantua/test_meter_ae.py
+
+-I leaves this folder off sys.path, so meter_ae.py is loaded by its absolute path."""
+import copy, importlib.util, math, os, unittest
+from array import array
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("meter_ae", os.path.join(HERE, "meter_ae.py"))
+m = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(m)
+
+
+def display(lin, e):
+    """What the renderer writes for scene radiance lin at exposure e, as a 16-bit code."""
+    y = m.aces(lin * 0.9 * 2.0 ** e)
+    return round(min(max(y, 0.0), 1.0) ** (1 / 2.2) * 65535)
+
+
+def evaluate(keys, t):
+    """A linear curve's value at t, held flat outside its keys (as AnimationCurve does)."""
+    if t <= keys[0]["t"]: return keys[0]["v"]
+    for a, b in zip(keys, keys[1:]):
+        if t <= b["t"]:
+            return a["v"] + (b["v"] - a["v"]) * (t - a["t"]) / (b["t"] - a["t"])
+    return keys[-1]["v"]
+
+
+class MeterTests(unittest.TestCase):
+    def test_constants_are_the_old_meters(self):
+        self.assertEqual(m.PROBES, (14, 1, -12))
+        self.assertAlmostEqual(m.EXPO_MIN, 17.27 - 30)
+        self.assertAlmostEqual(m.EXPO_MAX, 17.27 + 7)
+        self.assertEqual((m.TAU_OPEN, m.TAU_CLOSE), (1.0, 0.33))
+        self.assertEqual((m.KEY, m.HL_FRAC, m.HL_LEVEL, m.CAP), (0.18, 0.005, 4, 6.5))
+
+    def test_aces_inverse_round_trips(self):
+        for k in range(0, 601):
+            x = 10 ** (-4 + 6 * k / 600)                      # 1e-4 … 100
+            self.assertLessEqual(abs(m.aces_inv(m.aces(x)) - x), 1e-6 * max(1.0, x), x)
+
+    def test_merge_takes_the_most_exposed_unclipped_probe(self):
+        # pixel 0: dim, unclipped in every probe → +14's reading; pixel 1: clips at +14 and +1 → −12's;
+        # pixel 2: clips at +14 only → +1's; pixel 3: clipped everywhere → the least exposed probe's (−12) value
+        scene = [1e-5, 50.0, 1e-2, 1e9]
+        probes = {}
+        for e in m.PROBES:
+            a = array("H")
+            for lin in scene: a.extend([display(lin, e)] * 3)
+            probes[e] = a
+        lum = m.merge(probes)
+        self.assertEqual(len(lum), 4)
+        for i in range(3):
+            self.assertAlmostEqual(lum[i] / scene[i], 1.0, delta=0.02, msg=i)
+        # each pixel's value is exactly what its chosen probe says
+        def says(e, i): return m.aces_inv((probes[e][3 * i] / 65535) ** 2.2) / (0.9 * 2.0 ** e)
+        for i, e in ((0, 14), (1, -12), (2, 1), (3, -12)):
+            self.assertAlmostEqual(lum[i] / says(e, i), 1.0, places=12, msg=(i, e))
+
+    def test_target_protects_highlights_and_caps(self):
+        dark = [1e-6] * 1000
+        self.assertEqual(m.target(dark), m.CAP)                     # nothing bright: held at the cap
+        bright = [1e-6] * 990 + [1000.0] * 10                       # 1 % of the frame at 1000
+        want = math.log2(m.HL_LEVEL / (0.9 * 1000.0))
+        self.assertAlmostEqual(m.target(bright), want, places=6)
+        self.assertEqual(m.target([1e12] * 100), m.EXPO_MIN)        # clamped to what the camera can do
+
+    def test_lag_opens_in_one_second_and_closes_in_a_third(self):
+        up = m.lag([0.0, 10.0], [4.0, 4.0], 0.0, 15)
+        keys = [{"t": t, "v": v} for t, v in up]
+        self.assertAlmostEqual(keys[1]["t"] - keys[0]["t"], 1 / 15, places=9)
+        self.assertAlmostEqual(evaluate(keys, 1.0) / 4.0, 1 - math.exp(-1), delta=0.02)
+        down = m.lag([0.0, 10.0], [-4.0, -4.0], 0.0, 15)
+        keys = [{"t": t, "v": v} for t, v in down]
+        self.assertAlmostEqual(evaluate(keys, 0.33) / -4.0, 1 - math.exp(-1), delta=0.02)
+        self.assertEqual(up[0], (0.0, 0.0))                          # starts where it was
+
+    def test_surface_and_trip_keys_agree_until_the_split(self):
+        split = 45.573707
+        self.assertEqual(m.meter_from("surface", split), split)
+        self.assertEqual(m.meter_from("trip", split), split)
+        for cid in ("orbit", "hole", "wide", "swarm"): self.assertEqual(m.meter_from(cid, split), 0.0)
+        ts = [split + k / 3 for k in range(1, 30)]
+        ks = m.camera_keys("surface", ts, [-3.0] * len(ts), split, 60.0)
+        kt = m.camera_keys("trip", ts, [5.0] * len(ts), split, 60.0)
+        for k in range(0, int(split * 240) + 1):
+            t = k / 240
+            self.assertEqual(evaluate(ks, t), m.CAP, t)
+            self.assertEqual(evaluate(kt, t), m.CAP, t)
+        self.assertEqual([k for k in ks if k["t"] <= split], [k for k in kt if k["t"] <= split])
+        self.assertLess(evaluate(ks, 59.0), -2.5)                    # and after it they part
+        self.assertAlmostEqual(evaluate(kt, 59.0), 5.0, delta=0.1)
+        self.assertAlmostEqual(ks[-1]["t"], 60.0, places=6)
+        for k in ks: self.assertEqual(k["interp"], "linear")
+
+    def test_a_camera_metered_from_zero_starts_on_its_target(self):
+        ts = [k / 3 for k in range(0, 31)]
+        keys = m.camera_keys("wide", ts, [-2.0] * len(ts), 45.573707, 10.0)
+        self.assertEqual(keys[0]["t"], 0.0)
+        self.assertEqual(keys[0]["v"], -2.0)
+
+    def test_probe_projects_hold_one_exposure(self):
+        proj = {"scene": {"exposure": 6.5}, "animation": {"curves": [
+            {"id": "exposure", "keys": [{"t": 0, "v": 1, "interp": "linear"}, {"t": 5, "v": 2, "interp": "linear"}]},
+            {"id": "exposure.wide", "keys": [{"t": 0, "v": -6, "interp": "linear"}]},
+            {"id": "exposure.trip", "keys": [{"t": 0, "v": 6.5, "interp": "linear"}, {"t": 9, "v": -12.5, "interp": "linear"}]},
+            {"id": "cam.wide.x", "keys": [{"t": 0, "v": 3, "interp": "linear"}]},
+            {"id": "layer.star.brightness", "keys": [{"t": 0, "v": 400, "interp": "linear"}]}]}}
+        before = copy.deepcopy(proj)
+        for e in m.PROBES:
+            p = m.probe_project(proj, e)
+            self.assertEqual(p["scene"]["exposure"], e)
+            for c in p["animation"]["curves"]:
+                if c["id"] == "exposure" or c["id"].startswith("exposure."):
+                    self.assertEqual(c["keys"], [{"t": 0.0, "v": float(e), "interp": "linear"}], c["id"])
+            self.assertEqual([c for c in p["animation"]["curves"] if not c["id"].startswith("exposure")],
+                             [c for c in before["animation"]["curves"] if not c["id"].startswith("exposure")])
+        self.assertEqual(proj, before)                                    # the project itself is untouched
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
