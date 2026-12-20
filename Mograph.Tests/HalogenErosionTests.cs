@@ -570,7 +570,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
         // here: 600 windows of 35 km along random great circles, 300 m apart, each height at a footprint of one spacing.
         // It is asserted with the filter off and on (its gullies, 5.8 km down to 0.34 km, are at this statistic's scales):
         // the central 80% of the windows must lie inside Mars' range, smoothest plains to roughest highlands. The split
-        // between the two regimes is SlopeClasses_SplitLikeMars_AtMolasSpacing's.
+        // by region is SlopeClasses_ByRegion_AreMars's.
         const int windows = 600, n = 118;
         const double spacing = .3;
         foreach (var erode in (bool[])[false, true])
@@ -601,47 +601,46 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
-    public void SlopeClasses_SplitLikeMars_AtMolasSpacing()
+    public void SlopeClasses_ByRegion_AreMars()
     {
-        // How the windows split between the two regimes. Aharonson, Zuber and Rothman 2001 (above), §5: "RMS slopes were
-        // computed in a 35-km running window. The approximately hemispheric crustal dichotomy is manifested, with the
-        // southern hemisphere having typical RMS slopes in the range 3°–10° and the northern hemisphere in the range
-        // 0.2°–0.8°". Tanaka, Skinner, Hare, Joyal and Wenker, "Resurfacing history of the northern plains of Mars based on
-        // geologic mapping of Mars Global Surveyor data", JGR 108 (E4) (2003), doi:10.1029/2002JE001908, ¶2: "The largest
-        // region of lowlands (below −2000 to −3000 m elevation) on Mars roughly centers on the north pole and covers one
-        // third of the planet." Reading "typical" as at least half of each province's windows, Mars has at least ½·⅓ of
-        // its windows plains-like and at least ½·⅔ highlands-like, and at most ⅓ + ½·⅔ and ⅔ + ½·⅓ (every atypical window
-        // of the other province in the class). So: plains-like (0.2–0.8°) in [1/6, 2/3], highlands-like (3–10°) in
-        // [1/3, 5/6], with the filter off and on. Measured as SlopeAngles_SpanMarsRange_AtMolasSpacing measures, the same
-        // 600 windows.
+        // Aharonson, Zuber and Rothman 2001 (above), §5: "RMS slopes were computed in a 35-km running window. The
+        // approximately hemispheric crustal dichotomy is manifested, with the southern hemisphere having typical RMS
+        // slopes in the range 3°–10° and the northern hemisphere in the range 0.2°–0.8°". Measured by region (Ruling BS;
+        // InRegion): of the windows SlopeAngles_SpanMarsRange_AtMolasSpacing draws (35 km, 300 m spacing, Random(77)), the
+        // first 600 wholly in the highlands and the first 600 wholly in the plains. "Typical" is read as at least half:
+        // at least half of the highland windows must be at 3–10°, and at least half of the plains windows at 0.2–0.8°,
+        // with the filter off and on. The planet-wide split — the first 600 windows, whatever their region — is reported,
+        // not asserted: it mixes in the massifs and the rifts, which Aharonson's regions leave out.
         const int windows = 600, n = 118;
         const double spacing = .3;
+        var rng = new Random(77);
+        List<D3[]> all = [], high = [], low = [];
+        for (var tries = 0; high.Count < windows || low.Count < windows; tries++)
+        {
+            Assert.True(tries < 20000, $"only {high.Count} highland and {low.Count} plains windows in {tries}");
+            var pts = Segment(rng, n, n * spacing);
+            if (all.Count < windows) all.Add(pts);
+            if (high.Count < windows && AllInRegion(pts, true)) high.Add(pts);
+            else if (low.Count < windows && AllInRegion(pts, false)) low.Add(pts);
+        }
         var misses = new List<string>();
         foreach (var erode in (bool[])[false, true])
         {
-            var rng = new Random(77);
-            var rms = new double[windows];
-            for (var k = 0; k < windows; k++)
-            {
-                var h = Transect(rng, n, n * spacing, erode);
-                double s2 = 0;
-                for (var i = 1; i < n - 1; i++)
-                {
-                    var t = (h[i + 1] - h[i - 1]) / (2 * spacing);
-                    s2 += t * t;
-                }
-                rms[k] = Math.Atan(Math.Sqrt(s2 / (n - 2))) * 180 / Math.PI;
-            }
-            double plains = rms.Count(x => x is >= .2 and <= .8) / (double)windows;
-            double highlands = rms.Count(x => x is >= 3 and <= 10) / (double)windows;
             var name = erode ? "eroded" : "before";
-            log.WriteLine($" {name}: {100 * plains:0.0}% of 35 km windows plains-like (Mars 16.7–66.7%), {100 * highlands:0.0}% "
-                + $"highlands-like (Mars 33.3–83.3%), {100 * rms.Count(x => x < .2) / (double)windows:0.0}% smoother, "
-                + $"{100 * rms.Count(x => x is > .8 and < 3) / (double)windows:0.0}% between, {100 * rms.Count(x => x > 10) / (double)windows:0.0}% rougher");
-            if (plains < 1.0 / 6 || plains > 2.0 / 3)
-                misses.Add($"{name}: {100 * plains:0.0}% of windows are plains-like, outside Mars' 16.7–66.7% (Aharonson et al. 2001; Tanaka et al. 2003)");
-            if (highlands < 1.0 / 3 || highlands > 5.0 / 6)
-                misses.Add($"{name}: {100 * highlands:0.0}% of windows are highlands-like, outside Mars' 33.3–83.3% (Aharonson et al. 2001; Tanaka et al. 2003)");
+            double[] Rms(List<D3[]> ws) => ws.Select(w => RmsSlopeDeg(Heights(w, spacing / R, erode), spacing)).ToArray();
+            double[] rAll = Rms(all), rHigh = Rms(high), rLow = Rms(low);
+            double Frac(double[] r, double lo, double hi) => r.Count(x => x >= lo && x <= hi) / (double)r.Length;
+            double hiInClass = Frac(rHigh, 3, 10), loInClass = Frac(rLow, .2, .8);
+            double Med(double[] r) => r.Order().ElementAt(r.Length / 2);
+            log.WriteLine($" {name}: highland windows {100 * hiInClass:0.0}% at 3–10° (median {Med(rHigh):0.00}°), plains windows "
+                + $"{100 * loInClass:0.0}% at 0.2–0.8° (median {Med(rLow):0.00}°); planet-wide, {100 * Frac(rAll, .2, .8):0.0}% "
+                + $"plains-like and {100 * Frac(rAll, 3, 10):0.0}% highlands-like (median {Med(rAll):0.00}°)");
+            if (hiInClass < .5)
+                misses.Add($"{name}: {100 * hiInClass:0.0}% of the highland windows are at 3–10°, not the typical (at least half) of "
+                    + "Mars' southern highlands (Aharonson et al. 2001)");
+            if (loInClass < .5)
+                misses.Add($"{name}: {100 * loInClass:0.0}% of the plains windows are at 0.2–0.8°, not the typical (at least half) of "
+                    + "Mars' northern plains (Aharonson et al. 2001)");
         }
         Assert.True(misses.Count == 0, string.Join("; ", misses));
     }
@@ -733,33 +732,71 @@ public class HalogenErosionTests(ITestOutputHelper log)
                 $"{name}: the mean basin HI is {v.Average():0.000}, outside Mars' 0.48 ± 0.11 (Fang et al. 2025)");
     }
 
-    [Fact]
-    public void PowerSpectrum_HasMarsShape()
+    // Aharonson, Zuber and Rothman 2001, §8 (PowerSpectrum_Highlands_AreRegionA): the regions' exponents, "the shallowing
+    // of the long-wavelength portion of the spectrum from a slope of ∼2.1 to ∼1.4" from region A to region B, and "β∼3.4
+    // for the high-frequency content of both regions". The paper states no uncertainty, so the tolerance is the spread
+    // between its own regions (Ruling BS), taken as half of it, 0.35: each region's interval then holds the exponents
+    // nearer its own value than the other region's, where the whole spread, 0.7, would let either region pass as the
+    // other. The short band has no spread of its own between the regions ("almost unchanged"), and takes the same 0.35.
+    const double RegionABeta = 2.1, RegionBBeta = 1.4, ShortBeta = 3.4, BetaTol = (RegionABeta - RegionBBeta) / 2;
+
+    /// <summary>The region's two exponents against Aharonson's, with the filter off and on: 1-D periodograms along ten
+    /// segments wholly in the region (<see cref="RegionSegments"/>), each detrended and Hann-tapered — 500 km at 122 m for
+    /// the short band, 0.7–7 km, and 1,000 km at 244 m for the long band, 20–200 km. A thousand kilometres is about
+    /// region B's own extent along MOLA's near-polar tracks (15° of latitude, 890 km) and holds five of the band's longest
+    /// wavelengths.</summary>
+    List<string> RegionSpectrumMisses(bool highlands)
     {
-        // Aharonson, Zuber and Rothman (2001), above: periodograms of MOLA's profiles fall as k^−β with β ≈ 3.4 at
-        // 0.7–7 km in both the cratered south and the northern lowlands, and β ≈ 2.0–2.1 (south) and ≈ 1.4 (north) at
-        // 20–200 km — Mars' spectrum steepens toward short wavelengths, which they could reproduce only by adding cratering
-        // to a self-affine field. Measured the same way here — 1-D periodograms along great circles, each detrended and
-        // Hann-tapered so the mismatch of a profile's two ends does not leak a k^−2 of its own — 500 km at 122 m for the
-        // short band and 2,000 km at 488 m for the long. The base field's statistic, asserted with the filter off and on
-        // as the two published facts: the long-wavelength exponent inside the range of Mars' two regions, and the short
-        // one steeper than the long.
-        const int n = 4096, transects = 10;
+        const int n = 4096, count = 10;
+        var name = highlands ? "highlands" : "plains";
+        var (region, longRef) = highlands ? ("region A", RegionABeta) : ("region B", RegionBBeta);
+        var shortSegs = RegionSegments(new Random(606), highlands, count, n, 500);
+        var longSegs = RegionSegments(new Random(707), highlands, count, n, 1000);
         var misses = new List<string>();
         foreach (var erode in (bool[])[false, true])
         {
             var which = erode ? "eroded" : "before";
+            double bS = SpectralSlope(Periodogram(shortSegs, 500, erode), 500, .7, 7);
+            double bL = SpectralSlope(Periodogram(longSegs, 1000, erode), 1000, 20, 200);
+            log.WriteLine($" {name}, {which}: β = {bS:0.00} at 0.7–7 km (Mars {ShortBeta} ± {BetaTol}), {bL:0.00} at 20–200 km "
+                + $"({region} {longRef} ± {BetaTol})");
+            if (Math.Abs(bL - longRef) > BetaTol)
+                misses.Add($"{name}, {which}: β at 20–200 km is {bL:0.00}, outside {region}'s {longRef} ± {BetaTol} (Aharonson et al. 2001)");
+            if (Math.Abs(bS - ShortBeta) > BetaTol)
+                misses.Add($"{name}, {which}: β at 0.7–7 km is {bS:0.00}, outside Mars' {ShortBeta} ± {BetaTol} (Aharonson et al. 2001)");
+        }
+        return misses;
+    }
+
+    [Fact]
+    public void PowerSpectrum_Highlands_AreRegionA()
+    {
+        // Aharonson, Zuber and Rothman, "Statistics of Mars' topography from the Mars Orbiter Laser Altimeter: slopes,
+        // correlations, and physical models", JGR 106 (E10) (2001) 23723–23735, doi:10.1029/2000JE001403, §8: "means of
+        // one-dimensional spectra along MOLA profiles" in two homogeneous regions fall as k^−β, with β ≈ 3.4 at 0.7–7 km in
+        // both and ≈ 2.1 at 20–200 km in region A, the heavily cratered south — Mars' spectrum steepens toward short
+        // wavelengths. Measured the same way, by region (Ruling BS; InRegion, RegionSpectrumMisses): the highlands against
+        // region A. The planet-wide exponents, massifs and rifts and all (500 km and 2,000 km great circles), are reported,
+        // not asserted.
+        const int n = 4096, transects = 10;
+        foreach (var erode in (bool[])[false, true])
+        {
             var shortPow = Periodogram(new Random(606), n, 500, transects, erode);
             var longPow = Periodogram(new Random(707), n, 2000, transects, erode);
-            double bShort = SpectralSlope(shortPow, 500, .7, 7), bLong = SpectralSlope(longPow, 2000, 20, 200);
-            log.WriteLine($" {which}: β = {bShort:0.00} at 0.7–7 km (Mars ≈ 3.4), {bLong:0.00} at 20–200 km "
-                + $"(Mars 1.4 north to 2.0–2.1 south); also {SpectralSlope(shortPow, 500, 3, 48):0.00} over 3–48 km");
-            if (bLong is < 1.4 or > 2.1)
-                misses.Add($"{which}: β at 20–200 km is {bLong:0.00}, outside Mars' 1.4–2.1 (Aharonson et al. 2001)");
-            if (bShort <= bLong)
-                misses.Add($"{which}: β at 0.7–7 km is {bShort:0.00}, not steeper than the {bLong:0.00} at 20–200 km as Mars' is "
-                    + "(3.4 against 1.4–2.1; Aharonson et al. 2001)");
+            log.WriteLine($" planet-wide, {(erode ? "eroded" : "before")}: β = {SpectralSlope(shortPow, 500, .7, 7):0.00} at 0.7–7 km, "
+                + $"{SpectralSlope(longPow, 2000, 20, 200):0.00} at 20–200 km");
         }
+        var misses = RegionSpectrumMisses(true);
+        Assert.True(misses.Count == 0, string.Join("; ", misses));
+    }
+
+    [Fact]
+    public void PowerSpectrum_Plains_AreRegionB()
+    {
+        // Aharonson et al. 2001 (PowerSpectrum_Highlands_AreRegionA), §8: in region B, the smooth northern plains, "the
+        // slope of the long-wavelength portion is substantially reduced", to β ≈ 1.4 at 20–200 km, with the same ≈ 3.4 at
+        // 0.7–7 km. The plains against region B, measured as the highlands are against region A.
+        var misses = RegionSpectrumMisses(false);
         Assert.True(misses.Count == 0, string.Join("; ", misses));
     }
 
@@ -1014,16 +1051,110 @@ public class HalogenErosionTests(ITestOutputHelper log)
         for (var t = 0; t < count; t++)
         {
             var seed = rng.Next();
-            var h = delta ? TransectDelta(new Random(seed), n, arcKm) : Transect(new Random(seed), n, arcKm, erode);
-            double sx = 0, sy = 0, sxx = 0, sxy = 0;
-            for (var i = 0; i < n; i++) { sx += i; sy += h[i]; sxx += (double)i * i; sxy += i * h[i]; }
-            var slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-            var icpt = (sy - slope * sx) / n;
-            for (var i = 0; i < n; i++) h[i] = (h[i] - icpt - slope * i) * (.5 - .5 * Math.Cos(2 * Math.PI * i / (n - 1)));
-            var (re, im) = Fft(h);
-            for (var i = 1; i < n / 2; i++) pow[i] += (re[i] * re[i] + im[i] * im[i]) / count;
+            AddPower(pow, delta ? TransectDelta(new Random(seed), n, arcKm) : Transect(new Random(seed), n, arcKm, erode), count);
         }
         return pow;
+    }
+
+    /// <summary>The mean periodogram of the heights along the given segments (<see cref="RegionSegments"/>), each at a
+    /// footprint of one spacing, as <see cref="Periodogram(Random, int, double, int, bool, bool)"/> takes it.</summary>
+    static double[] Periodogram(D3[][] segments, double arcKm, bool erode)
+    {
+        var n = segments[0].Length;
+        var pow = new double[n / 2];
+        foreach (var pts in segments) AddPower(pow, Heights(pts, arcKm / n / R, erode), segments.Length);
+        return pow;
+    }
+
+    /// <summary>Adds one profile's periodogram, over count, to pow: detrended by least squares, then Hann-tapered.</summary>
+    static void AddPower(double[] pow, double[] h, int count)
+    {
+        var n = h.Length;
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (var i = 0; i < n; i++) { sx += i; sy += h[i]; sxx += (double)i * i; sxy += i * h[i]; }
+        var slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+        var icpt = (sy - slope * sx) / n;
+        for (var i = 0; i < n; i++) h[i] = (h[i] - icpt - slope * i) * (.5 - .5 * Math.Cos(2 * Math.PI * i / (n - 1)));
+        var (re, im) = Fft(h);
+        for (var i = 1; i < n / 2; i++) pow[i] += (re[i] * re[i] + im[i] * im[i]) / count;
+    }
+
+    // ── Ruling BS: Aharonson et al.'s regions, in the field's own masks ──
+
+    /// <summary>
+    /// Whether a point is in a region. Aharonson, Zuber and Rothman 2001 (PowerSpectrum_Highlands_AreRegionA), §8, measured
+    /// Mars' spectrum by region: "Region A is bounded by latitudes 60°S and 30°S and by longitudes 150°E and 210°E" — the
+    /// heavily cratered southern highlands — and "Region B surrounds the planet in longitude and is bounded by latitudes
+    /// 60°N–75°N", the smooth northern plains. Both lie off the volcanic provinces and Valles Marineris. Here the regions are
+    /// fixed by the composition's own masks (<see cref="HalogenTerrain.MasksAt"/>), never by the heights measured:
+    /// <list type="bullet">
+    /// <item>a highland point has the highland weight at 1 (province height P over HalogenTerrain.HighlandHi, 1.15 km); a
+    /// plains point has it at 0 (P under HighlandLo, 0.85 km) — the two sides of the province midline;</item>
+    /// <item>both lie outside every massif and every canyon: the massif weight m (the belt and dome masks) and the canyon
+    /// weight c (the rift masks) are exactly 0, the masks' own supports, so the massif belts and the rifts are out.</item>
+    /// </list>
+    /// A segment or window is in a region only if every one of its samples is.
+    /// </summary>
+    static bool InRegion(HalogenTerrain.Masks m, bool highlands) =>
+        m.Massif == 0 && m.Canyon == 0 && m.Highland == (highlands ? 1 : 0);
+
+    /// <summary>The n points of the great-circle segment of arcKm centred on a random direction from rng, along its frame's
+    /// first tangent: the segment <see cref="Transect"/> samples.</summary>
+    static D3[] Segment(Random rng, int n, double arcKm)
+    {
+        var q = RandomDir(rng);
+        var (e, _) = Frame(q);
+        var pts = new D3[n];
+        for (var i = 0; i < n; i++) pts[i] = Step(q, e, (i - n * .5) * arcKm / n / R);
+        return pts;
+    }
+
+    /// <summary>Whether every stride-th point is in the region (<see cref="InRegion"/>).</summary>
+    static bool AllInRegion(D3[] pts, bool highlands, int stride = 1)
+    {
+        var ok = true;
+        Parallel.For(0, (pts.Length + stride - 1) / stride, (i, state) =>
+        {
+            if (InRegion(HalogenTerrain.MasksAt(W, pts[i * stride]), highlands)) return;
+            ok = false;
+            state.Stop();
+        });
+        return ok;
+    }
+
+    /// <summary>The first count segments from rng (<see cref="Segment"/>) that lie wholly in the region: screened at every
+    /// 32nd sample, then checked at every one.</summary>
+    static D3[][] RegionSegments(Random rng, bool highlands, int count, int n, double arcKm)
+    {
+        var found = new List<D3[]>();
+        for (var tries = 0; found.Count < count; tries++)
+        {
+            Assert.True(tries < 50000, $"only {found.Count} of {count} segments of {arcKm} km lie wholly in the {(highlands ? "highlands" : "plains")}");
+            var pts = Segment(rng, n, arcKm);
+            if (AllInRegion(pts, highlands, 32) && AllInRegion(pts, highlands)) found.Add(pts);
+        }
+        return found.ToArray();
+    }
+
+    /// <summary>The heights at the points, at footprint fp.</summary>
+    static double[] Heights(D3[] pts, double fp, bool erode)
+    {
+        var h = new double[pts.Length];
+        Parallel.For(0, pts.Length, i => h[i] = HalogenTerrain.GroundAt(W, pts[i], fp, erode).Km);
+        return h;
+    }
+
+    /// <summary>A window's RMS slope (degrees): the three-point central difference at the spacing, as Aharonson et al.
+    /// take MOLA's.</summary>
+    static double RmsSlopeDeg(double[] h, double spacingKm)
+    {
+        double s2 = 0;
+        for (var i = 1; i < h.Length - 1; i++)
+        {
+            var t = (h[i + 1] - h[i - 1]) / (2 * spacingKm);
+            s2 += t * t;
+        }
+        return Math.Atan(Math.Sqrt(s2 / (h.Length - 2))) * 180 / Math.PI;
     }
 
     /// <summary>The exponent β of a periodogram's power law, P ∝ k^−β, fitted by least squares in log–log over the

@@ -78,6 +78,10 @@ public static class HalogenTerrain
     const double Alcove = 2;                         // alcoves cut back into the walls, in units of the rim distance
     const double Branch = .65f;                      // tributaries' depth, of the main canyons'
     const double DetailAmp = .3f, DetailGain = .55f; // detail: amplitude at octave 6 (48 km), and per octave after
+    /// <summary>The highland weight's ramp in province height P (km): 0 under HighlandLo, 1 over HighlandHi. It straddles
+    /// the province midline, P = 1 km (the province noise's zero, the middle of its −2…+4 km range), so the two sides of
+    /// the dichotomy are the plains and the highlands.</summary>
+    public const float HighlandLo = .85f, HighlandHi = 1.15f;
 
     // The strata, after Terragen's Strata and Outcrops geometry: see halStrataKm in Halogen.metal, which carries the
     // reasoning. Pinned to the shader's by GpuStrataConstants_MatchTheTwin.
@@ -308,6 +312,26 @@ public static class HalogenTerrain
     /// </summary>
     public readonly record struct Ground(double Km, double LandKm, double ErosionKm, D3 GradKm);
 
+    /// <summary>The composition's own masks at a point (Ruling BS), as <see cref="Compose"/> computes them: the province's
+    /// height P (km, −2 to +4); the highland weight, which is 1 on the highland side of the province midline and 0 on the
+    /// plains side (<see cref="HighlandLo"/>, <see cref="HighlandHi"/>); the massif weight m; and the canyon weight c.
+    /// Where m and c are both exactly 0 there is no massif, canyon or strata term: the height is the province and the
+    /// terms the highland weight gates.</summary>
+    public readonly record struct Masks(double ProvinceKm, double Highland, double Massif, double Canyon);
+
+    /// <summary>The footprint <see cref="MasksAt"/> reads at (planet radii, 3.4 km): every layer a mask uses ends at octave
+    /// 7 (the alcoves' noise), which is whole here and at every finer footprint, so the masks are the same at all of
+    /// them.</summary>
+    const double MaskFp = 1e-3;
+
+    /// <summary>The composition's masks at unit direction q (<see cref="Masks"/>), the same at every footprint under
+    /// 3.4 km.</summary>
+    public static Masks MasksAt(HalogenWorld w, D3 q)
+    {
+        Layers(w, q, MaskFp, out _, out var masks);
+        return masks;
+    }
+
     /// <summary>The terrain height (km above the datum) at unit direction q, its detail faded at the footprint fp (planet
     /// radii; 0 keeps every octave). Includes the erosion filter.</summary>
     public static double HeightKm(HalogenWorld w, D3 q, double footprintRadii) => GroundAt(w, q, footprintRadii, true).Km;
@@ -327,6 +351,17 @@ public static class HalogenTerrain
     public static Ground GroundAt(HalogenWorld w, D3 q, double footprintRadii, bool erode)
     {
         var fp = footprintRadii;
+        var km = Layers(w, q, fp, out var landKm, out _);
+        if (!erode) return new Ground(km, landKm, 0, default);
+        var delta = HalogenErosion.DeltaKm(w, q, fp, landKm, out var gradKm);
+        return new Ground(km + delta, landKm, delta, gradKm);
+    }
+
+    /// <summary>The height before the erosion filter at q and footprint fp: the warp, the octaves and their
+    /// composition (halHeightKmF up to halCompose), with the land under the detail and the composition's masks beside
+    /// it.</summary>
+    static double Layers(HalogenWorld w, D3 q, double fp, out double landKm, out Masks masks)
+    {
         var seed = SeedOf(w);
         uint sWarp = Layer(seed, LWarp), sProv = Layer(seed, LProv), sBelt = Layer(seed, LBelt), sRiftBelt = Layer(seed, LRiftBelt),
             sDip = Layer(seed, LDip), sStep = Layer(seed, LStep), sRift = Layer(seed, LRift), sBranch = Layer(seed, LBranch),
@@ -381,10 +416,8 @@ public static class HalogenTerrain
             t0 = T0 * wx + T1 * wy + T2 * wz; t1 = T3 * wx + T4 * wy + T5 * wz; wz = T6 * wx + T7 * wy + T8 * wz; wx = t0; wy = t1;
             f *= Lacunarity;
         }
-        var km = Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erodeN, ridge / ridgeN, detail, out var landKm);
-        if (!erode) return new Ground(km, landKm, 0, default);
-        var delta = HalogenErosion.DeltaKm(w, q, fp, landKm, out var gradKm);
-        return new Ground(km + delta, landKm, delta, gradKm);
+        return Compose(w, fp, prov, belt, riftBelt, rift, branch, dome, step, dip, erodeN, ridge / ridgeN, detail, out landKm,
+            out masks);
     }
 
     /// <summary>
@@ -555,7 +588,7 @@ public static class HalogenTerrain
 
     /// <summary>The layers made into a height (km), with the land height under the detail beside it (halCompose).</summary>
     static double Compose(HalogenWorld w, double fp, double prov, double belt, double riftBelt, double rift, double branch,
-        double dome, double step, double dip, double erode, double ridge, double detail, out double landKm)
+        double dome, double step, double dip, double erode, double ridge, double detail, out double landKm, out Masks masks)
     {
         double peak = (float)w.PeakKm, depth = (float)w.RiftKm;    // as the shader has them
         // provinces: −2 to +4 km
@@ -580,6 +613,7 @@ public static class HalogenTerrain
         // detail: rougher on the massifs and the canyon walls
         var rough = .6f + .6f * Math.Clamp(m * ridge + 4 * c * (1 - c), 0, 1);
         landKm = h;
+        masks = new Masks(P, Smoothstep(HighlandLo, HighlandHi, P), m, c);
         return h + rough * detail;
     }
 
