@@ -568,9 +568,9 @@ public class HalogenErosionTests(ITestOutputHelper log)
         // three-point central difference along MOLA's tracks (shots about 300 m apart, so a 600 m baseline); RMS slope in
         // 35 km windows runs from 0.2–0.8° on the northern plains to 3–10° in the southern highlands. Measured the same way
         // here: 600 windows of 35 km along random great circles, 300 m apart, each height at a footprint of one spacing.
-        // This is the base field's statistic — the gully band is 3–48 km and mostly coarser than this baseline — so it is
-        // asserted with the filter off and on: the central 80% of the windows must lie inside Mars' range, smoothest plains
-        // to roughest highlands. The split between the two regimes is recorded, not asserted.
+        // It is asserted with the filter off and on (its gullies, 5.8 km down to 0.34 km, are at this statistic's scales):
+        // the central 80% of the windows must lie inside Mars' range, smoothest plains to roughest highlands. The split
+        // between the two regimes is SlopeClasses_SplitLikeMars_AtMolasSpacing's.
         const int windows = 600, n = 118;
         const double spacing = .3;
         foreach (var erode in (bool[])[false, true])
@@ -753,7 +753,7 @@ public class HalogenErosionTests(ITestOutputHelper log)
             var longPow = Periodogram(new Random(707), n, 2000, transects, erode);
             double bShort = SpectralSlope(shortPow, 500, .7, 7), bLong = SpectralSlope(longPow, 2000, 20, 200);
             log.WriteLine($" {which}: β = {bShort:0.00} at 0.7–7 km (Mars ≈ 3.4), {bLong:0.00} at 20–200 km "
-                + $"(Mars 1.4 north to 2.0–2.1 south); also {SpectralSlope(shortPow, 500, 3, 48):0.00} over the gully band, 3–48 km");
+                + $"(Mars 1.4 north to 2.0–2.1 south); also {SpectralSlope(shortPow, 500, 3, 48):0.00} over 3–48 km");
             if (bLong is < 1.4 or > 2.1)
                 misses.Add($"{which}: β at 20–200 km is {bLong:0.00}, outside Mars' 1.4–2.1 (Aharonson et al. 2001)");
             if (bShort <= bLong)
