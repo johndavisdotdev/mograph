@@ -958,9 +958,12 @@ static float halEroDepthAt(constant World& W, device const float* lakes, float3 
 }
 
 /// The gullies laid across a tangential land gradient grad (km per radian of arc) at unit direction q, before the fade:
-/// the extruded sines' octave ladder. precise: the cells' cosine and sine to the last bit, for the precise path, where the
-/// kernel's fast ones would cost more than the df64 gradient saved. HalogenErosion.DeltaKm's loop.
-static float halEroGullies(constant World& W, float3 q, float3 dq, bool anchored, float fp, float3 grad, bool precise) {
+/// the extruded sines' octave ladder; left, the slope the ladder leaves (grad plus each laid octave's own), which is what
+/// the octave after the last would align to. precise: the cells' cosine and sine to the last bit, for the precise path,
+/// where the kernel's fast ones would cost more than the df64 gradient saved. HalogenErosion.Gullies.
+static float halEroGullies(constant World& W, float3 q, float3 dq, bool anchored, float fp, float3 grad, bool precise,
+        thread float3& left) {
+    left = grad;
     float slope = length(grad) / W.phys[0].x;
     if (!(slope > 0.f)) return 0.f;
     uint s = uint(int(floor(W.phys[3].x + .5f)) * 16 + halLGully);
@@ -984,9 +987,11 @@ static float halEroGullies(constant World& W, float3 q, float3 dq, bool anchored
         float cs, sn;
         halEroCells(c, o, ta * (1.f / fk), s, precise, cs, sn);
         delta += halEroLift * a * wk * (1.f - cs);
-        // the slope this octave leaves, turned sideways for the next one: the published branching mechanism
-        g += across * (halEroLift * a * wk * -halEroPhase * sn * fk);
+        // the slope this octave leaves, the derivative of the carve it just laid (blend held): what the next octave
+        // aligns to, which turns its grooves into this one's as tributaries — the published branching mechanism
+        g += across * (halEroLift * a * wk * halEroPhase * sn * fk);
     }
+    left = g;
     return delta;
 }
 
@@ -1038,8 +1043,8 @@ __attribute__((noinline)) static float halEroDelta(constant World& W, device con
     float fade = halEroFade(depthKm, landKm + W.phys[2].y + 1.f);
     if (fade <= 0.f) return 0.f;
     float soft;
-    float3 g0 = halEroGrad(W, q, dq, anchored, fp, soft);
-    return halEroGullies(W, q, dq, anchored, fp, g0 - q * dot(q, g0), false) * fade;
+    float3 g0 = halEroGrad(W, q, dq, anchored, fp, soft), left;
+    return halEroGullies(W, q, dq, anchored, fp, g0 - q * dot(q, g0), false, left) * fade;
 }
 
 /// halEroDelta on the precise path (anchored, at the direction whose offset from the anchor's is dq): the gradient pass in
@@ -1062,7 +1067,8 @@ __attribute__((noinline)) static float halEroDeltaD(constant World& W, device co
     float2 soft;
     HalD3 g0 = halEroGradD(W, dq, fp, soft);
     HalD3 gt = hd3Sub(g0, hd3Scale(q, hd3Dot(q, g0)));
-    return halEroGullies(W, qf, hd3Hi(dq), true, fp, hd3Hi(gt), true) * fade;
+    float3 left;
+    return halEroGullies(W, qf, hd3Hi(dq), true, fp, hd3Hi(gt), true, left) * fade;
 }
 
 /// The terrain height (km above the datum) in float, its detail faded at the footprint fp (planet radii). Unanchored, at
@@ -1539,6 +1545,19 @@ kernel void halogen_grad_probe(constant int& n [[buffer(0)]], constant World* wo
     out[2 * i] = float4(g, soft);
     out[2 * i + 1] = float4(length(gt), delta, precise ? halEroDepthAtD(W, lakes, d) : halEroDepthAt(W, lakes, q),
         length(g) / max(length(gt), 1e-30f));
+}
+
+/// One gully ladder laid across a given gradient, before the fade (halEroGullies), unanchored and in float: the carve and
+/// the slope the ladder leaves. Per point two float4s: (x, y, z, footprint), (gradient xyz km per radian, world); xyz is
+/// the unit direction. Out (delta km, the slope left xyz) — so a test can set the slope an octave forwards beside a central
+/// difference of the octave's own carve, which parity with the twin cannot check when both sides share a sign.
+kernel void halogen_gully_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
+    device const float4* in [[buffer(2)]], device float4* out [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    float4 a = in[2 * i], b = in[2 * i + 1];
+    float3 left;
+    float d = halEroGullies(worlds[int(b.w)], a.xyz, a.xyz, false, a.w, b.xyz, false, left);
+    out[i] = float4(d, left);
 }
 
 /// The march's step cap for each pixel size: in pix[i], out halMaxStepsFor(pix[i]).

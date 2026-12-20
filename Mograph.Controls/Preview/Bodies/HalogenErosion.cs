@@ -318,6 +318,20 @@ public static class HalogenErosion
         if (fade <= 0) return 0;
         var g0 = HalogenTerrain.LandGradient(w, q, fp, out _);
         gradKm = g0 - q * D3.Dot(q, g0);
+        return Gullies(w, q, fp, gradKm, out _) * fade;
+    }
+
+    /// <summary>
+    /// The gully ladder laid across a tangential land gradient <paramref name="gradKm"/> (km per radian of arc) at the
+    /// unit direction <paramref name="q"/>, before the fade: the carve (km), and in <paramref name="slopeKm"/> the slope the
+    /// ladder leaves — the gradient it was handed plus each laid octave's own slope, which is what the octave after the
+    /// last would align to. <see cref="DeltaKm"/>'s loop, callable with the gradient held, so that a test can take a
+    /// central difference of an octave's carve along the across-slope direction and set it beside the slope forwarded.
+    /// halEroGullies in the shader.
+    /// </summary>
+    public static double Gullies(HalogenWorld w, D3 q, double fp, D3 gradKm, out D3 slopeKm)
+    {
+        slopeKm = gradKm;
         var slope = gradKm.Length / (float)w.RadiusKm;
         if (!(slope > 0)) return 0;
         var s = unchecked((uint)(SeedOf(w) * 16 + LGully));
@@ -348,12 +362,17 @@ public static class HalogenErosion
             // down from it, which is what makes a V-valley instead of a corrugation. See Lift for why the sign of a
             // scale on a zero-mean cos cannot be the published "carve" and this can.
             delta += Lift * a * wk * (1 - c);
-            // the slope this octave leaves, in q-space: d(Lift·a·wk·cos φ)/d(arc) along the across-slope direction,
-            // the lattice being 2.03ᵏ cells to the radius. This is what the next octave aligns to, and turning the slope
-            // sideways octave by octave is what makes the gullies branch rather than run on as parallel corrugations.
-            g += acrossQ * (Lift * a * wk * -Phase * sn * fk);
+            // the slope this octave leaves, in q-space: the derivative of the carve it just laid, Lift·a·wk·(1 − cos φ),
+            // along the across-slope direction with the cells' blend held — +Lift·a·wk·Phase·fk·sin φ, the lattice being
+            // fk = 2.03ᵏ cells to the radius. This is what the next octave aligns to: on a groove's wall the downhill
+            // direction turns toward the groove's axis, so the next octave's grooves run into it as tributaries, and
+            // turning the slope octave by octave is what makes the gullies branch rather than run on as parallel
+            // corrugations. (Task 5b's first rounds forwarded the derivative of +cos φ, the other sign, which turned the
+            // finer grooves toward the ridges; Gullies_ForwardTheSlopeTheyCarve checks it against the carve itself.)
+            g += acrossQ * (Lift * a * wk * Phase * sn * fk);
         }
-        return delta * fade;
+        slopeKm = g;
+        return delta;
     }
 
     /// <summary>Gully octave j's amplitude (km): <see cref="Depth"/> of the ground's own drop over that octave's

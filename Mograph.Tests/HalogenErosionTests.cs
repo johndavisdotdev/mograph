@@ -151,6 +151,111 @@ public class HalogenErosionTests(ITestOutputHelper log)
         Assert.True(-lo <= 2 * ladder * 1.001, $"the delta left its ladder: {lo}..{hi} against −{2 * ladder}");
     }
 
+    /// <summary>A footprint at which exactly one gully octave is laid: octave 0's band is open (0.54), octave 1's closed.</summary>
+    const double OneOctaveFp = 1e-3;
+
+    /// <summary>
+    /// The slope an octave forwards against the slope of the carve it lays, at 1000 sloped places with one octave laid:
+    /// <c>f</c>, the forwarded slope's component along the across-slope direction, and <c>fd</c>, a central difference of
+    /// the octave's own carve along that direction, the land gradient held — so the difference sees the stripes the
+    /// octave cut and nothing else. <c>lay(q, g)</c> is the ladder (twin or shader), returning the carve and the slope
+    /// left. Returns the least-squares gain of fd on f (1 when the forwarded slope is the carve's own) and their
+    /// correlation.
+    /// <para>They are not equal place by place, and are not meant to be: the published filter forwards the extruded
+    /// sine's sine half, the derivative of the stripes with the cells' blend weights held, while the difference also sees
+    /// the quintic blend turning from one cell's stripes to the next. That term is a sum of cosines of the cells'
+    /// independent random phases, uncorrelated with the sine half, so it adds scatter and no gain.</para>
+    /// </summary>
+    static (double Gain, double Corr, double SignAgree, int N) ForwardedAgainstCarved(Func<D3[], D3[], (double Delta, D3 Left)[]> lay)
+    {
+        var rng = new Random(1601);
+        var qs = new List<D3>();
+        var gs = new List<D3>();
+        while (qs.Count < 1000)
+        {
+            var q = RandomDir(rng);
+            var g0 = HalogenTerrain.LandGradient(W, q, OneOctaveFp, out _);
+            var g = g0 - q * D3.Dot(q, g0);
+            if (g.Length / R < .02) continue;
+            qs.Add(q); gs.Add(g);
+        }
+        var h = .02 / HalogenErosion.PowFrom;                       // a fiftieth of octave 0's cell
+        var at = new D3[3 * qs.Count];
+        var gIn = new D3[3 * qs.Count];
+        var across = new D3[qs.Count];
+        for (var i = 0; i < qs.Count; i++)
+        {
+            across[i] = D3.Cross(qs[i], gs[i].Normalized).Normalized;
+            at[3 * i] = qs[i]; at[3 * i + 1] = Step(qs[i], across[i], h); at[3 * i + 2] = Step(qs[i], across[i], -h);
+            gIn[3 * i] = gIn[3 * i + 1] = gIn[3 * i + 2] = gs[i];
+        }
+        var r = lay(at, gIn);
+        double ff = 0, fdfd = 0, ffd = 0;
+        var agree = 0;
+        for (var i = 0; i < qs.Count; i++)
+        {
+            var f = D3.Dot(r[3 * i].Left - gs[i], across[i]);
+            var fd = (r[3 * i + 1].Delta - r[3 * i + 2].Delta) / (2 * h);
+            ff += f * f; fdfd += fd * fd; ffd += f * fd;
+            if (Math.Sign(f) == Math.Sign(fd)) agree++;
+        }
+        return (ffd / ff, ffd / Math.Sqrt(ff * fdfd), agree / (double)qs.Count, qs.Count);
+    }
+
+    [Fact]
+    public void Gullies_ForwardTheSlopeTheyCarve()
+    {
+        // The published branching mechanism: each octave's stripes align to the slope the earlier ones left, and the
+        // sine half of the extruded sine is that slope's change. The carve is Lift·a·(1 − cos φ), so what an octave
+        // leaves is d/dθ of that — +Lift·a·Phase·fk·sin φ — and a forwarded slope of the other sign turns the next
+        // octave's grooves toward the ridges instead of down into the groove it is cut into. Shader and twin share the
+        // ladder line for line, so parity cannot see a shared sign: this asks the twin's ladder for the slope it forwards
+        // and checks it against the slope of the carve it actually laid.
+        Assert.True(HalogenErosion.Band(0, OneOctaveFp) > 0 && HalogenErosion.Band(1, OneOctaveFp) == 0);
+        var (gain, corr, agree, n) = ForwardedAgainstCarved((qs, gs) =>
+        {
+            var r = new (double, D3)[qs.Length];
+            Parallel.For(0, qs.Length, i =>
+            {
+                var d = HalogenErosion.Gullies(W, qs[i], OneOctaveFp, gs[i], out var left);
+                r[i] = (d, left);
+            });
+            return r;
+        });
+        log.WriteLine($" twin, {n} places, one octave: the carve's slope across the slope against the slope forwarded — "
+            + $"gain {gain:0.000}, correlation {corr:0.000}, same sign at {100 * agree:0.0}%");
+        Assert.True(gain is > .9 and < 1.1, $"the forwarded slope is {gain:0.000} times the carve's own");
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    public void GpuGullies_ForwardTheSlopeTheyCarve()
+    {
+        // Gullies_ForwardTheSlopeTheyCarve on the shader's own ladder (halEroGullies through halogen_gully_probe): the
+        // two sides share the ladder line for line, so each has to be checked against its own carve, not against the
+        // other. Unanchored and in float; the step is a fiftieth of a cell, where a float direction's rounding is 0.4%
+        // of the difference.
+        Assert.True(HalogenErosion.Band(0, OneOctaveFp) > 0 && HalogenErosion.Band(1, OneOctaveFp) == 0);
+        var worlds = new[] { HalogenPack.Pack(W, 3100) };
+        foreach (var probe in HalogenTerrainTests.Probes())
+            using (probe)
+            {
+                var (gain, corr, agree, n) = ForwardedAgainstCarved((qs, gs) =>
+                {
+                    var input = new System.Numerics.Vector4[2 * qs.Length];
+                    for (var i = 0; i < qs.Length; i++)
+                    {
+                        input[2 * i] = new((float)qs[i].X, (float)qs[i].Y, (float)qs[i].Z, (float)OneOctaveFp);
+                        input[2 * i + 1] = new((float)gs[i].X, (float)gs[i].Y, (float)gs[i].Z, 0);
+                    }
+                    return probe.Gullies(worlds, input);
+                });
+                log.WriteLine($" {probe}, {n} places, one octave: gain {gain:0.000}, correlation {corr:0.000}, same sign at "
+                    + $"{100 * agree:0.0}%");
+                Assert.True(gain is > .9 and < 1.1, $"{probe}: the forwarded slope is {gain:0.000} times the carve's own");
+            }
+    }
+
     [Fact]
     public void Erosion_IsAbsent_OnFlatGround_InBasins_AndAtTheFieldsFloor()
     {

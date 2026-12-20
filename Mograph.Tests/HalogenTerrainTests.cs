@@ -205,6 +205,22 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             return r;
         }
 
+        /// <summary>The gully ladder laid across a given gradient, before the fade (halogen_gully_probe, unanchored,
+        /// float). Per point two float4s: (x, y, z, footprint), (gradient xyz km per radian, world). Out per point the
+        /// carve (km) and the slope the ladder leaves (km per radian).</summary>
+        public (double DeltaKm, D3 Left)[] Gullies(GpuWorld[] worlds, Vector4[] input)
+        {
+            int n = input.Length / 2;
+            var wb = Worlds(worlds); var ib = Floats(input);
+            var ob = _m.Buffer(n * 16);
+            var b = _m.Begin(); b.Run("halogen_gully_probe", n, n, wb, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<Vector4>(ob);
+            var r = new (double, D3)[n];
+            for (var i = 0; i < n; i++) r[i] = (o[i].X, new D3(o[i].Y, o[i].Z, o[i].W));
+            _m.Free(wb); _m.Free(ib); _m.Free(ob);
+            return r;
+        }
+
         /// <summary>halTurn, the shader's copy of Bodies.metal's lkTurn, row-major (9 floats); its table of Tᵏ, halTurnPow
         /// (22 × 9); the table's rest for the land octaves, halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
         /// halPreciseFp, halBasePix and halMaxStepsCeil; then the strata's eight (halStrataKm, halStrataDip,
