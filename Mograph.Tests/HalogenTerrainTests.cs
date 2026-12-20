@@ -222,10 +222,11 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         /// <summary>halTurn, the shader's copy of Bodies.metal's lkTurn, row-major (9 floats); its table of Tᵏ, halTurnPow
         /// (22 × 9); the table's rest for the land octaves, halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
         /// halPreciseFp, halBasePix and halMaxStepsCeil; then the strata's eight (halStrataKm, halStrataDip,
-        /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi).</summary>
+        /// halStrataHard, halStrataAmp, halStrataOcts, halStrataFade, halStrataGateLo, halStrataGateHi); halNoLake; the
+        /// erosion filter's sixteen; and halPreciseGradFp.</summary>
         public float[] Turn()
         {
-            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16;
+            const int n = 9 + 22 * 9 + 11 * 9 + 5 + 8 + 1 + 16 + 1;
             var ob = _m.Buffer(n * 4);
             var b = _m.Begin(); b.Run("halogen_turn_probe", n, n, ob); b.Commit();
             var o = MetalCompute.Ptr<float>(ob);
@@ -323,12 +324,14 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             turn[311..319]);
         // the lake map's "no lake here" is read on both sides — the shader branches on it, HalogenLakes.Packed writes it
         Assert.Equal(HalogenLakes.NoLake, turn[319]);
-        // and the erosion filter's fifteen, by the same rule
+        // and the erosion filter's sixteen, by the same rule
         Assert.Equal([HalogenErosion.From, HalogenErosion.Octaves, HalogenErosion.Gain, HalogenErosion.Lift,
             HalogenErosion.Phase, HalogenErosion.Depth, HalogenErosion.SlopeFull, HalogenErosion.BasinKm,
             HalogenErosion.FloorKm, HalogenErosion.AmpLoKm, HalogenErosion.AmpHiKm, HalogenErosion.DepthStep,
             HalogenErosion.GradFp, HalogenErosion.RidgeSoft, HalogenErosion.PowFrom], turn[320..335]);
         Assert.Equal(HalogenErosion.LGully, turn[335]);
+        // and the footprint under which the erosion's gradient is taken in df64 (Ruling BN)
+        Assert.Equal(HalogenErosion.PreciseGradFp, turn[336]);
     }
 
     [Fact]
@@ -413,17 +416,24 @@ public class HalogenTerrainTests(ITestOutputHelper log)
 
         // anchored, so in df64: points on the twin's terrain, random ones and steep ones (rift walls with their terrace
         // risers, massif flanks), each seen from a camera 1 km above the terrain, at the footprint pix·distance: out to
-        // where the gate still admits df64 (PreciseFootprint/Pix = 12.4 km at 1920 px over 60°)
+        // where the gate still admits df64 (PreciseFootprint/Pix = 12.4 km at 1920 px over 60°).
+        // Ruling BN narrows the millimetre: it is a claim about the df64 height with the df64 erosion gradient, which runs
+        // under HalogenErosion.PreciseGradFp (3.1 km at this pixel). From there out to the height's own gate the gradient
+        // is taken in float, and the bound is the one the gates keep — a tenth of the footprint — as FloatHeights and the
+        // gradient gate's own test have it. Half the points are on each side of that line, and a tenth at the camera.
         var reach = HalogenTerrain.PreciseFootprint / Pix * R;
+        var gradReach = HalogenErosion.PreciseGradFp / Pix * R;
         var pts = qs.Concat(SteepPlaces(rng, 100, 100, 1)).ToArray();
         var worlds = new GpuWorld[pts.Length];
         var input = new Vector4[2 * pts.Length];
-        var twin = new double[pts.Length]; var km = new double[pts.Length];
+        var twin = new double[pts.Length]; var km = new double[pts.Length]; var fps = new double[pts.Length];
         for (var i = 0; i < pts.Length; i++)
         {
             var q = pts[i];
-            km[i] = i % 10 == 0 ? 0 : .99 * reach * rng.NextDouble();
+            km[i] = i % 10 == 0 ? 0 : i % 2 == 1 ? .99 * gradReach * rng.NextDouble()
+                : gradReach * 1.01 + (.99 * reach - gradReach * 1.01) * rng.NextDouble();
             var fp = (float)Math.Max(1e-8, Pix * km[i] / R);
+            fps[i] = fp;
             Assert.True(fp < HalogenTerrain.PreciseFootprint);
             var p = q * (1 + HalogenTerrain.HeightKm(W, q, fp) / R);
             var cq = (q * Math.Cos(km[i] / R) + Tangent(q, rng) * Math.Sin(km[i] / R)).Normalized;
@@ -444,13 +454,18 @@ public class HalogenTerrainTests(ITestOutputHelper log)
 
                 var ga = probe.Heights(worlds, Plane(worlds), input);
                 var da = ga.Select((h, i) => Math.Abs(h - twin[i]) * 1e6).ToArray();
-                string Worst(Func<int, bool> which) { var v = da.Where((_, i) => which(i)).ToArray(); return $"{v.Max():0.0000} mm (mean {v.Average():0.0000})"; }
+                bool Df(int i) => fps[i] < HalogenErosion.PreciseGradFp;
+                string Worst(Func<int, bool> which) { var v = da.Where((_, i) => which(i)).ToArray(); return $"{v.Max():0.0000} mm (mean {v.Average():0.0000}, {v.Length} points)"; }
+                var tenth = da.Select((d, i) => Df(i) ? 0 : d / (fps[i] * R * 1e6 / 10)).Max();
 
                 log.WriteLine($"{probe}: |GPU − twin|: unanchored worst {du.Max():0.0000} m, mean {du.Average():0.0000} m");
-                log.WriteLine($"{probe}: anchored (df64) worst: random places {Worst(i => i < n)}, steep places {Worst(i => i >= n)}; " +
-                    $"0 to {reach / 2:0.0} km from the camera {Worst(i => km[i] < reach / 2)}, {reach / 2:0.0} to {reach:0.0} km {Worst(i => km[i] >= reach / 2)}");
+                log.WriteLine($"{probe}: anchored, df64 height and gradient (0 to {gradReach:0.0} km): random places {Worst(i => Df(i) && i < n)}, " +
+                    $"steep places {Worst(i => Df(i) && i >= n)}; at the camera {Worst(i => km[i] == 0)}");
+                log.WriteLine($"{probe}: anchored, df64 height and float gradient ({gradReach:0.0} to {reach:0.0} km): random places " +
+                    $"{Worst(i => !Df(i) && i < n)}, steep places {Worst(i => !Df(i) && i >= n)}; the worst is {tenth:0.000} of a tenth of its footprint");
                 Assert.True(du.Max() < .5, $"{probe}: unanchored: worst |GPU − twin| {du.Max():0.000} m");
-                Assert.True(da.Max() < 1, $"{probe}: anchored (df64): worst |GPU − twin| {da.Max():0.000} mm");
+                Assert.True(da.Where((_, i) => Df(i)).Max() < 1, $"{probe}: anchored (df64, df64 gradient): worst |GPU − twin| {da.Where((_, i) => Df(i)).Max():0.000} mm");
+                Assert.True(tenth < 1, $"{probe}: anchored (df64, float gradient): a height is {tenth:0.000} tenths of its footprint off the twin");
             }
     }
 
@@ -587,7 +602,10 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         // At each steep place, two cameras ~1 km apart get different anchors; points within 2 km of the place, on the twin's
         // terrain, are given to the GPU relative to each anchor, on a 2⁻³⁰-radius grid so both offsets are exact in float
         // (the same point, to the bit, from either anchor). Their heights must agree within 1 mm, and match the twin's within
-        // 1 mm.
+        // 1 mm. Ruling BN: the millimetre is a claim about the df64 erosion gradient, so the footprint, 1e-8 (3.4 cm), must
+        // be under the gradient's gate; from the gate up, the float gradient's anchor-to-anchor difference is bounded by
+        // ErosionGradient_RunsInDf64_OnlyWhereFloatWouldShow's twentieth of a footprint, which covers it.
+        Assert.True(1e-8 < HalogenErosion.PreciseGradFp, "TwoAnchors' footprint is not under the erosion gradient's df64 gate");
         var rng = new Random(19);
         var sites = SteepPlaces(rng, 6, 6, 1);
         var worlds = new List<GpuWorld>();
@@ -698,6 +716,13 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         // P is where that exact ray meets the twin's terrain (its fine march, bisected to the bottom): still a point of the
         // twin's surface, but not the one aimed at, which the float ray misses by up to a millimetre (centimetres along a
         // grazing ray). |hit − P| < 1 cm.
+        // Ruling BN narrows the centimetre to the footprints under HalogenErosion.PreciseGradFp, where the erosion's
+        // gradient is df64 as well: the 1 km ray (1.6e-7). The 10 km ray's footprint, 1.61e-6, is under the height's own
+        // gate but over the gradient's, so its gullies are read off the float gradient, and the claim there is the gates'
+        // own: the miss under a tenth of the footprint (55 cm). Both scopes are asserted, so a gate that moves past a ray
+        // fails here rather than leaving a bound that no longer means what it says.
+        Assert.True(Pix * 1.0 / R < HalogenErosion.PreciseGradFp, "the 1 km ray is not under the erosion gradient's df64 gate");
+        Assert.True(Pix * 10.0 / R >= HalogenErosion.PreciseGradFp, "the 10 km ray is under the erosion gradient's df64 gate");
         var rng = new Random(13);
         var cams = new List<D3>(); var ds = new List<D3>(); var ps = new List<D3>(); var ranges = new List<double>(); var worlds = new List<GpuWorld>();
         foreach (var range in new[] { 1.0, 10.0 })
@@ -745,15 +770,19 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             {
                 var res = probe.March(ws, Plane(ws), [.. input]);
                 var hg = probe.Heights(ws, Plane(ws), pf.SelectMany((p, i) => new[] { V(p, Pix * ranges[i] / R), new Vector4(1, i, 0, 0) }).ToArray());
-                var worst = 0.0;
+                double worst = 0, worstFar = 0;
                 for (var i = 0; i < cams.Count; i++)
                 {
                     var miss = (cams[i] + ds[i] * res[i].X - ps[i]).Length * R * 1e5;
+                    var fp = Pix * ranges[i] / R;
                     log.WriteLine($"{probe}: range {ranges[i],4} km: hit {res[i].Y}, steps {res[i].Z,4}, ray–surface angle {incidence[i],5:0.0}°, |hit − P| {miss:0.0000} cm, GPU − twin height at P {(hg[i] - twinAtP[i]) * 1e5:0.0000} cm");
                     Assert.Equal(1, res[i].Y);
-                    worst = Math.Max(worst, miss);
+                    if (fp < HalogenErosion.PreciseGradFp) worst = Math.Max(worst, miss);
+                    else worstFar = Math.Max(worstFar, miss / (fp * R * 1e5 / 10));
                 }
+                log.WriteLine($"{probe}: under the gradient's gate worst |hit − P| {worst:0.0000} cm; over it, the worst is {worstFar:0.0000} of a tenth of the footprint");
                 Assert.True(worst < 1, $"{probe}: worst |hit − P| {worst:0.000} cm");
+                Assert.True(worstFar < 1, $"{probe}: over the gradient's gate a ray misses by {worstFar:0.000} tenths of its footprint");
             }
     }
 
@@ -924,6 +953,88 @@ public class HalogenTerrainTests(ITestOutputHelper log)
                 Assert.True(HalogenTerrain.PreciseFootprint >= .999 * fps[k0] && HalogenTerrain.PreciseFootprint <= 8 * fps[k0],
                     $"{probe}: PreciseFootprint {HalogenTerrain.PreciseFootprint:0.000e+00} is not within three doublings of {fps[k0]:0.000e+00}, " +
                     $"the smallest footprint from which the float error stays under a tenth of it");
+            }
+    }
+
+    [Fact]
+    public void ErosionGradient_RunsInDf64_OnlyWhereFloatWouldShow()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        // Ruling BN: precision follows the footprint. Under PreciseFootprint the height runs in df64, and the erosion's
+        // gradient — the costliest part of it — is taken in df64 only under HalogenErosion.PreciseGradFp; from there up to
+        // PreciseFootprint it is taken in float. That is safe where the float gradient's error on the carve is under a
+        // tenth of the footprint, with a factor of two to spare: under a twentieth. Measured here as FloatHeights measures
+        // the height's gate, GPU against GPU: the same df64 height with the gradient in float (mode 4) and in df64 (mode 3),
+        // at 300 steep places and 600 random ones, 0 and 30 km from their anchors, at the gate and at doublings either side.
+        // Asserted: from the gate up, the difference is under a twentieth of the footprint; the gate is not more than two
+        // doublings above the footprint where that stops holding (it is there to save the df64, not to hide in); and the
+        // height the march takes (mode 2) is the float-gradient one from the gate up and the df64 one under it, to the bit.
+        var gate = (double)HalogenErosion.PreciseGradFp;
+        var rng = new Random(31);
+        var places = SteepPlaces(rng, 150, 150, 1).Concat(Enumerable.Range(0, 600).Select(_ => RandomDir(rng))).ToList();
+        double[] fps = [.. new[] { 1 / 8.0, 1 / 4.0, 1 / 2.0, 1, 2, 3.98 }.Select(m => (double)(float)(gate * m))];
+        Assert.True(fps[^1] < HalogenTerrain.PreciseFootprint);
+        double[] kms = [0, 30];
+        var worlds = new List<GpuWorld>(); var anchors = new List<D3>(); var qs = new List<D3>();
+        foreach (var q in places)
+            foreach (var km in kms)
+            {
+                var g = World((q * Math.Cos(km / R) + Tangent(q, rng) * Math.Sin(km / R)) * (1 + 10 / R));
+                worlds.Add(g); anchors.Add(new D3(g.Anchor.X, g.Anchor.Y, g.Anchor.Z)); qs.Add(q);
+            }
+        Vector4[] Input(int mode)
+        {
+            var input = new List<Vector4>();
+            foreach (var fp in fps)
+                for (var i = 0; i < worlds.Count; i++)
+                {
+                    var p = F(qs[i] * (1 + HalogenTerrain.HeightKm(W, qs[i], fp) / R) - anchors[i]);
+                    input.Add(V(p, fp)); input.Add(new Vector4(1, i, mode, 0));
+                }
+            return [.. input];
+        }
+        var ws = worlds.ToArray();
+        foreach (var probe in Probes())
+            using (probe)
+            {
+                var plane = Plane(ws);
+                var hDf = probe.Heights(ws, plane, Input(3));
+                var hFl = probe.Heights(ws, plane, Input(4));
+                var hMarch = probe.Heights(ws, plane, Input(2));
+                var worst = new double[fps.Length];
+                int notGated = 0;
+                for (var k = 0; k < fps.Length; k++)
+                {
+                    var idx = Enumerable.Range(k * worlds.Count, worlds.Count).ToArray();
+                    var err = idx.Select(i => Math.Abs(hFl[i] - hDf[i]) * 1e6).OrderBy(x => x).ToArray();     // mm
+                    worst[k] = err[^1];
+                    var want = fps[k] >= gate ? hFl : hDf;
+                    var off = idx.Count(i => hMarch[i] != want[i]);
+                    notGated += off;
+                    log.WriteLine($"{probe}: footprint {fps[k] * R * 1000,7:0.000} m ({fps[k]:0.000e+00}, {fps[k] / gate:0.###} of the gate): " +
+                        $"|float gradient − df64 gradient| median {err[err.Length / 2]:0.0000} mm, 99th {err[(int)(err.Length * .99)]:0.0000} mm, " +
+                        $"worst {err[^1]:0.0000} mm = 1/{fps[k] * R * 1e6 / err[^1]:0} of the footprint; the march's height is the " +
+                        $"{(fps[k] >= gate ? "float" : "df64")}-gradient one at {idx.Length - off} of {idx.Length}");
+                }
+                {
+                    // where the tail is: the worst place, what ground it is, and how many places are over 5 and 20 mm
+                    var e0 = Enumerable.Range(0, worlds.Count).Select(i => Math.Abs(hFl[i] - hDf[i]) * 1e6).ToArray();
+                    var wi = Array.IndexOf(e0, e0.Max());
+                    var gq = HalogenTerrain.GroundAt(W, qs[wi], fps[0], true);
+                    var slope = HalogenTerrain.LandGradient(W, qs[wi], fps[0], out _).Length / R;
+                    log.WriteLine($"{probe}: worst at place {wi / kms.Length} ({(wi / kms.Length < 300 ? "steep" : "random")}, {kms[wi % kms.Length]} km from its anchor): " +
+                        $"height {gq.Km:0.000} km, carve {gq.ErosionKm * 1000:0.0} m, land slope {slope:0.000}; places over 5 mm {e0.Count(x => x > 5)}, over 20 mm {e0.Count(x => x > 20)} of {e0.Length}");
+                }
+                for (var k = 0; k < fps.Length; k++)
+                    if (fps[k] >= gate)
+                        Assert.True(worst[k] < fps[k] * R * 1e6 / 20,
+                            $"{probe}: at {fps[k]:0.000e+00} the float gradient's carve is {worst[k]:0.000} mm off, over a twentieth of the footprint");
+                var k0 = fps.Length;
+                while (k0 > 0 && worst[k0 - 1] < fps[k0 - 1] * R * 1e6 / 20) k0--;
+                log.WriteLine($"{probe}: under a twentieth of the footprint from {fps[k0]:0.000e+00} ({fps[k0] * R * 1000:0.000} m) up; the gate is {gate:0.000e+00} ({gate * R * 1000:0.000} m)");
+                Assert.True(gate <= 4.001 * fps[k0], $"{probe}: the gate {gate:0.000e+00} is more than two doublings above {fps[k0]:0.000e+00}, " +
+                    "from which the float gradient already keeps under a twentieth of the footprint");
+                Assert.True(notGated == 0, $"{probe}: {notGated} heights are not the gradient the gate picks for their footprint");
             }
     }
 }

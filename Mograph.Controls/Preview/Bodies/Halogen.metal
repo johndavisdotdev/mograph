@@ -90,6 +90,11 @@ static int halMaxStepsFor(float pix) {
 /// significant part of a pixel: fp is the pixel's own footprint at the sample (pix·t), and from this fp up the error is
 /// under a tenth of it, 1.4% here (HalogenTerrain.PreciseFootprint).
 constant float halPreciseFp = 2e-6f;
+/// The footprint (planet radii, 1.69 m) under which a df64 height takes the erosion's gradient in df64 too; from it up to
+/// halPreciseFp the gradient is taken in float (Ruling BN). The float gradient's error lands on the carve as a nearly
+/// constant 67 mm at worst (on a steep rift wall), under a twentieth of the footprint from here up — a tenth, twice over.
+/// HalogenErosion.PreciseGradFp.
+constant float halPreciseGradFp = 5e-7f;
 
 /// The strata, after Terragen's Strata and Outcrops geometry: a sequence of bands whose hard layer — a quarter of the
 /// band — resists erosion and stands proud of the softer rock above and below it, so the rock outcrops along the
@@ -1151,9 +1156,10 @@ __attribute__((noinline)) static float halHeightKmF(constant World& W, device co
 }
 
 /// The anchored height (km, df64) at the direction whose offset from the anchor's is dq (df64): halHeightKmF line for
-/// line, with every land octave's noise, the warp and the composition in df64 and the detail in float.
+/// line, with every land octave's noise, the warp and the composition in df64 and the detail in float. The erosion's
+/// gradient (grad): 0 as the footprint chooses, 1 in float, 2 in df64 (the probes' references).
 __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device const float* lakes, HalD3 dq, float fp,
-        bool erode) {
+        bool erode, int grad) {
     HAL_PRECISE
     int seed = int(floor(W.phys[3].x + .5f));
     uint sWarp = halLayer(seed, halLWarp), sProv = halLayer(seed, halLProv), sBelt = halLayer(seed, halLBelt),
@@ -1222,7 +1228,10 @@ __attribute__((noinline)) static float2 halHeightKmD(constant World& W, device c
     if (!erode) return km;
     // the delta itself in float, as the detail is — it is a change of height, not a position — but read off a gradient
     // taken in df64 (halEroDeltaD)
-    return dfAddF(km, halEroDeltaD(W, lakes, dq, fp, landKm));
+    if (grad == 2 || (grad == 0 && fp < halPreciseGradFp)) return dfAddF(km, halEroDeltaD(W, lakes, dq, fp, landKm));
+    // from halPreciseGradFp up, the float gradient at the float direction, as halHeightKmF takes it anchored
+    return dfAddF(km, halEroDelta(W, lakes, normalize(W.anchor.xyz * rsqrt(1.f + W.anchor.w) + hd3Hi(dq)), hd3Hi(dq), true,
+        fp, landKm));
 }
 
 // ── the anchor frame, the clearance and the march ──
@@ -1258,7 +1267,7 @@ static bool halPrecise(bool anchored, float fp) { return anchored && fp < halPre
 /// halPrecise, else in float.
 static float2 halHeightAt(constant World& W, device const float* lakes, HalD3 dq, bool anchored, float fp) {
     HAL_PRECISE
-    if (halPrecise(anchored, fp)) return halHeightKmD(W, lakes, dq, fp, true);
+    if (halPrecise(anchored, fp)) return halHeightKmD(W, lakes, dq, fp, true, 0);
     float3 q = hd3Hi(dq);
     return float2(halHeightKmF(W, lakes, q, q, anchored, fp, true), 0.f);
 }
@@ -1426,8 +1435,10 @@ static float halLevelAt(constant World& W, device const float* lakes, float3 q) 
 
 /// Heights (km, as hi + lo). Per point two float4s: (x, y, z, footprint), (anchored, world, mode, erosion); xyz is the
 /// unit direction, or anchored the point relative to its world's anchor. Mode 0: as the march chooses (df64 where
-/// anchored and the footprint is under halPreciseFp); 1: float; 2: df64. Erosion 0: on, what the march reads (and,
-/// there being no distance taper, what HalogenLakes reads too); 1: off, the base field alone.
+/// anchored and the footprint is under halPreciseFp); 1: float; 2: df64, the erosion's gradient as the footprint
+/// chooses (halHeightKmD's grad 0); 3: df64 with the gradient in df64 whatever the footprint; 4: df64 with the gradient
+/// in float. Erosion 0: on, what the march reads (and, there being no distance taper, what HalogenLakes reads too); 1:
+/// off, the base field alone.
 kernel void halogen_height_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
     device const float* lakes [[buffer(2)]], device const float4* in [[buffer(3)]], device float2* out [[buffer(4)]],
     uint i [[thread_position_in_grid]]) {
@@ -1439,8 +1450,8 @@ kernel void halogen_height_probe(constant int& n [[buffer(0)]], constant World* 
     HalD3 dq;
     halAnchorFrameD(W, hd3(a.xyz), dq);
     int mode = int(b.z);
-    bool precise = mode == 2 || (mode == 0 && halPrecise(true, a.w));
-    out[i] = precise ? halHeightKmD(W, lakes, dq, a.w, erode)
+    bool precise = mode >= 2 || (mode == 0 && halPrecise(true, a.w));
+    out[i] = precise ? halHeightKmD(W, lakes, dq, a.w, erode, mode == 3 ? 2 : mode == 4 ? 1 : 0)
         : float2(halHeightKmF(W, lakes, hd3Hi(dq), hd3Hi(dq), true, a.w, erode), 0.f);
 }
 
@@ -1468,7 +1479,7 @@ kernel void halogen_march_probe(constant int& n [[buffer(0)]], constant World* w
 
 /// halTurn, row-major (9 floats); halTurnPow (22 × 9); halTurnPowLo (11 × 9); then halSlopeBound, halMaxSteps,
 /// halPreciseFp, halBasePix, halMaxStepsCeil; the eight strata constants; halNoLake; then the erosion filter's
-/// fifteen (halEroFrom … halEroPowFrom, halLGully). n = 336.
+/// sixteen (halEroFrom … halEroPowFrom, halLGully); halPreciseGradFp. n = 337.
 kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     if (int(i) >= n) return;
     out[i] = i < 9 ? halTurn[i % 3][i / 3]
@@ -1482,7 +1493,8 @@ kernel void halogen_turn_probe(constant int& n [[buffer(0)]], device float* out 
         : i == 320 ? float(halEroFrom) : i == 321 ? float(halEroOctaves) : i == 322 ? halEroGain : i == 323 ? halEroLift
         : i == 324 ? halEroPhase : i == 325 ? halEroDepth : i == 326 ? halEroSlopeFull : i == 327 ? halEroBasinKm
         : i == 328 ? halEroFloorKm : i == 329 ? halEroAmpLoKm : i == 330 ? halEroAmpHiKm : i == 331 ? float(halEroDepthStep)
-        : i == 332 ? halEroGradFp : i == 333 ? halEroRidgeSoft : i == 334 ? halEroPowFrom : float(halLGully);
+        : i == 332 ? halEroGradFp : i == 333 ? halEroRidgeSoft : i == 334 ? halEroPowFrom : i == 335 ? float(halLGully)
+        : halPreciseGradFp;
 }
 
 /// The lake map as the shader reads it. Per point two float4s: (x, y, z, ground km), (world, ground given, 0, 0); xyz is
@@ -1544,7 +1556,7 @@ kernel void halogen_grad_probe(constant int& n [[buffer(0)]], constant World* wo
         gt = hd3Hi(hd3Sub(gD, hd3Scale(qD, hd3Dot(qD, gD))));
         soft = softD.x + softD.y;
         // the delta as the heights take it: the difference the filter makes to the one field
-        float2 dd = dfSub(halHeightKmD(W, lakes, d, a.w, true), halHeightKmD(W, lakes, d, a.w, false));
+        float2 dd = dfSub(halHeightKmD(W, lakes, d, a.w, true, 2), halHeightKmD(W, lakes, d, a.w, false, 2));
         delta = dd.x + dd.y;
     } else {
         g = halEroGrad(W, q, dq, anchored, a.w, soft);

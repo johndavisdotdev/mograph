@@ -625,7 +625,9 @@ static float3 halogenGround(constant World& W, float3 q, float3 N, float3 qw, fl
 }
 
 /// Light from a to b passing every planet's solid ground (for shadows on meshes); a halogen planet's terrain is marched
-/// coarsely (a milliradian footprint from a), anchored as the frame is.
+/// coarsely (a milliradian footprint from a), anchored as the frame is. Its heights go through halHeightAt like the
+/// frame's, so the same footprint gates apply: df64 within 6.8 km of a (halPreciseFp), and the erosion's gradient in
+/// df64 only within 1.7 km (halPreciseGradFp, Ruling BN).
 static float looksTransmit(float3 a, float3 b, Refs R) {
     for (int i = 0; i < R.nLook; i++) {
         constant Look& L = R.looks[i];

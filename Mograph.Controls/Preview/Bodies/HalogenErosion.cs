@@ -132,6 +132,22 @@ public static class HalogenErosion
     public const float PowFrom = 585.41565f;
 
     /// <summary>
+    /// The footprint (planet radii, 1.69 m) under which an anchored height takes the erosion's gradient in df64; from it up
+    /// (to <see cref="HalogenTerrain.PreciseFootprint"/>, where the height itself goes to float) the gradient is taken in
+    /// float. Ruling BN: precision follows the footprint, by the law the heights' own gate keeps. The float gradient's
+    /// error does not depend on the footprint — it comes from the float direction the gradient is evaluated at and the
+    /// ill-conditioned chain rule of the land composition — and the gully amplitude is proportional to the gradient, so
+    /// it lands on the carve as a fixed error: under 0.01 mm at the median and 6 mm at the 99th percentile, but with a tail
+    /// on the steep rift walls, where the carve is largest and the chain rule worst, to 67 mm (a 114 m carve on a slope
+    /// of 1.23; 4 of 1800 places over 20 mm). The df64 gradient is needed only where that is a significant part of a
+    /// pixel: from this footprint up it is under a twentieth of the footprint, a tenth with a factor of two to spare
+    /// (HalogenTerrainTests.ErosionGradient_RunsInDf64_OnlyWhereFloatWouldShow). It is PreciseFootprint/4, so a
+    /// 1920-pixel frame over 60° takes the df64 gradient out to 3.1 km and an 8K one out to 12.4 km, where the height's
+    /// own df64 reaches 12.4 km and 50 km. Halogen.metal's halPreciseGradFp.
+    /// </summary>
+    public const float PreciseGradFp = 5e-7f;
+
+    /// <summary>
     /// How much of the gullies survives at a sample: 1 on free-draining ground well above the field's floor, 0 in the
     /// floor of a basin <see cref="BasinKm"/> deep or deeper, and 0 again within reach of the floor itself.
     ///

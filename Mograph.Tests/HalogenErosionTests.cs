@@ -752,13 +752,14 @@ public class HalogenErosionTests(ITestOutputHelper log)
     [System.Runtime.Versioning.SupportedOSPlatform("macos")]
     public void GpuGradient_MatchesTheTwin_OnThePrecisePath()
     {
-        // Anchored and under halPreciseFp — what halHeightKmD serves, and so what the 1 mm height parity, the two-anchor
-        // test and the 1 cm hit test all read. The land composition's chain rule cancels its layers' contributions by up
+        // Anchored and under halPreciseGradFp — where halHeightKmD takes the erosion's gradient in df64 (Ruling BN), and
+        // so what the 1 mm height parity, the two-anchor test and the 1 cm hit test all read. The land composition's chain rule cancels its layers' contributions by up
         // to 24 times, and a last-bit difference in its inputs (the noise sums, the octave coordinates) is amplified by
         // that much: measured in the twin, one float rounding on each input moves |∇h| by 1.5e-5 at worst, whatever the
         // grouping (Ruling BI; the task report, §9). So on this path the gradient pass is df64, the basin depth is read
         // from the anchor's own latitude and longitude in df64, and the bounds are half the height bound: 0.5 mm of
         // delta, the gradient to a part in a million, and the depth the fade reads to a centimetre.
+        Assert.True(1e-7 < HalogenErosion.PreciseGradFp, "the precise path's footprint is not under the erosion gradient's df64 gate");
         GradientParity(fp: 1e-7, mode: 0, gradBound: 1e-6, deltaBoundMm: .5, depthBoundKm: .01e-3);
     }
 
@@ -769,7 +770,11 @@ public class HalogenErosionTests(ITestOutputHelper log)
         // Everywhere else the gradient pass stays in float (Ruling BI), and its parity is what float gives: the bounds
         // here are Task 5b's first measurement with headroom. At a 340 m footprint, where the band limit has closed part
         // of the ladder, so the two sides must also agree about the band.
-        GradientParity(fp: 1e-4, mode: 1, gradBound: 2e-4, deltaBoundMm: 100, depthBoundKm: .3e-3);
+        // The delta's bound was 100 mm, set when a twin bug made the worst 19.5 mm (review, Minor 5). Fix round 1 measured
+        // 11.9 mm (no fast math) and 12.9 mm (Kerr's options and library), and it is 30 mm now: a regression of 2.3× fails.
+        // Ruling BN's law, a tenth of the footprint, would be 34 m here, so it cannot stand in for this bound; it governs
+        // the band from HalogenErosion.PreciseGradFp to PreciseFootprint (ErosionGradient_RunsInDf64_OnlyWhereFloatWouldShow).
+        GradientParity(fp: 1e-4, mode: 1, gradBound: 2e-4, deltaBoundMm: 30, depthBoundKm: .3e-3);
     }
 
     /// <summary>The gradient-returning height, shader against twin (halEroGrad/halEroGradD against
