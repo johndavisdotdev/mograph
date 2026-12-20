@@ -391,7 +391,15 @@ public class HalogenRenderTests(ITestOutputHelper log)
     /// tens of metres away, so those pixels show different ground and no amount of slide recovers them: 98.197% and
     /// 91.247%, against 99.956% and 100.000% when the ground was a flat grey, which hid it. The far field's precision is
     /// the march's to fix, not the shading's — and both figures are asserted, so a later change that trades the exact
-    /// agreement for slide cannot pass quietly.</para></summary>
+    /// agreement for slide cannot pass quietly.</para>
+    /// <para><b>Which frame each bound reads (Ruling BO).</b> The pixel-for-pixel figure is a share of pixels within
+    /// 2/255, so for one fixed misplacement it scales with the image's contrast — and the erosion filter legitimately
+    /// multiplied the high-contrast pixels (at 100 m up, the share at 8/255 or more a pixel went from 1.9% to 11.5%). So
+    /// the pixel bound runs on the pair rendered with the planet's erosion switched off, where it measures what it was
+    /// set to measure, the camera ray's and the march's placement, unchanged; and the slide bound runs on the eroded
+    /// pair, where Slide pixels of give absorb the contrast and it pins that erosion moves nothing further than that.
+    /// Erosion's own placement invariance is pinned at the millimetre by TwoAnchors_GiveTheSameHeights and
+    /// GpuHeights_MatchTheTwin. All four figures are logged.</para></summary>
     [Theory]
     [InlineData(2.0, .971, .902)]
     [InlineData(0.1, .989, .983)]
@@ -399,13 +407,28 @@ public class HalogenRenderTests(ITestOutputHelper log)
     {
         if (!OperatingSystem.IsMacOS()) return;
         using var r = new FrameRenderer();
+        var (exactOff, slideOff) = await MovedPair(r, altitudeKm, erosion: false);
+        var (exactOn, slideOn) = await MovedPair(r, altitudeKm, erosion: true);
+        log.WriteLine($"{altitudeKm} km up, erosion off: {exactOff:P3} pixel for pixel, {slideOff:P3} within {Slide} px; "
+            + $"eroded: {exactOn:P3} pixel for pixel, {slideOn:P3} within {Slide} px");
+        Assert.True(slideOn >= bound, $"eroded: {slideOn:P3} of pixels agree within 2/255 of {Slide} px of the near frame");
+        Assert.True(exactOff >= strictBound, $"erosion off: only {exactOff:P3} of pixels agree pixel for pixel within 2/255, "
+            + $"against the {strictBound:P3} measured when this bound was set");
+    }
+
+    /// <summary>The planet at the origin and 1000 units out, its erosion switched on or off, the camera placed by the twin
+    /// over the same ground: the share of pixels that agree within 2/255 pixel for pixel, and allowing
+    /// <see cref="Slide"/> pixels of slide.</summary>
+    async Task<(double Exact, double Slide)> MovedPair(FrameRenderer r, double altitudeKm, bool erosion)
+    {
         byte[]? near = null, sky = null;
         foreach (var centre in new[] { Vector3.Zero, new Vector3(1000, 0, 0) })
         {
             var (scene, p, planet) = Scene(centre, Peak, default);
+            p.Params().First(q => q.Id == "erosion").Set(erosion ? 1 : 0);
             scene.Camera = SlopeCamera(HalogenPack.WorldOf(p), centre, altitudeKm);
             var (bgra, summary) = await Render(r, scene);
-            log.WriteLine($"planet at {centre}: {summary}");
+            log.WriteLine($"erosion {(erosion ? "on" : "off")}, planet at {centre}: {summary}");
             if (near is null) { near = bgra; sky = await SkyOf(r, scene, p, planet); continue; }
             int over = 0, max = 0, lit = 0, strict = 0, strictMax = 0;
             for (var i = 0; i < Wd * Ht; i++)
@@ -428,16 +451,12 @@ public class HalogenRenderTests(ITestOutputHelper log)
                 max = Math.Max(max, slide);
                 if (Ground(near, sky!, i % Wd, i / Wd)) lit++;
             }
-            log.WriteLine($"pixel for pixel: {1 - (double)strict / (Wd * Ht):P3} agree within 2/255 (largest difference {strictMax}/255)");
-            var agree = 1 - (double)over / (Wd * Ht);
-            log.WriteLine($"{lit} of {Wd * Ht} pixels show the ground; allowing {Slide} px of slide, {agree:P3} agree within 2/255 (largest difference {max}/255)");
+            log.WriteLine($"erosion {(erosion ? "on" : "off")}: {lit} of {Wd * Ht} pixels show the ground; largest difference "
+                + $"{strictMax}/255 pixel for pixel, {max}/255 within {Slide} px");
             Assert.True(lit > Wd * Ht / 2, $"only {lit} pixels show the ground");
-            var exact = 1 - (double)strict / (Wd * Ht);
-            Assert.True(agree >= bound, $"{agree:P3} of pixels agree within 2/255 of {Slide} px of the near frame "
-                + $"(largest difference {max}/255); {exact:P3} agree pixel for pixel");
-            Assert.True(exact >= strictBound, $"only {exact:P3} of pixels agree pixel for pixel within 2/255 "
-                + $"(largest difference {strictMax}/255), against the {strictBound:P3} measured when this bound was set");
+            return (1 - (double)strict / (Wd * Ht), 1 - (double)over / (Wd * Ht));
         }
+        throw new InvalidOperationException("two frames were rendered");
     }
 
     // ── a camera inside the rock ──

@@ -8,9 +8,12 @@ namespace Mograph.Controls.Preview.Bodies;
 /// times saturated up to the tropopause (a cold trap), then its mixing ratio is frozen and it falls with the air.
 /// <paramref name="PeakKm"/>, <paramref name="RiftKm"/>, <paramref name="StormCover"/>, <paramref name="StormTopKm"/> and
 /// <paramref name="Seed"/> shape the terrain and weather the shader draws; they do not enter the air's profile.
+/// <paramref name="Erosion"/> is the erosion filter's switch (0.5 and up is on, Ruling BO), which the shader and the twin
+/// both honour: <see cref="HalogenErosion"/>.
 /// </summary>
 public sealed record HalogenWorld(double RadiusKm = 3390, double Gravity = 3.71, double O2Bar = .8, double DatumK = 200, double LapseKPerKm = 3,
-    double TropopauseKm = 20, double Humidity = .5, double PeakKm = 25, double RiftKm = 9, double StormCover = .3, double StormTopKm = 12, double Seed = 1);
+    double TropopauseKm = 20, double Humidity = .5, double PeakKm = 25, double RiftKm = 9, double StormCover = .3, double StormTopKm = 12, double Seed = 1,
+    double Erosion = 1);
 
 /// <summary>
 /// The chlorine world's air, function for function the twin of Halogen.jl (which has the physics, its sources and its tests):

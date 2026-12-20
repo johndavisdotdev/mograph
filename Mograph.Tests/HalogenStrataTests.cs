@@ -38,6 +38,10 @@ public class HalogenStrataTests(ITestOutputHelper log)
     /// <summary>The height a distance km from q along the tangent e, at footprint fp.</summary>
     static double H(D3 q, D3 e, double km, double fp) => HalogenTerrain.HeightKm(W, (q * Math.Cos(km / R) + e * Math.Sin(km / R)).Normalized, fp);
 
+    /// <summary><see cref="H"/> without the erosion filter: the base field the strata are a layer of.</summary>
+    static double Base(D3 q, D3 e, double km, double fp) =>
+        HalogenTerrain.GroundAt(W, (q * Math.Cos(km / R) + e * Math.Sin(km / R)).Normalized, fp, false).Km;
+
     [Fact]
     public void Hard_IsZeroInValueAndSlope_AtBothEndsOfTheBand()
     {
@@ -122,17 +126,24 @@ public class HalogenStrataTests(ITestOutputHelper log)
         // old profile — twenty times the background. A relief that is a fixed fraction of the band spreads with the band
         // instead, and the slope gate keeps the strata off level ground to begin with. Measured here on level ground only
         // (under 0.05 over 400 m): a gentle flank is not level ground, and strata outcropping on one is the point.
+        //
+        // On the base field, without the erosion filter: the strata are a layer of the base composition and this is a
+        // test of that layer's law. The gullies are cut in afterwards by a law of their own — their amplitude follows the
+        // land's slope at 38.9 km, so a locally level bench on a regional slope gets them — and a V-groove centred on the
+        // sample reads as level by this 400 m measure while its walls do not. That is what made this test fail once the
+        // gully ladder forwarded the right slope (Task 5b fix round 1): 1.133 at a place whose base field's worst slope
+        // over 40 m is 0.035, under a 631 m carve. The eroded field's slopes are Slopes_StayUnderTheMarchsBound's.
         var rng = new Random(103);
         var found = new List<(double H, double Bg, double Worst)>();
         for (var tries = 0; tries < 4000 && found.Count < 200; tries++)
         {
             var q = RandomDir(rng);
-            var h0 = HalogenTerrain.HeightKm(W, q, 0);
+            var h0 = HalogenTerrain.GroundAt(W, q, 0, false).Km;
             var e = Tangent(q, rng);
-            var bg = Math.Abs(H(q, e, .2, 0) - H(q, e, -.2, 0)) / .4;
+            var bg = Math.Abs(Base(q, e, .2, 0) - Base(q, e, -.2, 0)) / .4;
             if (bg > .05) continue;                                          // level ground, not a gentle flank
             double worst = 0;                                                // within the very 400 m measured as level
-            for (var i = -5; i < 5; i++) worst = Math.Max(worst, Math.Abs(H(q, e, (i + 1) * .04, 0) - H(q, e, i * .04, 0)) / .04);
+            for (var i = -5; i < 5; i++) worst = Math.Max(worst, Math.Abs(Base(q, e, (i + 1) * .04, 0) - Base(q, e, i * .04, 0)) / .04);
             found.Add((h0, bg, worst));
         }
         var w = found.Select(x => x.Worst).OrderBy(x => x).ToArray();

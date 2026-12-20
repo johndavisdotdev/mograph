@@ -14,7 +14,7 @@ public struct GpuOctave { public LookInfo Cell; public Vector4 Frac; }
 /// <code>
 ///   phys[5]  (radius km, gravity, O₂ bar, datum K) (lapse K/km, tropopause km, humidity, frost line km: +Inf if never)
 ///            (peak km, rift km, storm cover, storm top km) (seed, Kn, air H km, n₀: Cl₂ column per planet radius, 10²⁰ cm⁻²)
-///            (σ_R,Cl₂ at 550 nm in 10⁻²⁰ cm², O₂ Rayleigh β at the datum per planet radius, 0, 0)
+///            (σ_R,Cl₂ at 550 nm in 10⁻²⁰ cm², O₂ Rayleigh β at the datum per planet radius, erosion: 1 on, 0 off, 0)
 ///   kt[54]   rgb-flat, xyz-flat, xyz-rayleigh in turn: k, w, r (3·Kn floats each; r = the term's mean (550/λ)⁴)
 ///   anchor   xyz the anchor in object space, w |anchor|² − 1; w = NaN: the planet is not anchored
 ///   camRel   xyz camera − anchor in object space, w the camera's altitude km; zero when not anchored
@@ -56,7 +56,7 @@ public static class HalogenPack
 {
     /// <summary>The planet layer's physical parameters as a <see cref="HalogenWorld"/> (<c>relief</c> is the peak height).</summary>
     public static HalogenWorld WorldOf(PlanetLayer p) => new(p.RadiusKm, p.Gravity, p.O2Bar, p.DatumK, p.LapseKPerKm, p.TropopauseKm, p.Humidity,
-        p.ReliefKm, p.RiftKm, p.StormCover, p.StormTopKm, p.Seed);
+        p.ReliefKm, p.RiftKm, p.StormCover, p.StormTopKm, p.Seed, p.Erosion);
 
     /// <summary>The world block of a halogen planet lit by a star of effective temperature <paramref name="teff"/>. It is
     /// unanchored (anchor.w = NaN, camRel and the octaves zero) until the geometry fills the anchor in per frame.</summary>
@@ -74,7 +74,7 @@ public static class HalogenPack
         g.SetPhys(1, new Vector4((float)w.LapseKPerKm, (float)w.TropopauseKm, (float)w.Humidity, (float)HalogenAir.FrostLineKm(w)));
         g.SetPhys(2, new Vector4((float)w.PeakKm, (float)w.RiftKm, (float)w.StormCover, (float)w.StormTopKm));
         g.SetPhys(3, new Vector4((float)w.Seed, kn, (float)airH, (float)(HalogenAir.Cl2Density(w, 0) * w.RadiusKm * 1e5 / 1e20)));
-        g.SetPhys(4, new Vector4((float)HalogenAir.Cl2Rayleigh550, (float)HalogenAir.O2RayleighBeta(w), 0, 0));
+        g.SetPhys(4, new Vector4((float)HalogenAir.Cl2Rayleigh550, (float)HalogenAir.O2RayleighBeta(w), w.Erosion >= .5 ? 1 : 0, 0));
         var kt = new List<float>(216);
         foreach (var (k, ww, r) in new[] { HalogenTables.RgbFlat(teff), HalogenTables.XyzFlat(teff), HalogenTables.XyzRayleigh(teff) }) { kt.AddRange(k); kt.AddRange(ww); kt.AddRange(r); }
         g.SetKt([.. kt]);

@@ -162,6 +162,13 @@ public class HalogenWorldTests
         Assert.Equal((float)(HalogenAir.Cl2Density(hw, 0) * 3390e5 / 1e20), w.GetPhys(3).W, w.GetPhys(3).W * 1e-5);
         Assert.Equal((float)HalogenAir.Cl2Rayleigh550, w.GetPhys(4).X, w.GetPhys(4).X * 1e-5);
         Assert.Equal((float)HalogenAir.O2RayleighBeta(hw), w.GetPhys(4).Y, w.GetPhys(4).Y * 1e-5);
+        // the erosion filter's switch (Ruling BO): on by default, and the layer's own parameter turns it off in the world
+        // the twin reads and in the block the shader reads alike
+        Assert.Equal(1, hw.Erosion); Assert.Equal(1, w.GetPhys(4).Z);
+        p.Params().First(q => q.Id == "erosion").Set(0);
+        Assert.Equal(0, HalogenPack.WorldOf(p).Erosion);
+        Assert.Equal(0, new SceneCompiler().Compile(stack, Cam, 0, false).Worlds[0].GetPhys(4).Z);
+        p.Params().First(q => q.Id == "erosion").Set(1);
         // the tables at the star's Teff, rgb-flat, xyz-flat, xyz-rayleigh, each k, w, r
         var want = Sets(s.Temperature).SelectMany(t => t.K.Concat(t.W).Concat(t.R)).ToArray();
         Assert.Equal(216, want.Length);
@@ -218,6 +225,7 @@ public class HalogenWorldTests
         [
             ("world", 0, 1, 0), ("gravity", .5, 30, 3.71), ("o2Bar", 0, 10, .8), ("datumK", 100, 320, 200), ("lapse", 0, 10, 3),
             ("tropopauseKm", 1, 60, 20), ("humidity", 0, 1, .5), ("riftKm", 0, 15, 9), ("stormCover", 0, 1, .3), ("stormTopKm", 1, 30, 12),
+            ("erosion", 0, 1, 1),
         ];
         foreach (var (id, min, max, def) in spec)
         {
@@ -227,6 +235,7 @@ public class HalogenWorldTests
             q.Set(max * 2 + 1); Assert.Equal(max, q.Get(), 9);
         }
         Assert.Equal("0", p.Params().Single(x => x.Id == "world").Format);
+        Assert.Equal("0", p.Params().Single(x => x.Id == "erosion").Format);
     }
 
     [Fact]

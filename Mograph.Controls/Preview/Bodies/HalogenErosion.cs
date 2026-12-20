@@ -308,6 +308,8 @@ public static class HalogenErosion
     public static double DeltaKm(HalogenWorld w, D3 q, double fp, double landKm, out D3 gradKm)
     {
         gradKm = default;
+        // the world's switch (Ruling BO): off, the terrain is the base field, here as in the shader
+        if (w.Erosion < .5) return 0;
         // two early-outs before the gradient pass, which is the filter's cost (Ruling BJ): where the band limit has closed
         // every octave, and where the ground lies BasinKm or more under its local base level — which zeroes the fade
         // whatever the land height, so it is decided before the land height is read

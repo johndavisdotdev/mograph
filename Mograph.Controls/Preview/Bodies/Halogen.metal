@@ -1029,6 +1029,11 @@ static float halEroDepthAtD(constant World& W, device const float* lakes, HalD3 
     return (d00 + (d10 - d00) * fx) * (1.f - fy) + (d01 + (d11 - d01) * fx) * fy;
 }
 
+/// Whether the erosion filter cuts this world (Ruling BO): the planet layer's switch, phys[4].z (HalogenWorld.Erosion,
+/// which the twin reads too — it places the camera), and a basin-depth plane to read the fade from. A world block with no
+/// plane (lake.w < 0) erodes nothing: full erosion is not what an unread fade means. A zeroed block is off.
+static bool halErodes(constant World& W) { return W.phys[4].z > .5f && W.lake.w >= 0; }
+
 /// The erosion delta (km) added to the base height at a unit direction q: the gradient pass, then the ladder of extruded
 /// sines laid across it. Returns a change in height, never a height — and never a rise, because (1 − cos) is one-sided,
 /// which is what makes a V-valley instead of a corrugation. Two early-outs come before the gradient pass, which is the
@@ -1037,7 +1042,7 @@ static float halEroDepthAtD(constant World& W, device const float* lakes, HalD3 
 /// Not inlined, for the same reason halHeightKmF is not.
 __attribute__((noinline)) static float halEroDelta(constant World& W, device const float* lakes, float3 q, float3 dq,
     bool anchored, float fp, float landKm) {
-    if (halEroBand(0, fp) <= 0.f) return 0.f;
+    if (!halErodes(W) || halEroBand(0, fp) <= 0.f) return 0.f;
     float depthKm = halEroDepthAt(W, lakes, q);
     if (depthKm >= halEroBasinKm) return 0.f;
     float fade = halEroFade(depthKm, landKm + W.phys[2].y + 1.f);
@@ -1054,7 +1059,7 @@ __attribute__((noinline)) static float halEroDelta(constant World& W, device con
 __attribute__((noinline)) static float halEroDeltaD(constant World& W, device const float* lakes, HalD3 dq, float fp,
     float landKm) {
     HAL_PRECISE
-    if (halEroBand(0, fp) <= 0.f) return 0.f;
+    if (!halErodes(W) || halEroBand(0, fp) <= 0.f) return 0.f;
     float3 a = W.anchor.xyz;
     float2 la = dfSqrt(dfTwoSum(1.f, W.anchor.w));
     HalD3 q = HalD3{dfAdd(dfDiv(float2(a.x, 0.f), la), dq.x), dfAdd(dfDiv(float2(a.y, 0.f), la), dq.y),

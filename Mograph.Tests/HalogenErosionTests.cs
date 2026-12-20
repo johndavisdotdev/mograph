@@ -257,6 +257,76 @@ public class HalogenErosionTests(ITestOutputHelper log)
     }
 
     [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    public void ErosionSwitch_TurnsTheFilterOff_InTheTwinAndTheShader()
+    {
+        // Ruling BO: a world-level switch, the planet layer's "erosion", that the shader's render path and the twin both
+        // honour — the twin places the camera, so a switch only the shader read would put an erosion-off camera inside
+        // eroded rock, or over it. Off, every height is the base field's to the last bit, on both sides and on both of the
+        // shader's paths. And a world block whose basin-depth plane is absent (lake.w < 0) erodes nothing either: the fade
+        // cannot be read, and full erosion is not what "no plane" means.
+        var off = W with { Erosion = 0 };
+        var rng = new Random(2468);
+        const double fp = 1e-7;
+        var qs = new List<D3>();
+        while (qs.Count < 200)
+        {
+            var q = RandomDir(rng);
+            if (HalogenTerrain.GroundAt(W, q, fp, true).ErosionKm != 0) qs.Add(q);
+        }
+        foreach (var q in qs)
+        {
+            var t = HalogenTerrain.GroundAt(off, q, fp, true);
+            Assert.Equal(0, t.ErosionKm);
+            Assert.Equal(H(q, fp, false), t.Km);
+        }
+
+        var n = qs.Count;
+        var worlds = new GpuWorld[3 * n];
+        var input = new List<System.Numerics.Vector4>();
+        var rels = new D3[n];
+        for (var i = 0; i < n; i++)
+        {
+            var cam = qs[i] * (1 + (H(qs[i], fp, true) + 1) / R);
+            worlds[i] = HalogenTerrainTests.WorldAt(cam);
+            worlds[n + i] = HalogenPack.Pack(off, 3100);
+            HalogenTerrain.AnchorInto(ref worlds[n + i], off, cam);
+            worlds[2 * n + i] = worlds[i];
+            var a = new D3(worlds[i].Anchor.X, worlds[i].Anchor.Y, worlds[i].Anchor.Z);
+            rels[i] = qs[i] * (1 + H(qs[i], fp, true) / R) - a;
+        }
+        var lakes = HalogenTerrainTests.Plane(worlds);
+        for (var i = 0; i < n; i++) worlds[2 * n + i].Lake = worlds[2 * n + i].Lake with { W = -1 };
+        // per mode (1 float, 2 df64): the on world with erosion off (the base field), then with it on; the off world and
+        // the plane-less world with it on
+        foreach (var mode in (int[])[1, 2])
+            foreach (var (world, erosion) in ((int, int)[])[(0, 1), (0, 0), (n, 0), (2 * n, 0)])
+                for (var i = 0; i < n; i++)
+                {
+                    input.Add(new((float)rels[i].X, (float)rels[i].Y, (float)rels[i].Z, (float)fp));
+                    input.Add(new(1, world + i, mode, erosion));
+                }
+        foreach (var probe in HalogenTerrainTests.Probes())
+            using (probe)
+            {
+                var h = probe.Heights(worlds, lakes, [.. input]);
+                for (var m = 0; m < 2; m++)
+                {
+                    int at = 4 * n * m, carved = 0;
+                    for (var i = 0; i < n; i++)
+                    {
+                        double bare = h[at + i], on = h[at + n + i], switchedOff = h[at + 2 * n + i], noPlane = h[at + 3 * n + i];
+                        if (on != bare) carved++;
+                        Assert.True(switchedOff == bare, $"{probe}, mode {m + 1}: the switched-off world is {(switchedOff - bare) * 1e6:0.000} mm off the base field");
+                        Assert.True(noPlane == bare, $"{probe}, mode {m + 1}: the plane-less world is {(noPlane - bare) * 1e6:0.000} mm off the base field");
+                    }
+                    log.WriteLine($" {probe}, mode {m + 1}: with the switch on, {carved} of {n} places are carved; off, and with no plane, none");
+                    Assert.True(carved > n * 9 / 10, $"{probe}: only {carved} of {n} places carved with the switch on");
+                }
+            }
+    }
+
+    [Fact]
     public void Erosion_IsAbsent_OnFlatGround_InBasins_AndAtTheFieldsFloor()
     {
         // three suppressions. The amplitude is proportional to the slope, so level ground keeps no gullies and (this is

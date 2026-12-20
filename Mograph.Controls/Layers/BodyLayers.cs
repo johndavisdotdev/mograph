@@ -124,6 +124,9 @@ public sealed class PlanetLayer : BodyLookLayer
     public double RiftKm { get; private set; } = 9;
     public double StormCover { get; private set; } = .3;
     public double StormTopKm { get; private set; } = 12;
+    /// <summary>The erosion filter's switch: 0.5 and up cuts the gullies into a halogen world's terrain (the default),
+    /// under it the terrain is the base field alone. The shader and the camera's placement both read it (Ruling BO).</summary>
+    public double Erosion { get; private set; } = 1;
 
     public override IEnumerable<LayerParam> Params()
     {
@@ -156,6 +159,7 @@ public sealed class PlanetLayer : BodyLookLayer
         yield return Mat("riftKm", "Rift depth", H, () => RiftKm, v => RiftKm = v, 0, 15, "km", "0.0");
         yield return Mat("stormCover", "Storm cover", H, () => StormCover, v => StormCover = v, 0, 1, "", "0%");
         yield return Mat("stormTopKm", "Storm top", H, () => StormTopKm, v => StormTopKm = v, 1, 30, "km", "0.0");
+        yield return Mat("erosion", "Erosion (0 off, 1 gullies)", H, () => Erosion, v => Erosion = v, 0, 1, "", "0");
         yield return Mat("seed", "Pattern", "Pattern", () => Seed, v => Seed = v, 0, 1000, "", "0.0");
     }
 }
