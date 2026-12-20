@@ -349,3 +349,26 @@ The run before this one failed a third test: the race test's floor check, under 
 - `Mograph.Controls/Animation/SceneAnimation.cs`;
 - `Mograph.Tests/CurveIndexTests.cs` (new);
 - this report.
+
+```
+$ F="FullyQualifiedName!~JuliaSolverTests&…&FullyQualifiedName!~FarFromEveryMouth_CostsLittleMoreThanNoWormhole"   # the contract's filter
+$ caffeinate -i dotnet test Mograph.Tests --no-build --artifacts-path $ART --filter "$F" --logger "console;verbosity=detailed"
+  Failed Mograph.Tests.HalogenTerrainTests.SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits [51 s]
+  Failed Mograph.Tests.HalogenErosionTests.DrainageDensity_IsMartian_AndTheFilterMovesItThere [188 ms]
+ 6 input checks in one frame at 20.1 s
+ 37 curves: 0.7 ms; 1168 curves: 0.7 ms (20,000 lookups each)
+ 29 frames: 3604 ms wall, 235 ms GPU, 3376 ms CPU: 116.4 ms a frame besides the GPU
+Total tests: 288
+     Passed: 286
+CliTests passed: 34, failed: 0
+CurveIndexTests + FrameCostTests: 5 passed
+```
+
+- **Totals:** 288 tests, 286 passed (284 before this round, plus the 2 new `CurveIndexTests`).
+- **Failures:** the 2 that fail are the known baseline reds, the two Halogen tests. There are no new reds.
+- **AppTests** are pending: they need the Metal Toolchain.
+
+**Files:**
+- `Mograph.Controls/Animation/SceneAnimation.cs`;
+- `Mograph.Tests/CurveIndexTests.cs` (new);
+- this report.
