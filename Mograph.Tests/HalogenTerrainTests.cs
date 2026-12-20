@@ -980,8 +980,12 @@ public class HalogenTerrainTests(ITestOutputHelper log)
         // eight steepest of each. Each is looked at from 1 km away, from eight directions round it, by rays coming down at
         // 0.5°, 1°, 2° and 5° onto a point 2, 10 and 30 m over its ground — grazing the walls and skimming the crests — at
         // 8K's pixel (60° over 7680 px), with the production march (Kerr's compile options, bound 3) and with the same
-        // march at bound 6, which steps half as far and refines the same way (8 bisections and a secant). They must agree
-        // on every ray: hit or miss alike, and the hits within 1 m or half a pixel at 8K there, whichever is smaller.
+        // march at bound 6, which steps half as far and refines the same way (the near-miss look, 8 bisections and a
+        // secant). They must agree on every ray: hit or miss alike, and the hits within 1 m or half a pixel at 8K there,
+        // whichever is smaller. A march at bound 0.5 (steps of twice the clearance) fails at 14 of the 16 places.
+        // What no march can follow is a field that is not continuous. Where the eroded height jumps, no slope bound holds,
+        // and a slab of ground thinner than a step, between two samples that both stand well over it, leaves nothing for a
+        // back-off to see: Random(9191)'s sixth steepest place is such a slab (task-5c-report.md §9.3).
         const double Pix8K = Math.PI / 3 / 7680, RangeKm = 1;
         const int perSeed = 8;
         double[] elevations = [.5, 1, 2, 5], overKm = [.002, .01, .03];

@@ -1346,16 +1346,36 @@ static float halClear(constant World& W, device const float* lakes, float3 o, fl
 /// clearance/L, at least half the pixel footprint pix·t, up to halMaxStepsFor(pix); the first step that ends under the terrain
 /// bisected 8 times, then a secant. Each sample's detail is faded at its own footprint. Returns whether it hit; t is the
 /// hit (or t1).
+/// <para>A step of half a pixel can pass over a crest thinner than itself, the ray in the ground only between two samples
+/// that are both above it, and come down on whatever lies behind (Ruling BX: no missed or misplaced hit). So after each step
+/// the march fits the parabola through its last three clearances; where that parabola has its lowest point between them
+/// and the point is under the ground, the march looks there too, and if the ground is there it is bisected from the sample
+/// before it. A grazed crest is near enough quadratic over three samples that the parabola finds it; elsewhere the
+/// parabola stays over the ground and the look costs nothing.</para>
 static bool halMarchN(constant World& W, device const float* lakes, float3 o, float3 d, float t0, float t1, bool anchored,
         float pix, thread float& t, thread int& steps) {
     float ta = t0, ga = halClear(W, lakes, o, d, ta, anchored, pix * ta);
     steps = 0;
     if (ga <= 0.f) { t = ta; return true; }
     int cap = halMaxStepsFor(pix);
+    float tp = ta, gp = ga;                 // the sample before ta (none yet while tp == ta)
     while (ta < t1 && steps < cap) {
         float tb = min(ta + max(ga / halSlopeBound, pix * ta * .5f), t1);
         float gb = halClear(W, lakes, o, d, tb, anchored, pix * tb);
         steps++;
+        if (gb > 0.f && tp < ta) {
+            // the parabola through (tp, gp), (ta, ga), (tb, gb): gp + (t − tp)(s1 + c(t − ta)), lowest at tv when c > 0
+            float s1 = (ga - gp) / (ta - tp), c = ((gb - ga) / (tb - ta) - s1) / (tb - tp);
+            float tv = .5f * (tp + ta) - .5f * s1 / c;
+            if (c > 0.f && tv > tp && tv < tb && gp + (tv - tp) * (s1 + c * (tv - ta)) <= 0.f) {
+                float gv = halClear(W, lakes, o, d, tv, anchored, pix * tv);
+                steps++;
+                if (gv <= 0.f) {
+                    if (tv < ta) { ta = tp; ga = gp; }
+                    tb = tv; gb = gv;
+                }
+            }
+        }
         if (gb <= 0.f) {
             for (int i = 0; i < 8; i++) {
                 float tm = .5f * (ta + tb), gm = halClear(W, lakes, o, d, tm, anchored, pix * tm);
@@ -1364,7 +1384,7 @@ static bool halMarchN(constant World& W, device const float* lakes, float3 o, fl
             t = ta + (tb - ta) * ga / (ga - gb);
             return true;
         }
-        ta = tb; ga = gb;
+        tp = ta; gp = ga; ta = tb; ga = gb;
     }
     t = t1;
     return false;
