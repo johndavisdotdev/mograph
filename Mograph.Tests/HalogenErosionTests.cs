@@ -538,8 +538,8 @@ public class HalogenErosionTests(ITestOutputHelper log)
         // A guard for the march, not a terrain statistic (the statistic against Mars is SlopeAngles_SpanMarsRange): the
         // field's steepest slope over a 100 m baseline, with the filter off and on, must stay under the slope bound the
         // march's step assumes (Ruling X). The steepest places are rare, so the sample must find the real maximum (Ruling
-        // BT). 200,000 points do not: on this seed the eroded maximum is 60.8° at 200,000 and 400,000 points and 73.0° from
-        // 600,000 on, at one place. So a million, with the maximum of each further 200,000 logged to show where it settles.
+        // BT). 200,000 points do not: on this seed the eroded maximum is 60.8° at 200,000 points, 62.8° at 400,000 and 73.0°
+        // from 600,000 on, at one place. So a million, with the maximum of each further 200,000 logged to show where it settles.
         const int points = 1_000_000;
         foreach (var erode in (bool[])[false, true])
         {
