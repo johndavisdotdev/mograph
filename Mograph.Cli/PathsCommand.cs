@@ -50,6 +50,7 @@ static class PathsCommand
             }
             layers[id] = new JsonObject { ["t"] = ts, ["x"] = xs, ["v"] = vs, ["crossed"] = crossed };
         }
+        sim.Apply(to);   // the simulation's events (crossings, horizons) go to stderr as [motion] lines, as in the app
         var root = new JsonObject { ["format"] = Format, ["fps"] = fps, ["layers"] = layers };
         var dir = Path.GetDirectoryName(Path.GetFullPath(outFile));
         if (dir is not null) Directory.CreateDirectory(dir);
