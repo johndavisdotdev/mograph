@@ -421,4 +421,102 @@ public class HalogenLakesTests(ITestOutputHelper log)
                 log.WriteLine($"{probe}: {res.Count(r => r.Z > .5f)} wet places read, {froze} render as frost");
             }
     }
+
+    // ── Task 8, Ruling DZ: a frame's ray step that ends inside the chlorine ──
+
+    /// <summary>The camera of Task 5's pose (HalogenDeterminismTests.T5Pose) in the planet's object space (planet radii),
+    /// and the direction through pixel (60, 290) of a 1920×1080 frame: a ray onto the lake whose surface it crosses
+    /// 37 km out and whose bed it meets 77 km out (the twin's march, below). That pixel is inside the red, vertically
+    /// streaked patch on the lake's left (x ≈ 25–160, y ≈ 262–318 in reports/stills/task8a-t5-metered.png).</summary>
+    static (D3 O, D3 D, double Pix, double FirstStepKm) T5Ray()
+    {
+        var (scene, _) = HalogenDeterminismTests.T5Pose();
+        var cam = scene.Camera;
+        double objR = Mograph.Controls.Layers.MeshImporter.Primitive("primitive:sphere").Positions.Max(p => p.Length());
+        var o = new D3(cam.Position.X, cam.Position.Y, cam.Position.Z) * (1 / (4 * objR));
+        var (f, rt, up) = KerrMath.Basis(cam);
+        const int Wd = 1920, Ht = 1080; const double x = 60, y = 290;
+        var tanY = Math.Tan(cam.Fov * Math.PI / 360);
+        double sx = ((x + .5) / Wd * 2 - 1) * tanY * Wd / Ht, sy = (1 - (y + .5) / Ht * 2) * tanY;
+        var d = new D3(f.X + sx * rt.X + sy * up.X, f.Y + sx * rt.Y + sy * up.Y, f.Z + sx * rt.Z + sy * up.Z).Normalized;
+        // Kerr.metal's flatTrace: the camera's first straight step is 0.05 world units (ds = clamp(0.06·0 + 0.05, ...));
+        // the planet is the unit sphere's mesh at scale 4
+        return (o, d, 2 * tanY / Ht, .05 / (4 * objR) * W.RadiusKm);
+    }
+
+    /// <summary>
+    /// Ruling DZ, the T5 lake's streaked patch. A frame traces a ray in straight steps (Kerr.metal's flatTrace: 0.05
+    /// world units first, 42.4 km at this planet's scale, then growing), and draws a halogen planet on each step's piece
+    /// with halSegHit. A ray whose first step ends after it has gone into the lake but before it reaches the bed found
+    /// the pool's surface on that step with no bed in it, so it measured the chlorine to the step's end and the shading
+    /// read the "bed" there — kilometres short, in the middle of the liquid, the ground under that point standing in
+    /// for it. The patch is those rays: its edges are where the step's end meets the surface and the bed.
+    /// <para>On one ray of the patch (T5Ray), the whole segment and the segment cut at the first step's end must give
+    /// the same surface and the same chlorine: the twin's crossing and bed (in double, its own march) fix both.</para>
+    /// </summary>
+    [Fact]
+    public void SegHit_StepEndingInTheLiquid_StillFindsTheBed()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var (o, d, pix, step) = T5Ray();
+        double R = W.RadiusKm;
+        var m = HalogenLakes.Of(W);
+        // the twin: the bed along the ray (marched, then bisected) and the lake surface the shader crosses there
+        double Clear(double km) { var p = o + d * (km / R); var r = p.Length; return (r - 1) * R - HalogenTerrain.HeightKm(W, p * (1 / r), Math.Max(pix * km / R, 1e-9)); }
+        double t = 0, g = Clear(0), bed = double.NaN;
+        while (t < 300)
+        {
+            var tn = t + Math.Max(g / 3, pix * t * .5 + 1e-4); var gn = Clear(tn);
+            if (gn <= 0) { double lo = t, hi = tn; for (var i = 0; i < 50; i++) { var mid = (lo + hi) / 2; if (Clear(mid) > 0) lo = mid; else hi = mid; } bed = lo; break; }
+            t = tn; g = gn;
+        }
+        var bq = (o + d * (bed / R)).Normalized;
+        double lat = Math.Asin(bq.Z), lon = Math.Atan2(bq.Y, bq.X); if (lon < 0) lon += 2 * Math.PI;
+        int ci = (int)(lon / (2 * Math.PI) * m.Width), cj = (int)((lat + Math.PI / 2) / Math.PI * m.Height);
+        double level = m.Level[cj * m.Width + ci];
+        double b = D3.Dot(o, d), c = D3.Dot(o, o) - Math.Pow(1 + level / R, 2);
+        var surface = (-b - Math.Sqrt(b * b - c)) * R;
+        log.WriteLine($"twin: surface {level:0.000} km crossed {surface:0.00} km out, bed {bed:0.00} km out; the first step ends {step:0.00} km out");
+        Assert.InRange(step, surface + 1, bed - 1);                      // the step ends in the liquid: the case at issue
+
+        var bodyScene = PackedScene();
+        Vector4 V(D3 v, double w) => new((float)v.X, (float)v.Y, (float)v.Z, (float)w);
+        var full = 120.0;
+        var cases = new List<Vector4>();
+        foreach (var end in new[] { full, step, .5 * (surface + bed) })
+        {
+            cases.Add(V(o, 1)); cases.Add(V(o + d * (end / R), 0)); cases.Add(V(o, pix)); cases.Add(new(0, 1, 1, 0));
+        }
+        using var p = HalogenTerrainTests.Probe.InKerrsLibrary();
+        var r = p.SegHit([bodyScene.Worlds[0], default], bodyScene.Looks, bodyScene.Lakes, [.. cases]);
+        var ends = new[] { full, step, .5 * (surface + bed) };
+        for (var k = 0; k < r.Length; k++)
+            log.WriteLine($"segment to {ends[k]:0.00} km: hit {r[k].Hit}, surface {r[k].Th * ends[k]:0.00} km out, chlorine {r[k].WetKm:0.00} km");
+        Assert.True(r[0].Hit);
+        Assert.Equal(surface, r[0].Th * full, .3);
+        Assert.Equal(bed - surface, r[0].WetKm, .5);
+        for (var k = 1; k < r.Length; k++)
+        {
+            Assert.True(r[k].Hit, $"the segment to {ends[k]:0.00} km found nothing");
+            Assert.Equal(surface, r[k].Th * ends[k], .3);
+            Assert.True(Math.Abs(r[k].WetKm - r[0].WetKm) < .5,
+                $"the segment to {ends[k]:0.00} km measured {r[k].WetKm:0.00} km of chlorine, the whole ray {r[0].WetKm:0.00}: it stopped at the step's end");
+        }
+    }
+
+    /// <summary>The default world's looks, packed as a frame packs them: a star (look 0) and the planet (look 1, world 0),
+    /// both of object radius 1, pools and storms off.</summary>
+    static (GpuWorld[] Worlds, GpuLook[] Looks, float[] Lakes) PackedScene()
+    {
+        var starMesh = new Mograph.Controls.Layers.MeshLayer(Mograph.Controls.Layers.MeshImporter.Primitive("primitive:sphere")) { Name = "Star" };
+        var planetMesh = new Mograph.Controls.Layers.MeshLayer(Mograph.Controls.Layers.MeshImporter.Primitive("primitive:sphere")) { Name = "Planet" };
+        var star = new Mograph.Controls.Layers.StarLayer { Name = "Red dwarf", TargetLayerId = starMesh.Id };
+        var pl = new Mograph.Controls.Layers.PlanetLayer { Name = "Planet look", TargetLayerId = planetMesh.Id };
+        foreach (var (id, v) in new[] { ("world", 1.0), ("radiusKm", W.RadiusKm), ("relief", W.PeakKm), ("riftKm", W.RiftKm),
+            ("seed", W.Seed), ("atmosphereKm", 100), ("clouds", 0), ("haze", 0.0), ("ozone", 0.0), ("pools", 0.0), ("stormCover", 0.0) })
+            pl.Params().First(q => q.Id == id).Set(v);
+        var meshes = new[] { starMesh, planetMesh };
+        var packed = BodyLook.Pack([star, pl], mm => Array.IndexOf(meshes, mm), meshes, _ => (Vector3.Zero, 1f));
+        return (packed.Worlds, packed.Packed, packed.Lakes);
+    }
 }

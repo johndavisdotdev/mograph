@@ -50,6 +50,23 @@ public static class HalogenLakes
         return new D3(Math.Cos(lat) * Math.Cos(lon), Math.Cos(lat) * Math.Sin(lon), Math.Sin(lat));
     }
 
+    /// <summary>The lake surface over unit direction q (km above the datum), as the shader reads it (halLevelAt, the twin):
+    /// the levels of the four cells round q, bilinear, over those of them that hold a lake; NaN where none does.</summary>
+    public static double LevelAt(Map m, D3 q)
+    {
+        int wid = m.Width, hgt = m.Height;
+        double lat = Math.Asin(Math.Clamp(q.Z, -1, 1)), lon = Math.Atan2(q.Y, q.X);
+        if (lon < 0) lon += 2 * Math.PI;
+        double x = lon * (wid / (2 * Math.PI)) - .5, y = (lat + Math.PI / 2) * (hgt / Math.PI) - .5;
+        double xf = Math.Floor(x), yf = Math.Floor(y), fx = x - xf, fy = y - yf;
+        int i0 = (((int)xf % wid) + wid) % wid, i1 = (i0 + 1) % wid;
+        int j0 = Math.Clamp((int)yf, 0, hgt - 1), j1 = Math.Clamp((int)yf + 1, 0, hgt - 1);
+        double sum = 0, ws = 0;
+        void Add(int j, int i, double w) { var v = m.Level[j * wid + i]; if (!float.IsNaN(v)) { sum += w * v; ws += w; } }
+        Add(j0, i0, (1 - fx) * (1 - fy)); Add(j0, i1, fx * (1 - fy)); Add(j1, i0, (1 - fx) * fy); Add(j1, i1, fx * fy);
+        return ws > 0 ? sum / ws : double.NaN;
+    }
+
     /// <summary>A cell's footprint, in planet radii: one cell across. The rows are <c>pi / height</c> apart everywhere,
     /// which at the usual 2:1 grid is also the width of a cell on the equator.</summary>
     public static double Footprint(int height) => Math.PI / height;

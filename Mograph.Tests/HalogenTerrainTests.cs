@@ -393,6 +393,22 @@ public class HalogenTerrainTests(ITestOutputHelper log)
             return r;
         }
 
+        /// <summary>halSegHit on one segment of a ray (halogen_seghit_probe, Bodies.metal, so Kerr's own library only; Task 8,
+        /// Ruling DZ). Per case four float4s: (a, look), (b, world), (the camera, the pixel's angle), (lo, hi, first, 0).
+        /// Out: whether it hit, th (the segment's parameter) and wet (km).</summary>
+        public (bool Hit, float Th, float WetKm)[] SegHit(GpuWorld[] worlds, GpuLook[] looks, float[] lakes, Vector4[] input)
+        {
+            int n = input.Length / 4;
+            var wb = Worlds(worlds); var ib = Floats(input); var lkb = Floats(looks); var lb = Floats(lakes.Length > 0 ? lakes : [0f]);
+            var ob = _m.Buffer(n * 16);
+            var b = _m.Begin(); b.Run("halogen_seghit_probe", n, n, wb, lkb, lb, ib, ob); b.Commit();
+            var o = MetalCompute.Ptr<Vector4>(ob);
+            var r = new (bool, float, float)[n];
+            for (var i = 0; i < n; i++) r[i] = (o[i].X > .5f, o[i].Y, o[i].Z);
+            _m.Free(wb); _m.Free(ib); _m.Free(lkb); _m.Free(lb); _m.Free(ob);
+            return r;
+        }
+
         public LightOut[] Light(GpuWorld[] worlds, GpuLook[] looks, float[] lakes, Vector4[] input)
         {
             int n = input.Length / 5;

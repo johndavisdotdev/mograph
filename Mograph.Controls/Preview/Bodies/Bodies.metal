@@ -767,7 +767,7 @@ static bool halSegHit(constant Look& L, LookBody lb, constant World& W, device c
     //     either side, so no point of the segment is deeper under a basin than that one. (It is no use on its own: for
     //     a ray that descends onto the ground the minimum is under the rock, beyond the hit and often tens of km past
     //     the lake, so the cell it reads has nothing to do with the water the ray crossed.)
-    float level = 0.f, tw = 0.f, twOut = 0.f;
+    float level = 0.f, tw = 0.f, twOut = 0.f, twExit = 0.f;
     bool pool = false;
     float probe[2] = { hit ? tau : clamp(-dot(oA, s.dn), sa, sb), clamp(-dot(oA, s.dn), sa, sb) };
     // The level a probe reads is its own cell's, but the ray crosses it somewhere else. Where that is over another lake's
@@ -793,7 +793,21 @@ static bool halSegHit(constant Look& L, LookBody lb, constant World& W, device c
         if (!crosses) continue;
         float e = max(w0, sa);                                // w0 under the start: the camera itself is in the chlorine
         if (e >= sb || (pool && e >= tw)) continue;
-        pool = true; level = lv; tw = e; twOut = min(w1, sb);
+        pool = true; level = lv; tw = e; twOut = min(w1, sb); twExit = w1;
+    }
+
+    // A frame draws a ray in straight steps (Kerr.metal's flatTrace: 0.05 world units first, then longer), and this is
+    // called on each step's piece. A step that ends after the ray has gone into the chlorine but before it has reached
+    // the bed has no bed in it, yet its piece is where the surface is drawn and the ray's light ends. So the bed is looked
+    // for past the step, along the same straight line, as far as the ray stays in the chlorine (and in the shell, and
+    // over its rock floor). Without it the chlorine was measured to the step's end and the shading read the ground under
+    // that point, in the middle of the liquid, for the bed: Task 5's lake had a patch of it (Task 8, Ruling DZ), shallow
+    // and streaked with the strata of whatever wall stood under the step's end, edged by the step's sphere.
+    if (pool && !hit && twExit > sb && tw < sb) {
+        float sEnd = min(twExit, s.s0 + t1 * s.dl);
+        if (lkSphere(o, d, sh.x, f0, f1) && f1 > tb) sEnd = min(sEnd, s.s0 + max(f0, tb) * s.dl);
+        float bed = sEnd;
+        twOut = sEnd > sb && halMarch(W, lakes, s.ov, s.dn, sb, sEnd, s.anchored, X.pix, bed) ? bed : sEnd;
     }
 
     // The ground wins only where it stands above the pool along the ray: a hit before the crossing is dry land in front
@@ -1701,6 +1715,26 @@ kernel void halogen_pool_view_probe(constant int& n [[buffer(0)]], constant Worl
     out[4 * i + 1] = float4(Ls, 0.f);
     out[4 * i + 2] = float4(cs, 0.f);
     out[4 * i + 3] = float4(bare, 0.f);
+}
+
+/// Task 8 (Ruling DZ): halSegHit on one segment of a ray, as a frame's piece calls it, the look's body at rest with its
+/// object space the world's (look space is world over the look's radius). Per case four float4s: (a, look), (b, world),
+/// (the camera, the pixel's angle), (lo, hi, 1 when a is the camera's own first step, 0). Out one: (1 on a hit, th, wet
+/// km, 0).
+kernel void halogen_seghit_probe(constant int& n [[buffer(0)]], constant World* worlds [[buffer(1)]],
+    constant Look* looks [[buffer(2)]], device const float* lakes [[buffer(3)]], device const float4* in [[buffer(4)]],
+    device float4* out [[buffer(5)]], uint i [[thread_position_in_grid]]) {
+    if (int(i) >= n) return;
+    float4 a = in[4 * i], b = in[4 * i + 1], c = in[4 * i + 2], e = in[4 * i + 3];
+    constant Look& L = looks[int(a.w)];
+    constant World& W = worlds[int(b.w)];
+    LookBody lb;
+    lb.w2o = float4x4(float4(1, 0, 0, 0), float4(0, 1, 0, 0), float4(0, 0, 1, 0), float4(0, 0, 0, 1)); lb.o2w = lb.w2o;
+    lb.c = 0.f; lb.rad = L.a.x;
+    LookCtx X; X.cam = c.xyz; X.pix = c.w; X.time = 0.f; X.gid = uint2(0); X.first = e.z > .5f;
+    float th = 0.f, wet = 0.f;
+    bool hit = halSegHit(L, lb, W, lakes, a.xyz, b.xyz, e.x, e.y, X, th, wet);
+    out[i] = float4(hit ? 1.f : 0.f, th, wet, 0.f);
 }
 
 /// Task 8a: a camera ray's linear radiance over a halogen planet's terrain (Ruling DA: before any exposure, tone map or

@@ -24,6 +24,8 @@ public class HalogenFlightTests(ITestOutputHelper log)
 
     static readonly (double, double)[] Massif = [(-13.33048, 8.80182), (-13.26266, 8.86233), (-13.28770, 8.94055)];
     static readonly (double, double)[] Pass = [(-13.73538, 8.18291), (-13.50318, 8.13620)];
+    /// <summary>Across the frost of the 16.81 km frozen lake, west of the massif (30 km).</summary>
+    static readonly (double, double)[] FrozenLake = [(-13.51653, 7.02093), (-13.58489, 7.28146), (-13.55159, 7.54230)];
 
     static double Twin(D3 q) => HalogenTerrain.HeightKm(W, q.Normalized, Fp);
     static D3 Q((double Lat, double Lon) p)
@@ -65,6 +67,35 @@ public class HalogenFlightTests(ITestOutputHelper log)
                 $"altitude {low:0.000}–{top:0.000} km; median clearance under the path {under.Order().ElementAt(under.Count / 2) * 1000:0} m");
             Assert.True(worst >= .3 - 1e-9, $"{name}: {worst * 1000:0} m over the twin at t = {at / 20.0:0.00} s, {off:+0.00;-0.00} km off the path; the clearance is 300 m");
         }
+    }
+
+    /// <summary>A route over the frozen lake itself: its frost stands at 16.81 km over rock 10–14 km down, so a path that
+    /// kept its clearance over the rock alone would fly at the cruise height, 16 km, inside the frost. The path must
+    /// keep the clearance over the lake's surface (the lake map's level, as the shader reads it: HalogenLakes.LevelAt)
+    /// as well as over the rock, across the 2 km swath.</summary>
+    [Fact]
+    public void ClearsTheLakesToo()
+    {
+        var path = HalogenFlight.Plan(W, FrozenLake, cruiseKm: 16, clearanceKm: .3, seconds: 60, sampleHz: 20);
+        var m = HalogenLakes.Of(W);
+        double worst = double.MaxValue, top = 0; var wet = 0;
+        foreach (var s in path.Samples)
+        {
+            var q = s.Position.Normalized; var alt = Alt(s.Position);
+            var side = D3.Cross(q, s.Forward).Normalized;
+            for (var u = -2.0; u <= 2.0 + 1e-9; u += .25)
+            {
+                var qu = (q + side * (u / R)).Normalized;
+                var level = HalogenLakes.LevelAt(m, qu);
+                if (!double.IsNaN(level)) wet++;
+                var surface = Math.Max(Twin(qu), double.IsNaN(level) ? double.MinValue : level);
+                worst = Math.Min(worst, alt - surface);
+            }
+            top = Math.Max(top, alt);
+        }
+        log.WriteLine($"frozen lake: {wet} of {path.Samples.Count * 17} swath points over the lake; lowest clearance over rock or lake {worst * 1000:0} m; top {top:0.000} km");
+        Assert.True(wet > path.Samples.Count * 17 / 2, "the route is not over the lake");
+        Assert.True(worst >= .3 - 1e-9, $"{worst * 1000:0} m over the lake's surface or the rock; the clearance is 300 m");
     }
 
     /// <summary>The brief: the speed varies by at most 5%, and the acceleration — the second difference of the 20 Hz
