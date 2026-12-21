@@ -166,6 +166,8 @@ class MeterTests(unittest.TestCase):
         tl = {"star": 274.0}
         self.assertAlmostEqual(m.stats(lums, "orbit", 274.0, tl)["target"], m.CAP)   # after the star's fade: CAP again
         self.assertGreater(m.stats(lums, "orbit", 273.9, tl)["target"], 15)
+        lit = [1e-9] * 4700 + [2e-3] * 100                                          # a sunlit planet in the frame: CAP
+        self.assertAlmostEqual(m.stats(lit, "orbit", 7.0, tl)["target"], m.CAP)
 
     def test_keys_of_a_time_mapped_take_land_on_film_time(self):
         # take seconds 0..4 over film -100..-60 (x10) then 1:1 from take 4 = film 4 (a jump the map does not have, but

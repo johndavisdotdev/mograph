@@ -49,6 +49,7 @@ EXPO_MIN_BY_CAMERA = {"hole": 17.27 - 42}
 # Ruling O10 (RHI-2166): the orbit take opens on empty starfield (John: "2 seconds of empty, starfield space"), so its
 # camera may open past the low pass's +6.5, up to the camera's own limit; every other camera keeps CAP
 CAP_BY_CAMERA = {"orbit": EXPO_MAX}
+STARLIGHT = 1e-6                        # a frame whose brightest 0.5 % is below this holds only starlight (the star layer is 3.5e-7)
 CAP_UNTIL = {"orbit": "star"}           # the lifted cap holds until the star's placeholder fade (a timeline beat, film = take
                                         # there); after it the frame is black, and the AE must not open on nothing
 ALL_PROBES = tuple(sorted({e for ps in (PROBES, *PROBES_BY_CAMERA.values()) for e in ps}, reverse=True))
@@ -120,7 +121,10 @@ def quantile(sorted_vals, q):
 
 def probes_for(camera): return PROBES_BY_CAMERA.get(camera, PROBES)
 def expo_min(camera): return EXPO_MIN_BY_CAMERA.get(camera, EXPO_MIN)
-def cap(camera, t=None, timeline=None):
+def cap(camera, t=None, timeline=None, p_hl=None):
+    """The camera's most open exposure: CAP; for the orbit (Ruling O10) EXPO_MAX on a frame of starlight alone (nothing
+    lit in it), before the star's placeholder fade."""
+    if p_hl is not None and p_hl >= STARLIGHT: return CAP
     until = CAP_UNTIL.get(camera)
     if isinstance(until, str): until = (timeline or {}).get(until)
     if t is not None and until is not None and t >= until: return CAP
@@ -137,7 +141,7 @@ def stats(lums, camera=None, t=None, timeline=None):
     logavg = math.exp(sum(math.log(v + EPS) for v in s) / len(s))
     e_key = math.log2(KEY / (0.9 * logavg))
     e_hl = math.log2(HL_LEVEL / (0.9 * max(p_hl, 1e-30)))
-    return {"logavg": logavg, "p99.5": p_hl, "e_key": e_key, "e_hl": e_hl, "target": clamp(min(e_hl, cap(camera, t, timeline)), camera)}
+    return {"logavg": logavg, "p99.5": p_hl, "e_key": e_key, "e_hl": e_hl, "target": clamp(min(e_hl, cap(camera, t, timeline, p_hl)), camera)}
 
 
 def target(lums, camera=None):
