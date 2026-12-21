@@ -158,5 +158,24 @@ class MeterTests(unittest.TestCase):
         self.assertEqual([k["v"] for k in by["exposure.surface"]], [3.0, 4.0])
         self.assertEqual([k["v"] for k in by["exposure.orbit"]], [6.5])
 
+    def test_the_orbit_opens_past_the_cap_on_an_empty_starfield(self):
+        # Ruling O10: a starfield-only frame (p99.5 tiny) meters far past +6.5 for the orbit, and to CAP for the others
+        lums = [1e-9] * 4800
+        self.assertGreater(m.target(lums, "orbit"), 15)
+        self.assertAlmostEqual(m.target(lums, "surface"), m.CAP)
+        tl = {"star": 274.0}
+        self.assertAlmostEqual(m.stats(lums, "orbit", 274.0, tl)["target"], m.CAP)   # after the star's fade: CAP again
+        self.assertGreater(m.stats(lums, "orbit", 273.9, tl)["target"], 15)
+
+    def test_keys_of_a_time_mapped_take_land_on_film_time(self):
+        # take seconds 0..4 over film -100..-60 (x10) then 1:1 from take 4 = film 4 (a jump the map does not have, but
+        # the interpolation only reads the frames it is given)
+        frames = [[k / 3, -100 + 10 * k / 3] for k in range(13)] + [[4 + k / 3, 4 + k / 3] for k in range(1, 7)]
+        keys = [{"t": 0.0, "v": 1.0, "interp": "linear"}, {"t": 1.5, "v": 2.0, "interp": "linear"}, {"t": 5.0, "v": 3.0, "interp": "linear"}]
+        out = m.film_keys(keys, frames)
+        self.assertEqual([k["t"] for k in out], [-100.0, -85.0, 5.0])
+        self.assertEqual([k["v"] for k in out], [1.0, 2.0, 3.0])
+        self.assertEqual(m.film_keys([{"t": 7.5, "v": 1.0}], frames)[0]["t"], 7.5)      # past the last frame: film speed
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

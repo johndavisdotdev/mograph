@@ -10,7 +10,9 @@ out and one meter per camera.
   python3 -I films/gargantua/meter_ae.py keep OLD.json [ID,ID]
       copies every camera's exposure.<id> keys from OLD (a metered project) into gargantua-v2.json, except the cameras
       named: after make_v2.py re-blocks only those (RHI-2166: the orbit), the others keep their meter.
-  python3 -I films/gargantua/meter_ae.py meter ROOT
+  python3 -I films/gargantua/meter_ae.py meter ROOT [ID,ID]
+      (with ids: only those cameras are metered, the others' keys are left as they are; a take with a time map, its
+      ROOT/probe<e>/<id>.timemap.json beside the frames, is metered on its take clock: Ruling O10)
       reads ROOT/probe{e}/<id>/frames/*.png (rendered by `mograph takes … --fps 3`), merges the three probes into
       scene luminance per pixel, meters each frame, lags the result like a camera's auto-exposure and writes the
       exposure.<id> keys (linear, 15 fps) into gargantua-v2.json; every intermediate goes to meter/ae.json.
@@ -44,6 +46,11 @@ EXPO_MIN, EXPO_MAX = 17.27 - 30, 17.27 + 7
 # and a lower floor; every other camera keeps PROBES and EXPO_MIN.
 PROBES_BY_CAMERA = {"hole": (14, 1, -12, -24)}
 EXPO_MIN_BY_CAMERA = {"hole": 17.27 - 42}
+# Ruling O10 (RHI-2166): the orbit take opens on empty starfield (John: "2 seconds of empty, starfield space"), so its
+# camera may open past the low pass's +6.5, up to the camera's own limit; every other camera keeps CAP
+CAP_BY_CAMERA = {"orbit": EXPO_MAX}
+CAP_UNTIL = {"orbit": "star"}           # the lifted cap holds until the star's placeholder fade (a timeline beat, film = take
+                                        # there); after it the frame is black, and the AE must not open on nothing
 ALL_PROBES = tuple(sorted({e for ps in (PROBES, *PROBES_BY_CAMERA.values()) for e in ps}, reverse=True))
 TAU_OPEN, TAU_CLOSE = 1.0, 0.33        # s: opens at about 1 s; closes about 3x faster to protect highlights
 KEY, HL_FRAC, HL_LEVEL, CAP = 0.18, 0.005, 4, 6.5
@@ -113,19 +120,24 @@ def quantile(sorted_vals, q):
 
 def probes_for(camera): return PROBES_BY_CAMERA.get(camera, PROBES)
 def expo_min(camera): return EXPO_MIN_BY_CAMERA.get(camera, EXPO_MIN)
+def cap(camera, t=None, timeline=None):
+    until = CAP_UNTIL.get(camera)
+    if isinstance(until, str): until = (timeline or {}).get(until)
+    if t is not None and until is not None and t >= until: return CAP
+    return CAP_BY_CAMERA.get(camera, CAP)
 
 
 def clamp(e, camera=None): return min(max(e, expo_min(camera)), EXPO_MAX)
 
 
-def stats(lums, camera=None):
+def stats(lums, camera=None, t=None, timeline=None):
     """The meter's readings for one frame: log-average, p99.5, e_key, e_hl and the target."""
     s = sorted(lums)
     p_hl = quantile(s, 1 - HL_FRAC)
     logavg = math.exp(sum(math.log(v + EPS) for v in s) / len(s))
     e_key = math.log2(KEY / (0.9 * logavg))
     e_hl = math.log2(HL_LEVEL / (0.9 * max(p_hl, 1e-30)))
-    return {"logavg": logavg, "p99.5": p_hl, "e_key": e_key, "e_hl": e_hl, "target": clamp(min(e_hl, CAP), camera)}
+    return {"logavg": logavg, "p99.5": p_hl, "e_key": e_key, "e_hl": e_hl, "target": clamp(min(e_hl, cap(camera, t, timeline)), camera)}
 
 
 def target(lums, camera=None):
@@ -186,6 +198,19 @@ def camera_keys(camera, times, targets, split, end):
     return keys
 
 
+def film_keys(keys, frames):
+    """Ruling O10: a time-mapped take (a time-lapse) is metered and lagged on its own take clock, frame by frame; its keys
+    then go to the film times those take times show, read from the take's <camera>.timemap.json frames [take, film]
+    (linear between them)."""
+    ts = [f[0] for f in frames]
+    fs = [f[1] for f in frames]
+    def film(t):                                         # past either end of the frames, at film speed
+        if t > ts[-1]: return fs[-1] + (t - ts[-1])
+        if t < ts[0]: return fs[0] + (t - ts[0])
+        return _interp(ts, fs, t)
+    return [dict(k, t=round(film(k["t"]), 6)) for k in keys]
+
+
 def probe_project(proj, e):
     """A copy of the project with scene.exposure and every exposure / exposure.<id> curve held at e."""
     p = copy.deepcopy(proj)
@@ -234,11 +259,13 @@ def decode(frames_dir, start, count, w, h):
     return [a[i * per:(i + 1) * per] for i in range(count)]
 
 
-def meter(root):
+def meter(root, only=None):
     proj = json.load(open(PROJECT))
     split, end = proj["timeline"]["split"], proj["timeline"]["end"]
     sizes = set()
-    for e in ALL_PROBES:
+    # the probes the metered cameras use (with ids given, only theirs need be on disk)
+    used = ALL_PROBES if not only else tuple(sorted({e for c in only for e in probes_for(c)}, reverse=True))
+    for e in used:
         man = json.load(open(os.path.join(root, f"probe{e}", "takes.json")))
         if man["fps"] != FPS_PROBE: raise SystemExit(f"probe{e} is at {man['fps']} fps, not {FPS_PROBE}")
         sizes.add((man["width"], man["height"]))
@@ -252,6 +279,8 @@ def meter(root):
           "TAU_CLOSE": TAU_CLOSE, "KEY": KEY, "HL_FRAC": HL_FRAC, "HL_LEVEL": HL_LEVEL, "CAP": CAP, "CLIP": CLIP},
           "cameras": {}}
     for cid in proj["cameras"]:
+        if only and cid not in only:
+            continue
         first = math.ceil(meter_from(cid, split) * FPS_PROBE - 1e-9)
         probes = probes_for(cid)
         dirs = {e: os.path.join(root, f"probe{e}", cid, "frames") for e in probes}
@@ -265,13 +294,22 @@ def meter(root):
         for i in range(count):
             frame = {e: px[e][i] for e in probes}
             lums = merge(frame)
-            s = stats(lums, cid)
+            s = stats(lums, cid, (first + i) / FPS_PROBE, proj["timeline"])
             low = frame[min(probes)]
             clipped = sum(1 for j in range(0, len(low), 3) if low[j] >= thr or low[j + 1] >= thr or low[j + 2] >= thr)
             rows["t"].append((first + i) / FPS_PROBE)
             for k in ("logavg", "p99.5", "e_key", "e_hl", "target"): rows[k].append(s[k])
             rows["clipped"].append(clipped / (w * h))
-        keys = camera_keys(cid, rows["t"], rows["target"], split, end)
+        # a time-mapped take (Ruling O10): the AE runs on take time, then the keys move to film time
+        tm_path = os.path.join(root, f"probe{probes[0]}", f"{cid}.timemap.json")
+        frames = None
+        if os.path.exists(tm_path):
+            with open(tm_path) as fh:
+                frames = json.load(fh)["frames"]
+        take_end = end if frames is None else end - (frames[-1][1] - frames[-1][0])
+        keys = camera_keys(cid, rows["t"], rows["target"], split, take_end)
+        if frames is not None:
+            keys = film_keys(keys, frames)
         curves[f"exposure.{cid}"]["keys"] = keys
         rows["keys_t"] = [k["t"] for k in keys]; rows["keys_v"] = [k["v"] for k in keys]
         ae["cameras"][cid] = rows
@@ -301,6 +339,7 @@ def keep_exposure(proj, old, skip):
 if __name__ == "__main__":
     if sys.argv[1:] == ["probes"]: write_probes()
     elif len(sys.argv) == 3 and sys.argv[1] == "meter": meter(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == "meter": meter(sys.argv[2], tuple(sys.argv[3].split(",")))
     elif len(sys.argv) >= 3 and sys.argv[1] == "keep":
         # meter_ae.py keep OLD.json [ID,ID]: keep every camera's metered exposure from OLD but those named
         with open(PROJECT) as fh:
@@ -310,4 +349,4 @@ if __name__ == "__main__":
         kept = keep_exposure(proj, old, tuple(sys.argv[3].split(",")) if len(sys.argv) > 3 else ())
         _dump(proj, PROJECT)
         print("kept the metered exposure of " + ", ".join(kept), file=sys.stderr)
-    else: raise SystemExit("usage: meter_ae.py probes | meter ROOT | keep OLD.json [ID,ID]")
+    else: raise SystemExit("usage: meter_ae.py probes | meter ROOT [ID,ID] | keep OLD.json [ID,ID]")
