@@ -56,15 +56,6 @@ static partial class RenderCommands
             Console.Error.WriteLine($"[solve] {clock.Elapsed.TotalSeconds:0.0} s: {r.Message.Replace("\n", "\n[solve] ")}");
             if (r.Solved!.Crashed) Console.Error.WriteLine($"[solve] WARNING: the solve stopped early, at film time {r.Solved.EndT / scene.LightSpeed:0.##} s; later frames show the bodies coasting on its last state");
         }
-        // the Keystone swarm (RHI-2147): its craft's worldlines, run once and cached, drawn in every frame
-        if (scene.Layers.Items.OfType<Mograph.Controls.Layers.SwarmLayer>().FirstOrDefault(l => l.Visible) is { } swarm)
-        {
-            var clock = Stopwatch.StartNew();
-            var key = Mograph.Controls.Swarm.SwarmRuntime.InputsKey(System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!, swarm);
-            scene.Swarm = Mograph.Controls.Swarm.SwarmRuntime.Build(sim, swarm, key, Environment.GetEnvironmentVariable("MOGRAPH_SWARM_CACHE") ?? Mograph.Controls.Swarm.SwarmRuntime.DefaultCacheDir);
-            var t = scene.Swarm.Tracks;
-            Console.Error.WriteLine($"[swarm] {scene.Swarm.Crafts.Count} craft, {t.Captured.Count} captured; tracks {(t.FromCache ? "from the cache" : $"run in {t.RunSeconds:0} s")} ({clock.Elapsed.TotalSeconds:0.0} s)");
-        }
         return (s, sim);
     }
 
