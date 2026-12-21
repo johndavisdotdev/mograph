@@ -190,6 +190,15 @@ public sealed class Dynamics : Relativity.IMotion
     }
 
     readonly bool _endsAtHorizon;
+    double[]? _endedArr;
+    double[] _ended => _endedArr ??= Enumerable.Repeat(double.NaN, _b.Length).ToArray();
+    /// <summary>A state no body can have: not finite, or a coordinate speed past 10 c (Kerr–Schild speeds pass 1 only
+    /// near horizons, and by little).</summary>
+    bool Broken(int i) => !double.IsFinite(_x[i].X + _x[i].Y + _x[i].Z + _u[i].X + _u[i].Y + _u[i].Z) || _u[i].Length > 10;
+
+    /// <summary>The film time a body's worldline ended because its state stopped being finite (a crossing of a throat that
+    /// is pinching off), or null.</summary>
+    public double? EndedAt(int body) => _endedArr is { } e && !double.IsNaN(e[body]) ? e[body] : null;
     public double LightSpeed => _c;
     public int Count => _b.Length;
     public int IndexOf(string id) => Array.FindIndex(_b, b => b.Id == id);
@@ -646,6 +655,7 @@ public sealed class Dynamics : Relativity.IMotion
         for (var i = 0; i < _b.Length; i++)
         {
             if (!Moves(i)) continue;
+            if (Broken(i)) continue;   // (it ends at the step's end)
             // near and inside a mouth: a fraction of the way to its surface, and of the shell
             for (var w = 0; w < _w.Length && i < _nb; w++)
                 for (var sd = 0; sd < 2; sd++)
@@ -762,6 +772,14 @@ public sealed class Dynamics : Relativity.IMotion
             CrossDisc(i, x0, T + h);
             if (i >= _nb) continue;                         // a mouth's clock is kept below
             if (after is not null && AtMouths(i, x0[i], u0[i], after, T, h)) continue;
+            if (Broken(i))
+            {
+                // the step through a throat gave no state a body can have (it is pinching off as the body crosses: no
+                // finite state, or a coordinate speed past 10 c): the worldline ends where the step began, as at a singularity
+                _x[i] = x0[i]; _u[i] = default; _stopped[i] = true; _ended[i] = (T + h) / _c;
+                Events.Add($"{_b[i].Name}'s worldline ends at film time {(T + h) / _c:0.###} s: its crossing of a throat gave no state a body can have.");
+                continue;
+            }
             var g = Metric(i, _x[i], T + h);
             var nn = Norm(g, _u[i]);
             _tau[i] += Math.Sqrt(Math.Max(-nn, 0)) * h;

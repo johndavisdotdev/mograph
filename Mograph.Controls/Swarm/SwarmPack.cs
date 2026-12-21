@@ -307,7 +307,7 @@ public static class SwarmPack
             var toCam = Vector3.Normalize((camera - st.X).ToVector3());
             var J = Intensity(a, cr, cs.Ch, E, sun, toCam, plumeJ0, paintL);
             if (J.X + J.Y + J.Z <= 0) continue;
-            var t1 = Math.Min(tr0 + .05, tr.SwallowedAt(cr.Id) ?? double.MaxValue); var t0 = Math.Max(tr0 - Window, tr.TFree);
+            var t1 = Math.Min(tr0 + .05, tr.GoneAt(cr.Id) ?? double.MaxValue); var t0 = Math.Max(tr0 - Window, tr.TFree);
             if (t1 < t0) continue;
             // times are from the film time (the kernel's ray times are), so float keeps them to a microsecond
             Vector4[] track; var info = new Vector4(0, 1, (float)(t0 - t), SwarmTracks.Rate);

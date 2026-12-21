@@ -24,16 +24,20 @@ public readonly record struct SwarmWindow(double TFree, double TEnd);
 public sealed class SwarmTracks
 {
     public const int Rate = Dynamics.Rate, Batch = 64;
-    const int Magic = 0x4B535731;   // "KSW1"
+    const int Magic = 0x4B535732;   // "KSW2"
 
     public double TFree { get; private init; }
     public double TEnd { get; private init; }
     readonly D3[] _station;
     readonly float[] _data;          // [craft][sample][6]: offset from the station, velocity
     readonly int[] _gone;            // first sample at which the craft has gone (int.MaxValue: never)
+    byte[] _why = [];                // why it went: 1 across the hole's horizon, 2 its worldline ended in a pinching throat
     readonly int _n;                 // samples per craft
     readonly Func<int, double, D3>? _thrust;
+    /// <summary>The craft that crossed the hole's horizon.</summary>
     public IReadOnlyList<int> Captured { get; private init; } = [];
+    /// <summary>The craft whose worldlines ended in the throat as it pinched off (no state a body can have past it).</summary>
+    public IReadOnlyList<int> EndedInThroat { get; private init; } = [];
     /// <summary>How long the run took (s), 0 when it was read from the cache; and whether it was.</summary>
     public double RunSeconds { get; private init; }
     public bool FromCache { get; private init; }
@@ -47,7 +51,9 @@ public sealed class SwarmTracks
     public int Count => _station.Length;
 
     /// <summary>The film time a craft crossed the horizon, or null.</summary>
-    public double? SwallowedAt(int craft) => _gone[craft] == int.MaxValue ? null : TFree + (double)_gone[craft] / Rate;
+    public double? SwallowedAt(int craft) => _gone[craft] == int.MaxValue || _why.Length > 0 && _why[craft] != 1 ? null : TFree + (double)_gone[craft] / Rate;
+    /// <summary>The film time a craft went (horizon or throat), or null.</summary>
+    public double? GoneAt(int craft) => _gone[craft] == int.MaxValue ? null : TFree + (double)_gone[craft] / Rate;
 
     public CraftSample At(int craft, double t)
     {
@@ -152,7 +158,7 @@ public sealed class SwarmTracks
         // itself on a read past what it has, and is not safe to extend from several threads)
         foreach (var b in bodies) if (main.IndexOf(b.Id) is var bi0 and >= 0) main.At(bi0, t0 + (double)(n - 1) / Rate);
         var data = new float[(long)crafts.Count * n * 6];
-        var gone = Enumerable.Repeat(int.MaxValue, crafts.Count).ToArray();
+        var gone = Enumerable.Repeat(int.MaxValue, crafts.Count).ToArray(); var why = new byte[crafts.Count];
         var batches = (crafts.Count + Batch - 1) / Batch; var done = 0; var drift = 0.0;
         var events = new List<string>();
         var holeIds = massive.Where(b => b.At(0).Radius <= 2 * b.At(0).Mass && b.At(0).Mass > 0).Select(b => b.Id).ToList();
@@ -183,7 +189,9 @@ public sealed class SwarmTracks
                     var o = ((long)k * n + s) * 6; var d = b.X - station[k];
                     data[o] = (float)d.X; data[o + 1] = (float)d.Y; data[o + 2] = (float)d.Z;
                     data[o + 3] = (float)b.V.X; data[o + 4] = (float)b.V.Y; data[o + 5] = (float)b.V.Z;
-                    if (b.Swallowed && gone[k] == int.MaxValue) gone[k] = s;
+                    // gone: across the horizon, or ended in a pinching throat (the run's times are from t0)
+                    if (gone[k] == int.MaxValue && b.Swallowed) { gone[k] = s; why[k] = 1; }
+                    else if (gone[k] == int.MaxValue && dyn.EndedAt(first + k - lo) is { } te && te <= tt + 1e-9) { gone[k] = s; why[k] = 2; }
                 }
             }
             // the hole in this run against the scene's own simulation
@@ -191,6 +199,8 @@ public sealed class SwarmTracks
             foreach (var id in holeIds)
                 for (var s = 0; s < n; s += Rate / 8)
                     dmax = Math.Max(dmax, (dyn.At(dyn.IndexOf(id), (double)s / Rate).X - main.At(main.IndexOf(id), t0 + (double)s / Rate).X).Length);
+            if (bi == only && Environment.GetEnvironmentVariable("MOGRAPH_SWARM_DIAG") is { Length: > 0 })
+                { var ev = dyn.Events; var f0 = ev.FindIndex(e => e.Contains("NaN")); foreach (var e in ev.Skip(Math.Max(0, f0 - 12)).Take(16)) Console.Error.WriteLine("[swarm diag event] " + e); } Console.Error.WriteLine($"[swarm diag] stalled {dyn.Stalled}");
             if ((bi == 0 || bi == only) && Environment.GetEnvironmentVariable("MOGRAPH_SWARM_DIAG") is { Length: > 0 })
                 foreach (var id in holeIds)
                     foreach (var tt in new[] { 0, .5, .8, .9, 1.0, 1.004, 1.01, 1.02, 1.05, 1.1, 1.2, 1.5, 2, 3, 4, 5, 6 })
@@ -201,6 +211,7 @@ public sealed class SwarmTracks
             lock (events)
             {
                 drift = Math.Max(drift, dmax);
+                events.Add($"batch {bi} (craft {lo}–{hi - 1}): the hole within {dmax:0.###} units of the scene's own path");
                 if (dyn.Stalled) events.Add($"batch {bi} (craft {lo}–{hi - 1}) stalled: " + dyn.Events.LastOrDefault(e => e.Contains("stalled")));
                 if (bi == 0) events.AddRange(dyn.Events.Where(e => !e.StartsWith("craft", StringComparison.Ordinal)));
                 events.AddRange(dyn.Events.Where(e => e.StartsWith("craft", StringComparison.Ordinal)));
@@ -209,8 +220,8 @@ public sealed class SwarmTracks
         });
         var tracks = new SwarmTracks(station, data, gone, n, thrust)
         {
-            TFree = t0, TEnd = t0 + (double)(n - 1) / Rate, Captured = [.. Enumerable.Range(0, crafts.Count).Where(k => gone[k] != int.MaxValue)],
-            RunSeconds = sw.Elapsed.TotalSeconds, HoleDrift = drift,
+            TFree = t0, TEnd = t0 + (double)(n - 1) / Rate, Captured = [.. Enumerable.Range(0, crafts.Count).Where(k => why[k] == 1)],
+            EndedInThroat = [.. Enumerable.Range(0, crafts.Count).Where(k => why[k] == 2)], RunSeconds = sw.Elapsed.TotalSeconds, HoleDrift = drift, _why = why,
         };
         tracks.Events.AddRange(events);
         if (path is not null)
@@ -221,6 +232,7 @@ public sealed class SwarmTracks
             {
                 f.Write(Magic); f.Write(crafts.Count); f.Write(n); f.Write(t0); f.Write(drift);
                 foreach (var g in gone) f.Write(g);
+                f.Write(why);
                 f.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()));
             }
             File.Move(tmp, path, true);
@@ -234,13 +246,14 @@ public sealed class SwarmTracks
         if (f.ReadInt32() != Magic || f.ReadInt32() != station.Length || f.ReadInt32() != n || f.ReadDouble() != t0) throw new InvalidDataException("not this run");
         var drift = f.ReadDouble();
         var gone = new int[station.Length]; for (var i = 0; i < gone.Length; i++) gone[i] = f.ReadInt32();
+        var why = f.ReadBytes(station.Length);
         var data = new float[(long)station.Length * n * 6];
         var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan());
         f.BaseStream.ReadExactly(bytes);
         return new SwarmTracks(station, data, gone, n, thrust)
         {
-            TFree = t0, TEnd = t0 + (double)(n - 1) / Rate, Captured = [.. Enumerable.Range(0, station.Length).Where(k => gone[k] != int.MaxValue)],
-            FromCache = true, HoleDrift = drift,
+            TFree = t0, TEnd = t0 + (double)(n - 1) / Rate, Captured = [.. Enumerable.Range(0, station.Length).Where(k => why[k] == 1)],
+            EndedInThroat = [.. Enumerable.Range(0, station.Length).Where(k => why[k] == 2)], FromCache = true, HoleDrift = drift, _why = why,
         };
     }
 }

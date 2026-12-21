@@ -17,7 +17,7 @@ public sealed class SwarmRuntime
     public const double MetresPerUnit = 847_500;
     /// <summary>Bump when the craft's physics changes (Dynamics, SwarmTracks, SwarmPlan): the cache key holds it in place of
     /// the build's id, so a rebuild for rendering does not run 3,000 geodesics again (Ruling 22).</summary>
-    public const int PhysicsVersion = 3;
+    public const int PhysicsVersion = 5;
 
     public required SwarmLayer Layer { get; init; }
     public required KeystoneAsset Asset { get; init; }
@@ -27,15 +27,16 @@ public sealed class SwarmRuntime
     /// <summary>The wormhole the crews sit on, at a film time, as the simulation has it (mouths, throat, flux masses).</summary>
     public required Func<double, WormholeState> WormAt { get; init; }
 
-    /// <summary>The key of the craft run's inputs: the project with its cameras and camera curves left out (they do not
-    /// move a craft), the swarm layer's parameters and the physics version.</summary>
+    /// <summary>The key of the craft run's inputs: the project with its cameras, camera curves and exposures left out (they
+    /// do not move a craft), the swarm layer's parameters and the physics version.</summary>
     public static string InputsKey(JsonNode project, SwarmLayer l)
     {
         var p = project.DeepClone().AsObject();
         p.Remove("cameras"); p.Remove("camera"); p.Remove("saved"); p.Remove("timeline");
+        if (p["scene"] is JsonObject sc) sc.Remove("exposure");   // (the meter's probe projects differ only in exposure)
         if (p["animation"]?["curves"] is JsonArray curves)
             for (var i = curves.Count - 1; i >= 0; i--)
-                if ((string?)curves[i]?["id"] is { } id && (id.StartsWith("cam.", StringComparison.Ordinal) || id.StartsWith("exposure.", StringComparison.Ordinal))) curves.RemoveAt(i);
+                if ((string?)curves[i]?["id"] is { } id && (id.StartsWith("cam.", StringComparison.Ordinal) || id == "exposure" || id.StartsWith("exposure.", StringComparison.Ordinal))) curves.RemoveAt(i);
         var sb = new StringBuilder();
         sb.Append(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(p.ToJsonString())))).Append('|').Append(PhysicsVersion);
         foreach (var q in l.Params()) sb.Append('|').Append(q.Id).Append('=').Append(q.Get().ToString("R"));
@@ -45,7 +46,7 @@ public sealed class SwarmRuntime
     public static string DefaultCacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Movies", "Mograph", "gargantua", "cache");
 
     /// <summary>The swarm layer's wormhole as the simulation has it at film time t (keyed mouths on their keys).</summary>
-    static Func<double, WormholeState> Worm(SceneSimulation sim, SwarmLayer l)
+    internal static Func<double, WormholeState> Worm(SceneSimulation sim, SwarmLayer l)
     {
         var (_, worms, main, _) = sim.SwarmInputs();
         var wi = worms.FindIndex(w => w.Id == l.WormholeId);

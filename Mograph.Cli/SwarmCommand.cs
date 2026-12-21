@@ -55,23 +55,25 @@ static class SwarmCommand
             caps.Add(new JsonObject { ["id"] = i, ["mouth"] = rt.Crafts[i].Mouth, ["side"] = side, ["crew"] = rt.Crafts[i].Crew, ["swallowed"] = ts,
                 ["apparent"] = double.IsNaN(ta) ? null : ta, ["distance"] = (x - Cam(ts)).Length });
         }
-        var captured = tr.Captured.ToHashSet();
+        var captured = tr.Captured.ToHashSet(); var ended = tr.EndedInThroat.ToHashSet();
         var root = new JsonObject
         {
             ["format"] = Format, ["craft"] = rt.Crafts.Count, ["camera"] = camera,
-            ["escaped"] = rt.Crafts.Count(x => x.Mouth == 1 && !captured.Contains(x.Id)),
-            ["stranded"] = rt.Crafts.Count(x => x.Mouth == 0 && !captured.Contains(x.Id)),
+            ["escaped"] = rt.Crafts.Count(x => x.Mouth == 1 && !captured.Contains(x.Id) && !ended.Contains(x.Id)),
+            ["stranded"] = rt.Crafts.Count(x => x.Mouth == 0 && !captured.Contains(x.Id) && !ended.Contains(x.Id)),
+            ["endedInThroat"] = ended.Count,
             ["captured"] = captured.Count,
             ["capturedByMouth"] = new JsonArray(rt.Crafts.Count(x => x.Mouth == 0 && captured.Contains(x.Id)), rt.Crafts.Count(x => x.Mouth == 1 && captured.Contains(x.Id))),
             ["tFree"] = tr.TFree, ["tEnd"] = tr.TEnd, ["runSeconds"] = tr.RunSeconds, ["fromCache"] = tr.FromCache, ["holeDrift"] = tr.HoleDrift,
             ["captures"] = caps,
             ["events"] = new JsonArray([.. tr.Events.Where(e => !e.StartsWith("craft", StringComparison.Ordinal)).Take(60).Select(e => (JsonNode?)e)]),
-            ["stalls"] = tr.Events.Count(e => e.StartsWith("batch", StringComparison.Ordinal)),
+            ["stalls"] = tr.Events.Count(e => e.StartsWith("batch", StringComparison.Ordinal) && e.Contains("stalled")),
+            ["batches"] = new JsonArray([.. tr.Events.Where(e => e.StartsWith("batch", StringComparison.Ordinal)).Select(e => (JsonNode?)e)]),
         };
         var dir = Path.GetDirectoryName(Path.GetFullPath(outFile)); if (dir is not null) Directory.CreateDirectory(dir);
         File.WriteAllText(outFile + ".tmp", root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         File.Move(outFile + ".tmp", outFile, true);
-        Console.WriteLine($"{rt.Crafts.Count} craft: {root["escaped"]} escaped, {root["captured"]} captured, {root["stranded"]} stranded; run {tr.RunSeconds:0.0} s{(tr.FromCache ? " (cached)" : "")}, {sw.Elapsed.TotalSeconds:0.0} s in all; hole drift {tr.HoleDrift:0.###e0} units → {outFile}");
+        Console.WriteLine($"{rt.Crafts.Count} craft: {root["escaped"]} escaped, {root["captured"]} captured, {root["stranded"]} stranded, {ended.Count} ended in the pinching throat; run {tr.RunSeconds:0.0} s{(tr.FromCache ? " (cached)" : "")}, {sw.Elapsed.TotalSeconds:0.0} s in all; hole drift {tr.HoleDrift:0.###e0} units → {outFile}");
         return 0;
     }
 }
