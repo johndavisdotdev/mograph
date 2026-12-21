@@ -33,6 +33,8 @@ struct Uniforms {
                                              // (s) and samples; −1: the chart body is seen in the outgoing chart
     int chartBody, universe, camSheet;       // which universe the camera is in (its sky), and its sheet
     float histLead;                          // how far past the film time the motion history runs (s): wormholes' later sides
+    float4 origin;                           // the floating origin (xyz): every position the kernel reads is world less this
+                                             // (0 unless the camera opts in); added back only where the world's own place matters
 };
 
 static float h13(float3 p) { p = fract(p * .1031f); p += dot(p, p.zyx + 31.32f); return fract((p.x + p.y) * p.z); }
@@ -1634,14 +1636,16 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
         if (s == 4) continue;                              // through mid-throat: nothing was travelled
         dir = ray.x - xp;
         if (sg0 > 0.f && scene.nVol > 0) {
-            VolumeIn vin; vin.x = (xp + ray.x) * .5f; vin.dl = length(dir); vin.dir = dir / max(vin.dl, 1e-6f); vin.r = length(ray.x); vin.time = scene.time; vin.camera = X; vin.uv = uv;
+            VolumeIn vin; vin.x = (xp + ray.x) * .5f + u.origin.xyz; vin.dl = length(dir); vin.dir = dir / max(vin.dl, 1e-6f); vin.r = length(ray.x + u.origin.xyz); vin.time = scene.time; vin.camera = X + u.origin.xyz; vin.uv = uv;
             float3 c0 = col; customVolumes(col, Tr, vin, cp, ch); col = c0 + (col - c0) * Tc;
             if (Tr < .02f) break;
         }
         // two events may sit on this step: the spacetime's (te: a disk, or a change of sheet) and the grid's plane z = 0;
         // meshes are drawn in the pieces between them, nearest first
         float tg = 2.f; float4 gc = 0;
-        if (u.guides && u.universe == 0 && sg0 > 0.f && ray.sheet > 0.f && xp.z * ray.x.z < 0.f) { tg = xp.z / (xp.z - ray.x.z); gc = gridAt(mix(xp, ray.x, tg), X, pix); }
+        // the grid is the world's plane z = 0 (with a floating origin, z = −origin.z here)
+        float za = xp.z + u.origin.z, zb = ray.x.z + u.origin.z;
+        if (u.guides && u.universe == 0 && sg0 > 0.f && ray.sheet > 0.f && za * zb < 0.f) { tg = za / (za - zb); gc = gridAt(mix(xp, ray.x, tg) + u.origin.xyz, X + u.origin.xyz, pix); }
         float e1 = min(te, tg), e2 = max(te, tg), lo = 0.f;
         for (int k = 0; k < 3; k++) {
             float hi = k == 0 ? min(e1, 1.f) : k == 1 ? min(e2, 1.f) : 1.f;

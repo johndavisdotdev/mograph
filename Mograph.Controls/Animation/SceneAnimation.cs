@@ -89,6 +89,7 @@ public sealed class SceneAnimation
 
     readonly List<string> _named = [];
     readonly Dictionary<string, (KerrCamera Pose, string? Attach)> _rest = [];
+    readonly HashSet<string> _floating = [];
     string? _active;
 
     public SceneAnimation()
@@ -127,7 +128,7 @@ public sealed class SceneAnimation
 
     /// <summary>Add a named camera: seven <c>cam.&lt;id&gt;.*</c> curves and <c>exposure.&lt;id&gt;</c>. <paramref name="rest"/> is the pose its unkeyed
     /// components keep; with <paramref name="attach"/> it is an offset and orientation in that layer's body axes.</summary>
-    public void AddCamera(string id, KerrCamera rest, string? attach = null)
+    public void AddCamera(string id, KerrCamera rest, string? attach = null, bool floatingOrigin = false)
     {
         if (!IdPattern.IsMatch(id)) throw new ArgumentException($"“{id}” is not a camera id: lower-case letters, digits, - and _, starting with a letter", nameof(id));
         lock (_gate)
@@ -139,6 +140,7 @@ public sealed class SceneAnimation
             Changed();
             _named.Add(id);
             _rest[id] = (rest, attach);
+            if (floatingOrigin) _floating.Add(id);
             if (_named.Count == 1) _active = id;
         }
     }
@@ -149,13 +151,25 @@ public sealed class SceneAnimation
         lock (_gate)
         {
             _props.RemoveAll(p => p.CameraId is { } c && c != MainCamera);
-            _named.Clear(); _rest.Clear(); _active = null; Changed();
+            _named.Clear(); _rest.Clear(); _floating.Clear(); _active = null; Changed();
         }
     }
 
     /// <summary>A named camera's pose as the file holds it: the fallback for its unkeyed components.</summary>
     public KerrCamera RestOf(string id) =>
         _rest.TryGetValue(id, out var r) ? r.Pose : throw new ArgumentException($"no named camera “{id}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(id));
+
+    /// <summary>Whether a camera has a floating origin (Ruling 10: <c>"origin": "camera"</c> in the project): every
+    /// position the GPU reads is then relative to it, computed in double. Off unless set.</summary>
+    public bool FloatingOrigin(string cameraId) { lock (_gate) return _floating.Contains(cameraId); }
+
+    /// <summary>Turn a camera's floating origin on or off (<c>main</c> too).</summary>
+    public void SetFloatingOrigin(string cameraId, bool on)
+    {
+        if (cameraId != MainCamera && !_named.Contains(cameraId))
+            throw new ArgumentException($"no camera “{cameraId}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(cameraId));
+        lock (_gate) { if (on) _floating.Add(cameraId); else _floating.Remove(cameraId); }
+    }
 
     /// <summary>The layer a camera rides, or null.</summary>
     public string? AttachedTo(string id) => _rest.TryGetValue(id, out var r) ? r.Attach : null;
@@ -268,6 +282,7 @@ public sealed class SceneAnimation
     /// <summary>Drive the scene from the curves at a time; properties without keys keep their current values.</summary>
     public void Apply(double time, IRenderScene preview)
     {
+        preview.FloatingOrigin = FloatingOrigin(ActiveCamera);
         foreach (var p in Properties.Where(p => p.Set is not null && p.CameraId is null && p.Curve.Keys.Count > 0)) p.Set!(preview, p.Curve.Evaluate(time));
         if (Find(CameraCurveId(ActiveCamera, "exposure")) is { Curve.Keys.Count: > 0 } ex && ex.CameraId is not null) ex.Set!(preview, ex.Curve.Evaluate(time));
         if (!HasCameraKeys) return;

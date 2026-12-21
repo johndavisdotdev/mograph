@@ -258,7 +258,7 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
 }
 
 /// <summary>Must match <c>Uniforms</c> in Kerr.metal byte for byte (float4 members first keep the layout trivial).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 192)]
+[StructLayout(LayoutKind.Sequential, Size = 208)]
 internal struct KerrUniforms
 {
     public System.Numerics.Vector4 X, U, EF, ER, EU;
@@ -267,4 +267,6 @@ internal struct KerrUniforms
     public int Steps, Guides, NBody, Grade, NDisk, Numerical, NWorm;
     public float LightSpeed, HistW, HistK, Chart;
     public int ChartBody, Universe, CamSheet; public float HistLead;
+    /// <summary>The floating origin (xyz; w = 1 when one is in use): every position the kernel reads is world less it.</summary>
+    public System.Numerics.Vector4 Origin;
 }

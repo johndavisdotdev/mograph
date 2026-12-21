@@ -59,6 +59,8 @@ public static class ProjectFile
             ["layers"] = new JsonArray(scene.Layers.Items.Select(WriteLayer).ToArray<JsonNode?>()),
             ["animation"] = JsonNode.Parse(anim.Write(scene, fps, duration)),
         };
+        // the floating origin (Ruling 10) is written only where a camera has it
+        if (anim.FloatingOrigin(SceneAnimation.MainCamera)) project["camera"]!["origin"] = "camera";
         // named cameras go between the layers and the animation; a project with only the main camera has no such key
         if (anim.CameraIds[0] != SceneAnimation.MainCamera)
         {
@@ -72,6 +74,7 @@ public static class ProjectFile
                     ["yaw"] = c.Yaw, ["pitch"] = c.Pitch, ["roll"] = c.Roll, ["fov"] = c.Fov,
                 };
                 if (anim.AttachedTo(id) is { } layer) o["attach"] = layer;
+                if (anim.FloatingOrigin(id)) o["origin"] = "camera";
                 cameras[id] = o;
             }
             project.Insert(project.IndexOf("animation"), "cameras", cameras);
@@ -122,6 +125,7 @@ public static class ProjectFile
         if (root["camera"] is JsonObject cam && cam["pos"] is JsonArray pos)
             scene.Camera = new KerrCamera(new Vec3((double)pos[0]!, (double)pos[1]!, (double)pos[2]!), (double)cam["yaw"]!, (double)cam["pitch"]!, (double)cam["roll"]!, (double)cam["fov"]!);
         var problems = new List<string>();
+        if (root["camera"] is JsonObject mainCam && Origin(mainCam, "main camera", problems)) anim.SetFloatingOrigin(SceneAnimation.MainCamera, true);
         if (root["scene"] is JsonObject sc)
         {
             scene.Exposure = (double?)sc["exposure"] ?? 0; scene.Grade = (bool?)sc["grade"] ?? false;
@@ -197,13 +201,24 @@ public static class ProjectFile
                         problems.Add($"camera “{id}” is attached to “{attach}”, which the project has no layer for");
                         attach = null;
                     }
-                    anim.AddCamera(id, rest, attach);
+                    anim.AddCamera(id, rest, attach, Origin(c, $"camera “{id}”", problems));
                 }
                 catch (Exception ex) { problems.Add($"camera “{id}”: {ex.Message}"); }
         var summary = $"{scene.Layers.Items.Count} layers";
         if (root["animation"] is JsonNode a && anim.Read(a, scene, out var s)) summary += " and " + s;
         if (problems.Count > 0) summary += $" ({problems.Count} could not load: {string.Join("; ", problems)})";
         return new ProjectLoad(summary, problems, music, (double?)root["animation"]?["duration"]);
+    }
+
+    /// <summary>A camera object's <c>"origin"</c>: <c>"camera"</c> is the floating origin (Ruling 10), absent or
+    /// <c>"world"</c> is none; anything else is a problem, read as none.</summary>
+    static bool Origin(JsonObject camera, string what, List<string> problems)
+    {
+        if (camera["origin"] is not { } node) return false;
+        var v = node.GetValueKind() == System.Text.Json.JsonValueKind.String ? (string?)node : null;
+        if (v is "camera") return true;
+        if (v is not "world") problems.Add($"{what}: origin “{node.ToJsonString()}” is not \"camera\" or \"world\"; the world's origin is used");
+        return false;
     }
 
     /// <summary>

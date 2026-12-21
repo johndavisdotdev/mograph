@@ -117,6 +117,73 @@ internal sealed class SceneData
     /// <summary>The halogen planets' lake maps (buffer 24), one float array; <see cref="LakesVersion"/> changes when it does.</summary>
     public float[] Lakes = HalogenLakes.None;
     public int LakesVersion;
+
+    // ── floating origin (Ruling 10) ──
+    /// <summary>What <see cref="Rebase"/> took from every position the GPU reads (zero: they are world positions).</summary>
+    public D3 Origin;
+    /// <summary>The camera the halogen planets were anchored at, and the film time and light speed the wormholes were
+    /// packed for: what Rebase needs to pack them again.</summary>
+    internal Vec3 AnchorCamera;
+    internal double WormTime, WormLightSpeed;
+
+    /// <summary>
+    /// Make every position packed for the GPU relative to <paramref name="origin"/> (world units, double), so a scene far
+    /// from the world's origin is drawn about the camera as finely as one at it: the bodies' centres, the wormholes'
+    /// mouths (packed again from their double states), the instances' transforms and bounds, the motion history, the
+    /// lights' places, the halogen planets' anchors and the scene's bounds. The CPU's own lists (<see cref="BodyList"/>,
+    /// <see cref="WormList"/>) stay in world coordinates. Zero changes no byte. Not for the numerical modes: their field
+    /// and solved slices are on the world's grid.
+    /// </summary>
+    public void Rebase(D3 origin)
+    {
+        if (Numerical || Nr) throw new InvalidOperationException("The numerical modes trace through fields on the world's grid; they have no floating origin.");
+        if (origin.X == 0 && origin.Y == 0 && origin.Z == 0) return;
+        double ox = origin.X, oy = origin.Y, oz = origin.Z;
+        Origin += origin;
+        Vector3 Less(Vector3 v) => new((float)(v.X - ox), (float)(v.Y - oy), (float)(v.Z - oz));
+        Vector4 Less4(Vector4 v) => new(Less(new Vector3(v.X, v.Y, v.Z)), v.W);
+        Matrix4x4 Moved(Matrix4x4 m) { m.M41 = (float)(m.M41 - ox); m.M42 = (float)(m.M42 - oy); m.M43 = (float)(m.M43 - oz); return m; }
+        // world-to-object again from the moved object-to-world (moving the old one's translation would cancel catastrophically)
+        static Matrix4x4 Inverse(Matrix4x4 o2w) { o2w.M14 = 0; Matrix4x4.Invert(o2w, out var w2o); return w2o; }
+
+        for (var i = 0; i < Bodies.Length; i++) Bodies[i].C = Less4(Bodies[i].C);
+        var o = Origin;
+        static MouthState Mouth(MouthState m, D3 o) => m with { C = m.C - o };
+        Worms = [.. WormList.Select(w => GpuWorm.From(w with { A = Mouth(w.A, o), Bm = Mouth(w.Bm, o) }, WormTime, WormLightSpeed))];
+
+        // the motion history: per instance, HistK pairs (world-to-object, object-to-world); a crossing marks M14
+        for (var k = 0; k + 1 < Motion.Length; k += 2) { Motion[k + 1] = Moved(Motion[k + 1]); Motion[k] = Inverse(Motion[k + 1]); }
+        Vector3 sceneLo = new(float.MaxValue), sceneHi = new(float.MinValue);
+        for (var i = 0; i < Instances.Length; i++)
+        {
+            ref var inst = ref Instances[i];
+            inst.O2W = Moved(inst.O2W); inst.W2O = Inverse(inst.O2W);
+            // the bounds again from the mesh's own box (its tree's root) under every transform it has this frame
+            var root = Nodes[inst.Node];
+            Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
+            void Grow(Matrix4x4 o2w)
+            {
+                o2w.M14 = 0;
+                for (var c = 0; c < 8; c++)
+                {
+                    var p = Vector3.Transform(new Vector3((c & 1) != 0 ? root.Hi.X : root.Lo.X, (c & 2) != 0 ? root.Hi.Y : root.Lo.Y, (c & 4) != 0 ? root.Hi.Z : root.Lo.Z), o2w);
+                    lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
+                }
+            }
+            Grow(inst.O2W);
+            for (var k = 0; k < HistK; k++) Grow(Motion[(i * HistK + k) * 2 + 1]);
+            inst.Lo = new Vector4(lo, inst.Lo.W); inst.Hi = new Vector4(hi, inst.Hi.W);
+            sceneLo = Vector3.Min(sceneLo, lo); sceneHi = Vector3.Max(sceneHi, hi);
+        }
+        if (Instances.Length > 0) { U.Lo = new Vector4(sceneLo, U.Lo.W); U.Hi = new Vector4(sceneHi, U.Hi.W); }
+
+        // a directional light has no place; the headlight is at the camera, wherever that is
+        for (var i = 0; i < Lights.Length; i++)
+            if (Lights[i].Type is LightKind.Point or LightKind.Spot or LightKind.Area or LightKind.Sample) Lights[i].Pos = Less4(Lights[i].Pos);
+        // the halogen planets' anchors are in object space, from the camera through each instance's world-to-object:
+        // again, with both relative (camera less origin, in double, through the new transform)
+        HalogenPack.AnchorAt(Worlds, Looks, Instances, AnchorCamera - new Vec3(o.X, o.Y, o.Z));
+    }
 }
 
 /// <summary>How the engine's gravity is evaluated for a frame.</summary>
@@ -256,6 +323,7 @@ internal sealed class SceneCompiler
         // the bodies' field that leaks through each throat
         worms = Wormholes.WithDipoles(worms, bodies);
         _data.WormList = worms; _data.Worms = [.. worms.Select(w => GpuWorm.From(w, time, gravity.LightSpeed))];
+        _data.WormTime = time; _data.WormLightSpeed = gravity.LightSpeed; _data.Origin = default; _data.AnchorCamera = camera.Position;
         _data.WormsLeftOut = [.. left.Select(id => stack.Find(id)?.Name ?? id)];
         _data.Stars = (float)layers.OfType<StarFieldLayer>().Sum(l => l.Brightness * l.Opacity);
         spBodies.Dispose();
