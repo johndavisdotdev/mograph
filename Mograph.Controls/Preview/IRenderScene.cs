@@ -19,6 +19,9 @@ public interface IRenderScene
     bool Grade { get; set; }
     /// <summary>Draw the editor's ground grid.</summary>
     bool ShowGuides { get; set; }
+    /// <summary>The camera has a floating origin (Ruling 10): every position the GPU reads is made relative to it, in
+    /// double. Set from the active camera by <see cref="Animation.SceneAnimation.Apply"/>.</summary>
+    bool FloatingOrigin { get; set; }
     /// <summary>Scene units per film second; always finite, clamped to [0.5, 1e6] when set (see <see cref="RenderScene.ClampLightSpeed"/>).</summary>
     double LightSpeed { get; set; }
     /// <summary>Final renders solve the field equations numerically instead of superposing the bodies.</summary>

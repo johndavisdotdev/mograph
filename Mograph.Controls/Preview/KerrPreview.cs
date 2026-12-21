@@ -28,6 +28,9 @@ public partial class KerrPreview : Control, IRenderScene
     /// <summary>Draw the editor's ground grid (off for exports and offline bakes).</summary>
     public static readonly StyledProperty<bool> ShowGuidesProperty = AvaloniaProperty.Register<KerrPreview, bool>(nameof(ShowGuides), true);
     public bool ShowGuides { get => GetValue(ShowGuidesProperty); set => SetValue(ShowGuidesProperty, value); }
+    bool _floatingOrigin;
+    /// <summary>The active camera's floating origin (Ruling 10); see <see cref="IRenderScene.FloatingOrigin"/>.</summary>
+    public bool FloatingOrigin { get => _floatingOrigin; set { if (_floatingOrigin == value) return; _floatingOrigin = value; Invalidate(); } }
     public static readonly StyledProperty<bool> GradeProperty = AvaloniaProperty.Register<KerrPreview, bool>(nameof(Grade), true);
     public static readonly StyledProperty<double> TimeProperty = AvaloniaProperty.Register<KerrPreview, double>(nameof(Time));
     public static readonly StyledProperty<PreviewQuality> QualityProperty = AvaloniaProperty.Register<KerrPreview, PreviewQuality>(nameof(Quality), PreviewQuality.Balanced);

@@ -51,8 +51,21 @@ public sealed class FrameRenderer : IDisposable
         using var held = s.HoldMotion?.Invoke();
         s.Place = Gravity.Track(scene.BodyList, t => (at is null ? s.Camera : at(t)).Position.ToVector3(), s.Time, g.LightSpeed, at is not null, scene.WormList,
             s.WormholesThen is { } then && scene.WormList.Count > 0 ? t => then(t, scene.WormList) : null, at is null ? null : s.CameraRides);
+        if (UsesFloatingOrigin(s, scene, numerical))
+        {
+            // after the path is walked (it needs the world's bodies and mouths): every GPU position about the camera
+            scene.Nr = false;   // a solved spacetime's light is only fetched for a numerical frame, which never gets here
+            var c = s.Camera.Position;
+            using (FrameProfile.Span("render.rebase")) scene.Rebase(new D3(c.X, c.Y, c.Z));
+        }
         return scene;
     }
+
+    /// <summary>Whether a frame has a floating origin (Ruling 10): its camera opts in, and nothing in it is on the world's
+    /// grid: not the numerical modes (their field and solved slices are), nor a custom spacetime layer (its metric is
+    /// written in world coordinates).</summary>
+    internal static bool UsesFloatingOrigin(IRenderScene s, SceneData scene, bool numerical) =>
+        s.FloatingOrigin && !numerical && !scene.Numerical && s.Spacetime is null;
 
     /// <summary>
     /// For a final numerical frame: when a solve is current and may be used here (no wormholes, or a solve that holds
@@ -103,8 +116,14 @@ public sealed class FrameRenderer : IDisposable
         // through a wormhole the keyed pose is carried to where the camera really is
         System.Numerics.Vector4 Dir(System.Numerics.Vector4 v) => pl.Carry.IsIdentity ? v : new(System.Numerics.Vector3.TransformNormal(new(v.X, v.Y, v.Z), pl.Carry), v.W);
         var (xyz, _, _, _) = Carried(s);
+        var o = scene.Origin; var floating = o.X != 0 || o.Y != 0 || o.Z != 0;
+        // with a floating origin the camera is its offset from it, in double (zero unless a wormhole carried it)
+        if (floating)
+            xyz = pl.Carry.IsIdentity ? new System.Numerics.Vector3((float)(cam.Position.X - o.X), (float)(cam.Position.Y - o.Y), (float)(cam.Position.Z - o.Z))
+                : new System.Numerics.Vector3((float)(xyz.X - o.X), (float)(xyz.Y - o.Y), (float)(xyz.Z - o.Z));
         return new KerrUniforms
         {
+            Origin = floating ? new System.Numerics.Vector4((float)o.X, (float)o.Y, (float)o.Z, 1) : default,
             X = new System.Numerics.Vector4(xyz, 0), U = Dir(vel), EF = Dir(F.ToVector4()), ER = Dir(R.ToVector4()), EU = Dir(Up.ToVector4()), Res = new System.Numerics.Vector2(w, h),
             CamShift = (float)pl.TimeShift,
             TanY = (float)Math.Tan(cam.Fov * D2R / 2), Time = (float)time, Expo = (float)s.Exposure,
