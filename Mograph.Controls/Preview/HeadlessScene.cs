@@ -12,6 +12,7 @@ public sealed class HeadlessScene : IRenderScene
     public bool Grade { get; set; } = true;
     public bool ShowGuides { get; set; } = true;
     public bool FloatingOrigin { get; set; }
+    public Swarm.SwarmRuntime? Swarm { get; set; }
     double _lightSpeed = RenderScene.DefaultLightSpeed;
     public double LightSpeed { get => _lightSpeed; set => _lightSpeed = RenderScene.ClampLightSpeed(value); }
     public bool RenderNumerical { get; set; }

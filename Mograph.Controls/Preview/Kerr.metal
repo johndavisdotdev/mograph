@@ -1508,6 +1508,8 @@ static void meshSegment(float3 a, float3 b, float lo, float hi, thread float3& c
     }
 }
 
+// @@SWARM@@
+
 // @@HALOGEN@@
 
 // @@BODIES@@
@@ -1566,6 +1568,12 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
                  constant Look* looks [[buffer(22)]],
                  constant World* worlds [[buffer(23)]],
                  device const float* lakes [[buffer(24)]],
+                 constant SwarmScene& swScene [[buffer(25)]],
+                 device const SwarmCraft* swCraft [[buffer(26)]],
+                 device const SwarmPart* swPart [[buffer(27)]],
+                 device const Node* swNode [[buffer(28)]],
+                 device const SwarmTri* swTri [[buffer(29)]],
+                 device const float4* swTrack [[buffer(30)]],
                  uint2 gid [[thread_position_in_grid]]) {
     Refs R; R.s = &scene; R.nodes = nodes; R.tris = tris; R.trin = trin; R.inst = inst; R.mats = mats; R.lights = lights; R.env = env; R.envS = envS; R.tuv = tuv; R.texs = texs; R.texels = texels;
     motionRefs(R, inst, motion, scene.time, u.histLead, u.histW, u.histK);
@@ -1615,6 +1623,10 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
     float3 Tc = 1.f;                                   // colour the air of planet looks has let through (Tr is grey)
     LookCtx LC; LC.cam = X; LC.pix = 2.f * u.tanY / u.res.y; LC.time = scene.time; LC.gid = gid; LC.first = true;
     float3 dir = 0;
+    // the Keystone swarm (Swarm.metal): nothing of it is read unless it has craft
+    SwarmRefs SW; SW.s = &swScene; SW.craft = swCraft; SW.part = swPart; SW.node = swNode; SW.tri = swTri; SW.track = swTrack; SW.sprite = (device const SwarmSprite*)swTrack;
+    const bool swarm = swScene.n > 0 && u.universe == 0;
+    float swS = 0.f;                                   // the path length from the camera to the step's start
     for (int i = 0; i < u.steps && !done; i++) {
         float3 xp = ray.x; float sg0 = ray.sheet;
         LC.first = i == 0;                                 // the step from the camera (a halogen planet's anchor, Bodies.metal)
@@ -1650,6 +1662,7 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
         for (int k = 0; k < 3; k++) {
             float hi = k == 0 ? min(e1, 1.f) : k == 1 ? min(e2, 1.f) : 1.f;
             float sgk = lo < te ? sg0 : ray.sheet;
+            if (swarm && hi > lo) { swarmPiece(xp, ray.x, lo, hi, Tp, ray.T, swS, col, Tr, Tc, R, ray, G, sgk, SW, gid); if (Tr < .02f) { done = true; break; } }
             if (meshes && hi > lo) { drawPiece(xp, ray.x, lo, hi, col, Tr, Tc, LC, R, ray, G, sgk); if (Tr < .02f) { done = true; break; } }
             float ev = k == 0 ? e1 : e2;
             if (k < 2 && ev <= 1.f) {
@@ -1659,6 +1672,7 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
             }
             lo = hi;
         }
+        swS += length(dir);
         if (done || s == 2) { done = true; break; }
         if (s == 3) { col += Tr * Tc * skyFor(normalize(dir), ray, R, cp, ch, u, G); done = true; escaped = true; break; }
     }

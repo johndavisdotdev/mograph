@@ -140,6 +140,15 @@ public sealed class FrameRenderer : IDisposable
         };
     }
 
+    /// <summary>The swarm's buffers for a frame of height h (Swarm.SwarmPack), or none.</summary>
+    internal static Swarm.SwarmGpu PackSwarm(IRenderScene s, SceneData scene, int h)
+    {
+        if (s.Swarm is not { } rt || !rt.Layer.Visible || rt.Layer.Opacity <= 0 || s.Place.Universe != 0) return Mograph.Controls.Swarm.SwarmGpu.Empty;
+        var cam = s.Camera.Position; var pix = 2 * Math.Tan(s.Camera.Fov * D2R / 2) / h;
+        return Mograph.Controls.Swarm.SwarmPack.Pack(rt, s.Time, scene.Origin, new D3(cam.X, cam.Y, cam.Z), pix, Math.Max(s.LightSpeed, 1e-9), scene.Lights,
+            scene.WormList.Count > 0 ? s.Place.TimeShift : 0);
+    }
+
     /// <summary>What a final render used (bodies, mode, size, steps, times): the preview's <c>LastFinalRender</c>.</summary>
     internal static string FinalSummary(SceneData scene, int w, int h, int steps, double compileMs, double gpuMs) =>
         $"{scene.BodyList.Count} bodies, {(scene.Nr ? $"solved spacetime ({(int)scene.NrHeader[1]} slices)" : scene.Numerical ? $"numerical field {(scene.FieldN > 0 ? $"{scene.FieldN}³" : "(punctures only)")}" : "superposed")}, {w}×{h}, {steps} steps, compile {compileMs:0} ms, GPU {gpuMs:0} ms";
@@ -184,6 +193,7 @@ public sealed class FrameRenderer : IDisposable
         var steps = settings.Steps ?? (settings.Final ? FinalSteps : SettledSteps) * (data.WormList.Count > 0 ? 2 : 1);
         KerrUniforms u;
         using (FrameProfile.Span("render.uniforms")) u = Uniforms(scene, w, h, steps, data, settings.Guides);
+        using (FrameProfile.Span("render.swarm")) data.Swarm = PackSwarm(scene, data, h);
 
         var pipelineSpan = FrameProfile.Span("render.pipeline");
         var metal = _metal ??= await Task.Run(() => new MetalKerrRenderer());

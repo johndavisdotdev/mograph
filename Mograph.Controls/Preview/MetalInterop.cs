@@ -99,6 +99,7 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
     readonly string _source;
     readonly object _lock = new();
     readonly Dictionary<int, (nint Buffer, nuint Length)> _buffers = [];
+    int _swarmGeometryVersion = -1;
     int _geometryVersion = -1, _envVersion = -1, _textureVersion = -1, _fieldVersion = -1, _nrVersion = -1, _lakesVersion = -1;
     public string CompiledKey { get; private set; } = "";
 
@@ -125,7 +126,8 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
         }
         return Res("Mograph.Controls.Kerr.metal", "Kerr")
             .Replace("// @@BODIES@@", Res("Mograph.Controls.Bodies.metal", "Bodies"))
-            .Replace("// @@HALOGEN@@", Res("Mograph.Controls.Halogen.metal", "Halogen"));
+            .Replace("// @@HALOGEN@@", Res("Mograph.Controls.Halogen.metal", "Halogen"))
+            .Replace("// @@SWARM@@", Res("Mograph.Controls.Swarm.metal", "Swarm"));
     }
 
     /// <summary>A new MTLCompileOptions (retained; the caller releases it) as the Kerr kernel is compiled: fast math on, the
@@ -220,6 +222,17 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
             if (scene.LakesVersion != _lakesVersion || !_buffers.ContainsKey(24)) { Upload(24, scene.Lakes.Length > 0 ? scene.Lakes : [0f]); _lakesVersion = scene.LakesVersion; }
             if (scene.FieldVersion != _fieldVersion) { Upload(17, scene.Field.Length > 0 ? scene.Field : [default]); _fieldVersion = scene.FieldVersion; }
             Upload(18, scene.Motion.Length > 0 ? scene.Motion : [default]);
+            // the swarm (Swarm.metal): its header always (n = 0: nothing else is read); the parts' trees once per asset
+            var sw = scene.Swarm;
+            Upload(25, [sw.Scene]);
+            if (sw.Scene.N > 0)
+            {
+                if (sw.GeometryVersion != _swarmGeometryVersion || !_buffers.ContainsKey(29)) { Upload(29, sw.Tris); _swarmGeometryVersion = sw.GeometryVersion; }
+                Upload(26, sw.Crafts.Length > 0 ? sw.Crafts : [default]); Upload(27, sw.Parts.Length > 0 ? sw.Parts : [default]);
+                Upload(28, sw.Nodes.Length > 0 ? sw.Nodes : [default]);
+                Upload(30, sw.Track.Length > 0 ? sw.Track : [default]);   // the sprites (two float4 each), then their track samples
+            }
+            else foreach (var k in new[] { 26, 27, 28, 29, 30 }) if (!_buffers.ContainsKey(k)) Upload(k, new float[4]);
             if (scene.NrVersion != _nrVersion || !_buffers.ContainsKey(19))
             {
                 Upload(19, scene.NrHeader.Length > 0 ? scene.NrHeader : [0f, 0f, 0f, 0f]);

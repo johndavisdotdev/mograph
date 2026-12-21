@@ -118,6 +118,9 @@ internal sealed class SceneData
     public float[] Lakes = HalogenLakes.None;
     public int LakesVersion;
 
+    /// <summary>The Keystone swarm's buffers (25–31) for this frame; empty (n = 0) when the scene has none.</summary>
+    public Swarm.SwarmGpu Swarm = Mograph.Controls.Swarm.SwarmGpu.Empty;
+
     // ── floating origin (Ruling 10) ──
     /// <summary>What <see cref="Rebase"/> took from every position the GPU reads (zero: they are world positions).</summary>
     public D3 Origin;

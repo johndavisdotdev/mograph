@@ -28,6 +28,8 @@ public partial class KerrPreview : Control, IRenderScene
     /// <summary>Draw the editor's ground grid (off for exports and offline bakes).</summary>
     public static readonly StyledProperty<bool> ShowGuidesProperty = AvaloniaProperty.Register<KerrPreview, bool>(nameof(ShowGuides), true);
     public bool ShowGuides { get => GetValue(ShowGuidesProperty); set => SetValue(ShowGuidesProperty, value); }
+    /// <summary>The Keystone swarm (drawn by headless renders; the preview leaves it out).</summary>
+    public Swarm.SwarmRuntime? Swarm { get; set; }
     bool _floatingOrigin;
     /// <summary>The active camera's floating origin (Ruling 10); see <see cref="IRenderScene.FloatingOrigin"/>.</summary>
     public bool FloatingOrigin { get => _floatingOrigin; set { if (_floatingOrigin == value) return; _floatingOrigin = value; Invalidate(); } }
