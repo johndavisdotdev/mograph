@@ -443,13 +443,8 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
 
     // ── the orbit camera (RHI-2166, Rulings O3–O7): a time-lapse from above the orbital plane, then a push-in ───────
     static JsonNode OrbitScale => F.Root["cameras"]!["orbit"]!["timescale"]![0]!;
-    /// <summary>The orbit take's film time at take time u while the time-lapse holds (×speed from the take's start).</summary>
-    static double OrbitFilm(double u)
-    {
-        var easeFrom = (double)OrbitScale["to"]! - (double)OrbitScale["easeOut"]!;
-        Assert.InRange(u, 0, easeFrom);
-        return (double)OrbitScale["start"]! + (double)OrbitScale["speed"]! * u;
-    }
+    /// <summary>The orbit take's film time at take time u, through the camera's own time map (Ruling O8).</summary>
+    static double OrbitFilm(double u) => F.Anim.TimeMapOf("orbit").FilmAt(u);
 
     static int OrbitHits(double t, int w, int h, double r, int fromColumn = 0)
     {
@@ -531,10 +526,17 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
     [Fact]
     public void Orbit_TimeMap_IsTheIdentityFromSeventeen()
     {
-        Open();
-        Assert.Equal(17.0, (double)OrbitScale["to"]!, 9);
-        Assert.Equal(17.0, Timeline("orbitLow"), 9);
-        Assert.Equal("log", (string?)OrbitScale["shape"]);
+        var (scene, anim, _, _, _) = Open();
+        var m = anim.TimeMapOf("orbit");
+        Assert.Equal(Timeline("orbitStart"), m.FilmAt(0), 6);
+        Assert.Equal(Timeline("orbitCentre"), m.FilmAt(7), 3);
+        Assert.Equal(Timeline("orbitEnter"), m.FilmAt(2), 3);
+        foreach (var u in new[] { 17.0, 17.5, 25, 121.6, End }) Assert.Equal(u, m.FilmAt(u), 6);
+        log.WriteLine($"orbit: x{m.SpeedAt(m.FilmAt(1)):0.00} at take 1 s, x{m.SpeedAt(m.FilmAt(16)):0.00} at 16 s, x{m.SpeedAt(m.FilmAt(16.9)):0.000} at 16.9 s");
+        // so its take is as long as every other camera's, frame for frame on the film clock from 17 s
+        Assert.Equal(TakeFrames.Count(anim.TimeMapOf("surface"), End, 15), TakeFrames.Count(m, End, 15));
+        Assert.Equal(17.0, TakeFrames.FilmTime(m, 17 * 15, 15), 6);
+        Assert.Equal(-1, Takes.SharedThrough(anim, scene, "surface", "orbit", 15, 30));
         // from 17 s the orbit camera keys on the film clock like every other camera
         var keys = F.Root["animation"]!["curves"]!.AsArray().First(c => (string?)c!["id"] == "cam.orbit.x")!["keys"]!.AsArray()
             .Select(k => (double)k!["t"]!).Where(t => t > 17).ToList();

@@ -42,4 +42,18 @@ public class NegativeFilmTimeTests
         var e = 1.0 / 240;
         Assert.Equal((3 * e + e * e) / e / 10, FrameRenderer.Uniforms(scene, 8, 6, 10, data).U.X, 5);   // one-sided at 0, as before
     }
+
+    /// <summary>A take's camera state before film time 0 samples the pose just before, not film time 0's.</summary>
+    [Fact]
+    public void TakeCameraState_BeforeZero_SamplesJustBefore()
+    {
+        var root = JsonNode.Parse(File.ReadAllText(FilmV2()))!;
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        Assert.Empty(ProjectFile.Read(root, scene, anim).Problems);
+        using var sim = new SceneSimulation(scene, anim);
+        const double t = -800, e = 1.0 / 240;
+        var st = Takes.StateOf(anim, scene, "orbit", t);
+        // (Assert.True: xunit's message for an unequal KerrCamera recurses without end)
+        Assert.True(anim.CameraAt("orbit", t - e, scene.Camera) == st.Before, "Before is not the pose 1/240 s before");
+    }
 }

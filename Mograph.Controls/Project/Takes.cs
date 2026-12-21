@@ -51,7 +51,8 @@ public static class Takes
     public static CameraState StateOf(SceneAnimation a, IRenderScene s, string camera, double t)
     {
         const double e = 1.0 / 240;
-        return new CameraState(a.CameraAt(camera, Math.Max(0, t - e), s.Camera), a.CameraAt(camera, t, s.Camera), a.CameraAt(camera, t + e, s.Camera),
+        // before film time 0 (Ruling O2) the pose just before; from 0 as it always was
+        return new CameraState(a.CameraAt(camera, t < 0 ? t - e : Math.Max(0, t - e), s.Camera), a.CameraAt(camera, t, s.Camera), a.CameraAt(camera, t + e, s.Camera),
             a.ExposureAt(camera, t, s.Exposure));
     }
 
