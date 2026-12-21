@@ -132,6 +132,40 @@ static float3 starSurface(constant Look& L, float3 q, float3 V, float fp, float 
     return L.e.xyz * limb * lkPlanckRatio(L.h.xyz, Teff, Teff + dT);
 }
 
+// ── the star's own flare (RHI-2044; the twin is StellarFlare.cs) ──
+/// Davenport et al. 2014's white-light template at τ = (t − t_peak)/t½: 0 before τ = −1, 1 at the peak.
+static float flareTemplate(float tau) {
+    if (tau <= -1.f) return 0.f;
+    if (tau <= 0.f) return max(0.f, 1.f + tau * (1.941f + tau * (-.175f + tau * (-2.246f + tau * -1.125f))));
+    return .6890f * exp(-1.6f * tau) + .3030f * exp(-.2783f * tau);
+}
+/// The flare kernel's filling factor (its area over πR²) in the light that left the star at film time t.
+static float flareX(constant Look& S, float t) { return S.d.w > 0.f ? S.d.w * flareTemplate((t - S.a.w) / max(S.d.z, 1e-3f)) : 0.f; }
+/// Where the kernel sits, in the star's object space (latitude F.w, longitude G.w).
+static float3 flareDir(constant Look& S) { return float3(cos(S.f.w) * cos(S.g.w), cos(S.f.w) * sin(S.g.w), sin(S.f.w)); }
+/// The photosphere's radiance c at q with the kernel on it: a blackbody at T_flare (E.w), not limb-darkened, over a cap of
+/// area X·πR² that replaces the photosphere under it. Below the pixel's footprint fp it spreads to the footprint keeping
+/// its flux (a Gaussian of the same integral), so a kernel smaller than a pixel neither flickers nor vanishes.
+static float3 starFlared(constant Look& L, float3 q, float fp, float t, float3 c) {
+    float x = flareX(L, t);
+    if (x <= 0.f) return c;
+    float e2 = x + fp * fp;
+    float3 dq = q - flareDir(L);
+    float w = min(x / e2 * exp(-dot(dq, dq) / e2), 1.f);
+    return mix(c, L.e.xyz * lkPlanckRatio(L.h.xyz, L.a.z, L.e.w), w);
+}
+/// The flux the star sends along `toward` (unit, world) relative to the quiet star, with the kernel as it was at film
+/// time t (StellarFlare.Boost).
+static float3 flareBoost(constant Look& S, LookBody sb, float3 toward, float t) {
+    float x = flareX(S, t);
+    if (x <= 0.f) return 1.f;
+    float mu = dot(normalize((sb.o2w * float4(flareDir(S), 0.f)).xyz), toward);
+    if (mu <= 0.f) return 1.f;
+    float u = 1.f - mu;
+    float3 limb = max(1.f - S.f.xyz * u - S.g.xyz * u * u, 0.f), mean = S.e.xyz * (1.f - S.f.xyz / 3.f - S.g.xyz / 6.f);
+    return 1.f + x * mu * S.e.xyz * (lkPlanckRatio(S.h.xyz, S.a.z, S.e.w) - limb) / max(mean, 1e-20f);
+}
+
 /// The chromosphere (an Hα rim with spicules) and the faint corona, emitting along o + t d for t in [t0, t1].
 static float3 starGlow(constant Look& L, float3 o, float3 d, float t0, float t1) {
     float hc = max(L.c.w, 1e-5f), chromo = L.c.z, corona = L.d.x;
@@ -363,6 +397,8 @@ static bool planetLight(constant Look& P, LookBody pb, Refs R, thread float3& l,
     float3 mean = S.e.xyz * (1.f - S.f.xyz / 3.f - S.g.xyz / 6.f);
     float sr = sb.rad / dist; ang = asin(min(sr, 1.f));
     E = mean * M_PI_F * sr * sr * u;
+    // a flare, as it was when the light now here left the star (H.w: the light speed; 0: no delay)
+    E *= flareBoost(S, sb, -dw / dist, R.tEmit - (S.h.w > 0.f ? dist / S.h.w : 0.f));
     return true;
 }
 
@@ -766,7 +802,7 @@ static void looksSurface(int which, float3 a, float3 b, float t, float wet, thre
             c = halogenGround(W, qg, N, normalize(pw), V, l, E, hKm, curv, fpg, sigma, phi, deep, level, ang);
         }
     }
-    else if (L.info.y == 1) c = starSurface(L, q, V, fp, X.time);
+    else if (L.info.y == 1) c = starFlared(L, q, fp, R.tEmit, starSurface(L, q, V, fp, X.time));
     else {
         float3 l, E; float ang;
         c = planetLight(L, lb, R, l, E, ang) ? planetGround(L, q, V, l, E, ang, fp, X.time) : float3(0.f);

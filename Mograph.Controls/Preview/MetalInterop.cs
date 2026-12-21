@@ -88,7 +88,7 @@ internal static unsafe partial class Native
 /// shader layers change; a build that fails leaves the previous pipeline running and reports the compiler's message.
 /// </summary>
 [SupportedOSPlatform("macos")]
-internal sealed unsafe class MetalKerrRenderer : IDisposable
+internal sealed unsafe partial class MetalKerrRenderer : IDisposable
 {
     const nuint PixelFormatBGRA8Unorm = 80, UsageShaderRead = 1, UsageShaderWrite = 2;
 
@@ -215,7 +215,7 @@ internal sealed unsafe class MetalKerrRenderer : IDisposable
             Upload(15, scene.Bodies.Length > 0 ? scene.Bodies : [default]);
             Upload(16, scene.Disks.Length > 0 ? scene.Disks : [default]);
             Upload(21, scene.Worms.Length > 0 ? scene.Worms : [default]);
-            Upload(22, scene.Looks.Length > 0 ? scene.Looks : [default]);
+            Upload(22, FlareLooks(scene, uniforms));   // the looks, with the light speed and the lens's flare sources (.Flare.cs)
             Upload(23, scene.Worlds.Length > 0 ? scene.Worlds : [default]);
             if (scene.LakesVersion != _lakesVersion || !_buffers.ContainsKey(24)) { Upload(24, scene.Lakes.Length > 0 ? scene.Lakes : [0f]); _lakesVersion = scene.LakesVersion; }
             if (scene.FieldVersion != _fieldVersion) { Upload(17, scene.Field.Length > 0 ? scene.Field : [default]); _fieldVersion = scene.FieldVersion; }
