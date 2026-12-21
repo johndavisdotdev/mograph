@@ -1056,7 +1056,17 @@ static int gravTrace(thread Ray& ray, thread float4& emit, thread float& emitT, 
     diskEvent(xp, y.x, y.p, ray.E, ray.time, sh0 > 0.f && ray.sheet > 0.f ? 1.f : -1.f, B, Ds, nd, false, emit, emitT);
     bool out = dot(dir, y.x - cm) > 0.f;
     ray.open = far && out ? 1.f : 0.f;
-    if (length(y.x - cm) > ray.aux.y && out) return 3;
+    if (length(y.x - cm) > ray.aux.y && out) {
+        // a body farther out than the ray (the film's red dwarf, far from the mass centre by the hole) that the ray is heading
+        // for (passing within twice its size, or 6° of its centre): keep tracing until it has met or passed it (RHI-2044
+        // Ruling 13)
+        bool ahead = false; float3 dn = normalize(dir); float rx = length(y.x - cm);
+        for (int i = 0; i < nb; i++) {
+            float3 v = B[i].c.xyz - y.x; float along = dot(v, dn);
+            ahead = ahead || (length(B[i].c.xyz - cm) > rx && along > 0.f && length(v - dn * along) < 2.f * B[i].ey.w + .1f * along);
+        }
+        if (!ahead) return 3;
+    }
     return 0;
 }
 

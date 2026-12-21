@@ -212,6 +212,31 @@ public class LensFlareTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public async Task AStarFarFromTheMassCentre_IsStillReached()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        using var r = new FrameRenderer();
+        // the film's layout: a light star (a body: it has mass) on one side of the camera, a heavy hole far on the other,
+        // so the mass centre sits by the hole and the star is farther from it than the camera's farthest body × 1.25
+        var scene = Sky(new Vector3(0, 2000, 0));
+        var star = scene.Layers.Items.OfType<MeshLayer>().Single(l => l.Name == "Star");
+        Set(star, "mass", 1e-4);
+        var h = new MeshLayer(MeshImporter.Primitive("primitive:sphere")) { Name = "Hole" };
+        Set(h, "scale", .5); Set(h, "mass", 1);
+        h.SetTranslate(new Vector3(0, -3000, 0));
+        scene.Layers.Add(h);
+        var (f, s, n) = await Frame(r, scene, 160, 120);
+        log.WriteLine($"{n} dispatches; sources: {string.Join("; ", s.Select(x => $"({x.Sx:0.000}, {x.Sy:0.000}) r {x.Radius:0.0000} Φ {x.Phi}"))}");
+        var only = Assert.Single(s);
+        Assert.InRange(only.Sx, -.01, .01);
+        // the disc itself is drawn: the frame without the lens flare still has the star at its centre
+        Set(scene.Layers.Items.OfType<StarLayer>().Single(), "flare", 0);
+        var (bare, _, _) = await Frame(r, scene, 160, 120);
+        var c = 4 * (60 * 160 + 80);
+        Assert.True(bare[c] + bare[c + 1] + bare[c + 2] > 30, $"the star's centre pixel: {bare[c + 2]}, {bare[c + 1]}, {bare[c]}");
+    }
+
+    [Fact]
     public async Task NoFlare_NoProbe()
     {
         if (!OperatingSystem.IsMacOS()) return;

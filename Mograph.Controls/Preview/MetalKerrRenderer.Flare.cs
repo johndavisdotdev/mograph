@@ -81,6 +81,7 @@ internal sealed unsafe partial class MetalKerrRenderer
         }
         var sources = FlareProbe.Run(Probe, FlareProbe.Coarse(u.TanY, u.Res.X / u.Res.Y), predicted, mainPx, s => looks[s].D.Y);
         LastFlareSources = sources; LastProbeMs = ms; LastProbeDispatches = n;
+        if (FrameProfile.On) { FrameProfile.Add("gpu.flare probe (GPUEnd-GPUStart)", ms); FrameProfile.Count("gpu.flare probe dispatches", n); }
         if (sources.Length == 0) return;
         var withSources = new GpuLook[end + 1 + sources.Length];
         Array.Copy(looks, withSources, end + 1);

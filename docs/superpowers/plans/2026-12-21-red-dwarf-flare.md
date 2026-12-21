@@ -101,6 +101,15 @@ with a stark lens flare) and G4 (a flare that the terrain hides), Testing → Fl
     Every other frame keeps its exact bytes: with the boost always compiled in, a codegen change moved 8 pixels of
     `HalogenRenderTests.EarthLikePlanets_Unchanged` by up to 59/255 with the event off. Keying the peak from 0 to > 0
     rebuilds the pipeline once.
+13. **A ray heading for a body outside the escape sphere keeps going until it meets or passes it.** Found in Task 4: in
+    the film the red dwarf (18,400 units out, 3.5 × 10⁻⁴ of the hole's mass) lies outside `gravTrace`'s escape sphere,
+    which is centred on the mass centre (by the hole, 35,000 units from the star) with radius 1.25 × the camera's
+    farthest body + 15. Rays escaped to the sky before reaching it, so the star's disc was never drawn in any take; the
+    old analytic flare hid that. Now a ray beyond the sphere that is heading for a body farther out (passing within
+    2 × its size + 0.1 × its distance) is traced on. Rays in no other direction change, so every other pixel and
+    every golden keeps its bytes, and the film's frame time does not move (the wider sphere that also fixed it cost
+    +25 % GPU on the surface take). Pinned by `LensFlareTests.AStarFarFromTheMassCentre_IsStillReached`. The
+    numerical (`numTrace`) path keeps its old sphere.
 
 ## Review Focus
 
