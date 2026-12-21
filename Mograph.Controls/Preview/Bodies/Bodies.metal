@@ -393,12 +393,15 @@ static bool planetLight(constant Look& P, LookBody pb, Refs R, thread float3& l,
     float3 dw = sb.c - pb.c; float dist = length(dw);
     if (dist <= sb.rad) return false;
     l = normalize((pb.w2o * float4(dw, 0.f)).xyz);
-    float u = 1.f;
     float3 mean = S.e.xyz * (1.f - S.f.xyz / 3.f - S.g.xyz / 6.f);
+#if MG_STELLAR_FLARE
+    // a flare, as it was when the light now here left the star (H.w: the light speed; 0: no delay)
+    float3 u = flareBoost(S, sb, -dw / dist, R.tEmit - (S.h.w > 0.f ? dist / S.h.w : 0.f));
+#else
+    float u = 1.f;                                       // compiled only into scenes with a flare event (SceneCompiler)
+#endif
     float sr = sb.rad / dist; ang = asin(min(sr, 1.f));
     E = mean * M_PI_F * sr * sr * u;
-    // a flare, as it was when the light now here left the star (H.w: the light speed; 0: no delay)
-    E *= flareBoost(S, sb, -dw / dist, R.tEmit - (S.h.w > 0.f ? dist / S.h.w : 0.f));
     return true;
 }
 
@@ -802,13 +805,18 @@ static void looksSurface(int which, float3 a, float3 b, float t, float wet, thre
             c = halogenGround(W, qg, N, normalize(pw), V, l, E, hKm, curv, fpg, sigma, phi, deep, level, ang);
         }
     }
+#if MG_STELLAR_FLARE
     else if (L.info.y == 1) c = starFlared(L, q, fp, R.tEmit, starSurface(L, q, V, fp, X.time));
+#else
+    else if (L.info.y == 1) c = starSurface(L, q, V, fp, X.time);
+#endif
     else {
         float3 l, E; float ang;
         c = planetLight(L, lb, R, l, E, ang) ? planetGround(L, q, V, l, E, ang, fp, X.time) : float3(0.f);
     }
     col += Tr * Tc * shiftColor(c, lookShift(L.info.x, P, ray, G, R));
     Tr = 0.f;
+    if (L.info.y == 1) Tc = float3(-1.f - float(which), 0.f, 0.f);   // the ray ended on this star (the lens's probe reads it)
 }
 
 /// One piece [lo, hi] of a ray step: meshes, and where looks are near, their air and surfaces in depth order.
@@ -827,62 +835,27 @@ static void drawPiece(float3 a, float3 b, float lo, float hi, thread float3& col
 }
 
 // ── the lens: glare, starburst and ghosts from a star look in view ──
-/// How much of a star's light reaches the camera along straight lines past every planet: a few points over its disk,
-/// each stopped by a planet's ground or reddened through its air.
-static float3 starVisible(float3 X, float3 c, float rad, Refs R, float3 right, float3 up) {
-    float3 sum = 0.f;
-    const int N = 13;
-    for (int k = 0; k < N; k++) {
-        float2 o = k == 0 ? float2(0.f) : (k <= 6 ? .5f : .92f) * float2(cos(float(k) * 1.0472f + (k > 6 ? .52f : 0.f)), sin(float(k) * 1.0472f + (k > 6 ? .52f : 0.f)));
-        float3 tgt = c + (right * o.x + up * o.y) * rad;
-        float3 T = 1.f;
-        for (int i = 0; i < R.nLook; i++) {
-            constant Look& L = R.looks[i];
-            if (L.info.y != 2) continue;
-            LookBody lb = lookBody(L, R); float3 oo, d; lookSpace(L, lb, X, tgt, oo, d);
-            float t0, t1;
-            if (lkSphere(oo, d, 1.f, t0, t1) && t1 > 0.f && t0 < 1.f) { T = 0.f; break; }
-            Air a = airOf(L);
-            if (a.top <= 1.f) continue;
-            float3 dn = normalize(d); float rc = length(oo);
-            if (rc < a.top) T *= airTransmit(a, rc, dot(oo, dn) / rc);
-            else {
-                float tca = -dot(oo, dn); float b = length(oo + dn * tca);
-                if (tca > 0.f && b < a.top) { float3 h = airTransmit(a, max(b, 1.f + 1e-6f), 0.f); T *= h * h; }
-            }
-        }
-        sum += T;
-    }
-    return sum / float(N);
-}
 static float lkHex(float2 p, float r, float rot) {
     float d = 0.f;
     for (int i = 0; i < 3; i++) { float a = rot + float(i) * 1.0472f; d = max(d, fabs(dot(p, float2(cos(a), sin(a))))); }
     return d / r;                                                // 1 on the hexagon's edge
 }
-/// The flare at the pixel whose direction is (sx, sy) on the camera's tangent plane (x right, y up): HDR radiance.
+/// The flare at the pixel whose direction is (sx, sy) on the camera's tangent plane (x right, y up): HDR radiance. Its
+/// sources are the star images the probe pass found where the traced light actually lands (MetalKerrRenderer.Flare.cs):
+/// they ride in the looks after the end entry, whose info.z counts them; each has A = (sx, sy, apparent radius (rad)) and
+/// B = the irradiance its visible pixels put on the lens (Σ L·ΔΩ, after the ground, the air, the bending and the Doppler
+/// shift on the way), times the star's lens-flare strength.
 static float3 lensFlare(float2 s, float tanY, float aspect, float3 X, float3 eF, float3 eR, float3 eU, float tNow, float lightSpeed, Refs R) {
     float3 out = 0.f;
-    for (int i = 0; i < R.nLook; i++) {
-        constant Look& S = R.looks[i];
-        if (S.info.y != 1 || S.d.y <= 0.f) continue;
-        R.tEmit = tNow;
-        LookBody sb = lookBody(S, R);
-        if (lightSpeed > 0.f) { R.tEmit = tNow - length(sb.c - X) / lightSpeed; sb = lookBody(S, R); }
-        float3 dw = sb.c - X; float dist = length(dw);
-        if (dist <= sb.rad * 1.02f) continue;
-        dw /= dist;
-        float f = dot(dw, eF);
-        if (f <= .05f) continue;
-        float2 P = float2(dot(dw, eR), dot(dw, eU)) / f;          // the star on the tangent plane
+    const int nSrc = R.looks[R.nLook].info.y == 0 ? min(R.looks[R.nLook].info.z, 16) : 0;
+    for (int i = 0; i < nSrc; i++) {
+        constant Look& S = R.looks[R.nLook + 1 + i];
+        float2 P = S.a.xy;                                           // the image on the tangent plane
         float2 edge = float2(tanY * aspect, tanY);
         float2 out2 = max(fabs(P) - edge, 0.f);
         float inFrame = exp(-dot(out2, out2) / (.04f * tanY * tanY)); // ghosts fade as the star leaves the frame
-        float sr = sb.rad / dist;
-        float3 V = starVisible(X, sb.c, sb.rad, R, normalize(cross(dw, eU)), normalize(cross(normalize(cross(dw, eU)), dw)));
-        if (dot(V, 1.f) <= 0.f) continue;
-        float3 mean = S.e.xyz * (1.f - S.f.xyz / 3.f - S.g.xyz / 6.f);
-        float3 Phi = mean * M_PI_F * sr * sr * V * S.d.y;            // the irradiance on the lens
+        float sr = S.a.z;
+        float3 Phi = S.b.xyz;                                        // the irradiance on the lens
         // a point-like star makes the sharp halo and the starburst; a disk many degrees wide smears them out
         float point = 1.f - smoothstep(.01f, .06f, sr);
         float2 q = s - P; float th = length(q);

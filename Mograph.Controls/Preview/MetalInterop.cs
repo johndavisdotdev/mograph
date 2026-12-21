@@ -226,6 +226,7 @@ internal sealed unsafe partial class MetalKerrRenderer : IDisposable
                 Upload(20, scene.NrData.Length > 0 ? scene.NrData : [default(Half)]);
                 _nrVersion = scene.NrVersion;
             }
+            ProbeFlare(uniforms, scene);   // the lens's probe: where the stars' images land, for the flare (.Flare.cs)
             lock (_lock)
             {
                 var cmd = ObjC.Send(_queue, ObjC.Sel("commandBuffer"));
@@ -253,6 +254,7 @@ internal sealed unsafe partial class MetalKerrRenderer : IDisposable
     public void Dispose()
     {
         foreach (var b in _buffers.Values) ObjC.Release(b.Buffer);
+        ReleaseFlare();
         ObjC.Release(_pipeline); ObjC.Release(_queue); ObjC.Release(Device);
     }
 }

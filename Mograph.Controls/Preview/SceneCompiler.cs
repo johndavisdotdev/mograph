@@ -409,7 +409,8 @@ internal sealed class SceneCompiler
         // ── custom shader layers ──
         var customs = layers.OfType<CustomLayer>().Where(c => c.HasVolume || c.HasScreen || c.HasSpacetime || c.HasBackground).ToList();
         var allCustoms = stack.Items.OfType<CustomLayer>().Where(c => c.HasVolume || c.HasScreen || c.HasSpacetime || c.HasBackground).ToList();
-        PackCustom(allCustoms, customs);
+        // a stellar flare event's code is compiled in only when a star has one, so every other frame keeps its exact bytes
+        PackCustom(allCustoms, customs, lookLayers.OfType<StarLayer>().Any(st => st.FlarePeak > 0));
 
         ref var su = ref _data.U;
         su.Lo = new Vector4(instances.Count > 0 ? sceneLo : Vector3.Zero, 0); su.Hi = new Vector4(instances.Count > 0 ? sceneHi : Vector3.Zero, 0);
@@ -644,11 +645,16 @@ internal sealed class SceneCompiler
     }
 
     // ── Custom shaders ──────────────────────────────────────────────────────
-    void PackCustom(List<CustomLayer> all, List<CustomLayer> visible)
+    void PackCustom(List<CustomLayer> all, List<CustomLayer> visible, bool stellarFlare = false)
     {
         // compiled in a stable order; hidden ones stay compiled (switched off) so toggling them does not recompile
         var key = string.Join("|", all.Select(c => $"{c.Id}:{c.SourceVersion}:{c.HasVolume}:{c.HasScreen}:{c.HasSpacetime}:{c.HasBackground}"));
-        if (key != _data.CustomKey) { _data.CustomKey = key; _data.CustomSource = Generate(all); _data.CustomOrder = all; }
+        if (stellarFlare) key += "|+stellar-flare";
+        if (key != _data.CustomKey)
+        {
+            _data.CustomKey = key; _data.CustomOrder = all;
+            _data.CustomSource = (stellarFlare ? "#define MG_STELLAR_FLARE 1\n" : "") + Generate(all);
+        }
         var order = _data.CustomOrder;
         var headers = new GpuCustomHdr[Math.Max(1, order.Count)];
         var size = 0;

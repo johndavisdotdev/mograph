@@ -1590,6 +1590,7 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
     const float3 X = u.X.xyz;
     float2 uv = float2((gid.x + .5f) / u.res.x * 2.f - 1.f, 1.f - (gid.y + .5f) / u.res.y * 2.f);
     float sx = uv.x * u.tanY * u.res.x / u.res.y, sy = uv.y * u.tanY;
+    if (u.debug < 0.f) { sx += u.eF.w; sy += u.eR.w; }   // the lens's probe: a window centred at (eF.w, eR.w) (MetalKerrRenderer.Flare.cs)
     // the camera's frame: its 4-velocity U and three legs orthonormal under the spacetime's metric (Gram–Schmidt)
     // the camera moves with coordinate velocity dx/dT: U = γ(1, v), when that is timelike here; else (or at rest in a
     // place nothing can be at rest, as inside a horizon) the observer falling along the T = const normals
@@ -1666,6 +1667,7 @@ kernel void kerr(texture2d<float, access::write> out [[texture(0)]],
         out.write(float4(o, 1.f), gid); return;
     }
     if (!done && ray.open > 0.f && length(dir) > 0.f) col += Tr * Tc * skyFor(normalize(dir), ray, R, cp, ch, u, G);
+    if (u.debug < 0.f) { out.write(Tc.x < 0.f ? float4(col, -Tc.x) : float4(0.f), gid); return; }   // the probe: a star's light, and which
     if (R.nLook > 0 && u.debug <= 0.f) col += lensFlare(float2(sx, sy), u.tanY, u.res.x / u.res.y, X, u.eF.xyz, u.eR.xyz, u.eU.xyz, scene.time, u.lightSpeed, R);
     col *= exp2(u.expo) * .9f;
     if (u.grade) { float l = dot(col, float3(.2126f, .7152f, .0722f)); col = mix(col, l * float3(1.15f, .78f, .45f), .55f); }

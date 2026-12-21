@@ -66,8 +66,9 @@ with a stark lens flare) and G4 (a flare that the terrain hides), Testing → Fl
    flare has its own approximate occlusion model (the old `starVisible`, which tested spheres at the datum radius, is
    removed).
 2. **Probe mode reuses the `kerr` kernel** with `debug < 0`. The window is passed in spare uniform components:
-   `eF.w` = window centre sx, `eR.w` = window centre sy, `eU.w` = window half-height (tangent units); the probe's own
-   `res` sets its pixel grid. No struct, signature or binding changes (merge safety with the swarm branch).
+   `eF.w` = window centre sx, `eR.w` = window centre sy; the window's half-height rides in the probe's own `tanY` and
+   its pixel grid in its own `res` (as built: `eU.w` stays free). No struct, signature or binding changes (merge safety
+   with the swarm branch).
 3. **A ray that ends on a star marks it in `Tc`** (dead after a surface hit): `looksSurface` sets
    `Tc = float3(−1 − which, 0, 0)` after drawing a star. In probe mode the kernel writes `float4(col, star index + 1)`
    for such rays and 0 otherwise, before exposure and tone mapping, into an RGBA32Float shared texture. Foreground air
@@ -94,6 +95,12 @@ with a stark lens flare) and G4 (a flare that the terrain hides), Testing → Fl
 10. **Mesh lights (GpuLight) are not boosted** by the flare (no mesh is lit by the star in the film today). Recorded as
     unresolved for the Keystone craft.
 11. **Constant flare temperature** through the event (the cooling to ≈ 8,000 K in the gradual phase is not modelled).
+12. **The flare event's code is compiled only into scenes that have one.** `SceneCompiler.PackCustom` appends
+    `|+stellar-flare` to the custom key and prepends `#define MG_STELLAR_FLARE 1` to the custom source when a star has
+    `FlarePeak > 0`; `#if MG_STELLAR_FLARE` in `Bodies.metal` guards `planetLight`'s boost and the `starFlared` call.
+    Every other frame keeps its exact bytes: with the boost always compiled in, a codegen change moved 8 pixels of
+    `HalogenRenderTests.EarthLikePlanets_Unchanged` by up to 59/255 with the event off. Keying the peak from 0 to > 0
+    rebuilds the pipeline once.
 
 ## Review Focus
 
