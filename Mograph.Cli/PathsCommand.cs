@@ -15,7 +15,7 @@ static class PathsCommand
 
     public static int Paths(IReadOnlyList<string> words)
     {
-        var a = Args.Parse("paths", words, ["--layers", "--out", "--fps", "--to"]);
+        var a = Args.Parse("paths", words, ["--layers", "--out", "--fps", "--from", "--to"]);
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var list = a.Require("--layers", "ID,ID");
         var outFile = a.Require("--out", "FILE.json");
@@ -23,8 +23,10 @@ static class PathsCommand
         if (ids.Any(string.IsNullOrEmpty)) throw new UsageException($"--layers “{list}” has an empty layer id");
         if (ids.GroupBy(i => i).FirstOrDefault(g => g.Count() > 1) is { } twice) throw new UsageException($"--layers names “{twice.Key}” more than once");
         var fps = Args.Integer(a.Get("--fps") ?? "30", "--fps", 1, 10000);
-        double? toGiven = a.Get("--to") is { } toText ? Args.Time(toText, "--to", withinDefaultLength: false) : null;
-        if (toGiven <= 0) throw new UsageException("--to must be after the start of the film");
+        // --from may be before film time 0: the bodies' past is the backwards run (Ruling O1)
+        var from = a.Get("--from") is { } fromText ? Args.Time(fromText, "--from", withinDefaultLength: false, beforeZero: true) : 0;
+        double? toGiven = a.Get("--to") is { } toText ? Args.Time(toText, "--to", withinDefaultLength: false, beforeZero: true) : null;
+        if (toGiven <= from) throw new UsageException(from == 0 ? "--to must be after the start of the film" : "--to must be after --from");
 
         var s = Session.Open(path);
         s.RequireClean("traced");
@@ -34,7 +36,8 @@ static class PathsCommand
         if (ids.FirstOrDefault(i => !simulated.Contains(i)) is { } missing)
             throw new CliException($"the layer “{missing}” is not simulated; the simulated layers are: {(simulated.Count == 0 ? "none" : string.Join(", ", simulated))}");
 
-        var n = (int)Math.Floor(to * fps + 1e-9) + 1;
+        var first = (int)Math.Ceiling(from * fps - 1e-9);
+        var n = (int)Math.Floor(to * fps + 1e-9) + 1 - first;
         var layers = new JsonObject();
         foreach (var id in ids)
         {
@@ -42,7 +45,7 @@ static class PathsCommand
             double? crossed = null;
             for (var k = 0; k < n; k++)
             {
-                var t = k / (double)fps;
+                var t = (first + k) / (double)fps;
                 var f = sim.BodyAt(id, t)!.Value;
                 var x = f.Carry?.Point(f.X) ?? f.X; var v = f.Carry?.Vector(f.V) ?? f.V;
                 ts.Add(t); xs.Add(new JsonArray(x.X, x.Y, x.Z)); vs.Add(new JsonArray(v.X, v.Y, v.Z));

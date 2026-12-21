@@ -95,7 +95,8 @@ public sealed class FrameRenderer : IDisposable
         if (s.CameraAt is { } at && lightSpeed > 0)
         {
             const double e = 1.0 / 240;
-            var v = (at(time + e).Position.ToVector3() - at(Math.Max(0, time - e)).Position.ToVector3()) / (float)((time + e - Math.Max(0, time - e)) * lightSpeed);
+            var lo = time < 0 ? time - e : Math.Max(0, time - e);   // before 0 a central difference (Ruling O2); from 0 as before
+            var v = (at(time + e).Position.ToVector3() - at(lo).Position.ToVector3()) / (float)((time + e - lo) * lightSpeed);
             if (v.LengthSquared() > 1e-12f) vel = new System.Numerics.Vector4(v, 1);
         }
         if (debugRays != 0) vel = System.Numerics.Vector4.Zero;   // the ray check compares with a camera at rest

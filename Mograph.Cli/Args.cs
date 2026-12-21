@@ -83,12 +83,15 @@ sealed class Args
     }
 
     /// <summary>A film time: seconds (2.5) or a timecode (HH:MM:SS:FF, MM:SS:FF, MM:SS), inside the film. With
-    /// <paramref name="withinDefaultLength"/> false the end is not checked here (a project's film may be longer than the default).</summary>
-    public static double Time(string text, string what, bool withinDefaultLength = true)
+    /// <paramref name="withinDefaultLength"/> false the end is not checked here (a project's film may be longer than the default).
+    /// With <paramref name="beforeZero"/> a time before film time 0 is taken (Ruling O2: a time-lapse take starts there).</summary>
+    public static double Time(string text, string what, bool withinDefaultLength = true, bool beforeZero = false)
     {
-        if (Timecode.Parse(text, FilmClock.Fps) is not { } t || !double.IsFinite(t))
+        var minus = beforeZero && text.StartsWith('-');
+        if (Timecode.Parse(minus ? text[1..] : text, FilmClock.Fps) is not { } t || !double.IsFinite(t))
             throw new UsageException($"{what} “{text}” is not a time: give seconds (2.5) or a timecode (00:00:02:15)");
-        if (t < 0) throw new UsageException($"{what} {text} is before the start of the film");
+        if (minus) t = -t;
+        if (t < 0 && !beforeZero) throw new UsageException($"{what} {text} is before the start of the film");
         if (withinDefaultLength && t > FilmClock.Duration) throw new UsageException($"{what} {text} is after the end of the film ({FilmClock.Duration} s)");
         return t;
     }

@@ -273,8 +273,10 @@ internal sealed class SceneCompiler
         //    the other), and so does a camera that has gone through: the history then runs on past the film time by `lead`.
         var lead = worms.Count > 0 ? Math.Min(60, 2 * worms.Sum(w => Math.Abs(w.Offset)) + Math.Abs(gravity.CameraShift)) : 0;
         if (lead < 1e-6) lead = 0;
-        var histK = (gravity.LightSpeed > 0 || lead > 0) && gravity.TransformAt is not null && (time > 0 || lead > 0) ? (lead > 0 ? 64 : 40) : 0;
-        var histW = (float)(Math.Min(time, 600) + lead);
+        // before film time 0 (Ruling O2) the bodies have a past (the backwards run), so the history spans 600 s as late
+        // in the film; at 0 and after, as it always was
+        var histK = (gravity.LightSpeed > 0 || lead > 0) && gravity.TransformAt is not null && (time > 0 || time < 0 || lead > 0) ? (lead > 0 ? 64 : 40) : 0;
+        var histW = (float)((time < 0 ? 600 : Math.Min(time, 600)) + lead);
         var motion = new List<Matrix4x4>();
 
         // ── star and planet looks: they draw their meshes as exact spheres (Bodies.metal), so the triangles are hidden ──

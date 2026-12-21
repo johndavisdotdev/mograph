@@ -97,7 +97,7 @@ static partial class RenderCommands
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var output = a.Require("--out", "FILE.png");
         var atText = a.Get("--at");
-        var t = atText is not null ? Args.Time(atText, "--at", withinDefaultLength: false) : 0;
+        var t = atText is not null ? Args.Time(atText, "--at", withinDefaultLength: false, beforeZero: true) : 0;
         var (w, h) = Args.Size(a.Get("--size") ?? "1920x1080", "--size");
         var ss = Args.Integer(a.Get("--supersample") ?? "1", "--supersample", 1, 8);
         if ((long)w * ss > 16384 || (long)h * ss > 16384) throw new UsageException($"--size {w}x{h} with --supersample {ss} is more than 16384 pixels a side");
@@ -124,8 +124,8 @@ static partial class RenderCommands
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var output = a.Require("--out", "FILE.mp4 or FILE.mov");
         var (fromText, toText) = (a.Get("--from"), a.Get("--to"));
-        var from = fromText is not null ? Args.Time(fromText, "--from", withinDefaultLength: false) : 0;
-        double? toGiven = toText is not null ? Args.Time(toText, "--to", withinDefaultLength: false) : null;
+        var from = fromText is not null ? Args.Time(fromText, "--from", withinDefaultLength: false, beforeZero: true) : 0;
+        double? toGiven = toText is not null ? Args.Time(toText, "--to", withinDefaultLength: false, beforeZero: true) : null;
         if (toGiven <= from) throw new UsageException($"--to {toGiven:0.###} s is not after --from {from:0.###} s");
         var fps = Args.Integer(a.Get("--fps") ?? FilmClock.Fps.ToString(System.Globalization.CultureInfo.InvariantCulture), "--fps", 1, 240);
         var (w, h) = Args.Size(a.Get("--size") ?? "1920x1080", "--size");

@@ -694,4 +694,29 @@ public class CliTests : IDisposable
         Assert.Contains(id, bad.Err);
         Assert.False(File.Exists(Path.Combine(_dir, "q.json")));
     }
+
+    /// <summary>Ruling O1/O2 (RHI-2166): paths before film time 0, from the backwards run.</summary>
+    [Fact]
+    public void Paths_FromANegativeTime_RunBackwards()
+    {
+        var project = Golden.Project("falling");
+        var root = JsonNode.Parse(File.ReadAllText(project))!;
+        var id = (string)root["layers"]!.AsArray().First(l => (string?)l!["kind"] == "mesh" && (string?)l["motion"] == "free")!["id"]!;
+        var outFile = Path.Combine(_dir, "past.json");
+
+        var (code, _, err) = Run("paths", project, "--layers", id, "--fps", "10", "--from", "-2", "--to", "1", "--out", outFile);
+
+        Assert.True(code == 0, err);
+        var layer = JsonNode.Parse(File.ReadAllText(outFile))!["layers"]![id]!;
+        Assert.Equal(31, layer["t"]!.AsArray().Count);
+        Assert.Equal(-2.0, (double)layer["t"]![0]!, 12);
+        Assert.Equal(0.0, (double)layer["t"]![20]!, 12);
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        ProjectFile.Read(root, scene, anim);
+        using var sim = new SceneSimulation(scene, anim);
+        var f = sim.BodyAt(id, -1.5)!.Value;
+        for (var k = 0; k < 3; k++) Assert.Equal(f.X[k], (double)layer["x"]![5]![k]!, 9);
+        // it moves before 0: the past is not the start held still
+        Assert.True((sim.BodyAt(id, -2)!.Value.X - sim.BodyAt(id, 0)!.Value.X).Length > 1e-6);
+    }
 }

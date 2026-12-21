@@ -16,8 +16,9 @@ const string Usage = """
                     made from another project file, build or options is stale and rendered again; --encode-only renders nothing
                     and encodes the frames on disk as they are
       solve P.json --quality draft|normal|high --save F [--span S] [--light-speed U]
-      paths P.json --layers ID,ID --out F.json [--fps N] [--to S]
-                    where the simulation takes those layers' bodies, every 1/fps s to --to (default 30 fps, to the project's end), as
+      paths P.json --layers ID,ID --out F.json [--fps N] [--from S] [--to S]
+                    where the simulation takes those layers' bodies, every 1/fps s from --from (default 0) to --to (default 30 fps,
+                    to the project's end), as
                     mograph-paths/1 JSON: t, the drawn position x and velocity v (units, units/s), and the time each went through a wormhole
 
       project show P.json [--json]
@@ -27,7 +28,8 @@ const string Usage = """
       project key P.json LAYER|camera|scene PARAM --at S --value V
       project camera P.json [--pos X,Y,Z] [--yaw D] [--pitch D] [--roll D] [--fov D]
 
-    LAYER is a layer's name or id. Times are seconds (2.5) or timecodes (00:00:02:15).
+    LAYER is a layer's name or id. Times are seconds (2.5) or timecodes (00:00:02:15). render --at, film --from/--to and
+    paths --from/--to take times before 0 (-120): the bodies' past is the simulation run backwards.
     project commands write the file back; add --out F to write elsewhere.
     """;
 

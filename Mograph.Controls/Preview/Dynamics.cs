@@ -142,7 +142,23 @@ public sealed class Dynamics : Relativity.IMotion
     public bool Stalled { get; private set; }
 
     public Dynamics(IReadOnlyList<DynamicBody> bodies, double lightSpeed, IReadOnlyList<DynamicWormhole>? wormholes = null)
+        : this(bodies, lightSpeed, wormholes, past: false) { }
+
+    // ── film time before 0 (Ruling O1, RHI-2166) ──
+    // The same bodies, field and integrator, run backwards from the t = 0 state with negative steps: sample k is film
+    // time −k / PastRate. Made on the first question about a time before 0, so the forward run is untouched.
+    /// <summary>Samples per film second before 0: nothing moves fast out there (the hole is ≥ 10 Mkm from the mouths).</summary>
+    public const int PastRate = 30;
+    readonly bool _isPast;
+    readonly int _rate = Rate;
+    readonly (IReadOnlyList<DynamicBody> B, double C, IReadOnlyList<DynamicWormhole>? W) _made;
+    Dynamics? _past;
+    Dynamics Past => _past ??= new Dynamics(_made.B, _made.C, _made.W, past: true);
+
+    Dynamics(IReadOnlyList<DynamicBody> bodies, double lightSpeed, IReadOnlyList<DynamicWormhole>? wormholes, bool past)
     {
+        _isPast = past; if (past) _rate = PastRate;
+        _made = (bodies, lightSpeed, wormholes);
         _w = [.. wormholes ?? []]; _nb = bodies.Count;
         _b = [.. bodies, .. _w.SelectMany(w => Enumerable.Range(0, 2).Select(sd =>
         {
@@ -195,7 +211,7 @@ public sealed class Dynamics : Relativity.IMotion
     /// last), or null.</summary>
     public Crossing? LastCrossing(int body, double t)
     {
-        t = Math.Max(0, t);
+        if (t < 0 || _isPast) return null;               // nothing crosses before 0 (Ruling O1)
         var k = (int)Math.Floor(t * Rate);
         Extend(k + 1);
         // At gives the nearer sample across a crossing: the one it reads from
@@ -230,7 +246,8 @@ public sealed class Dynamics : Relativity.IMotion
     /// <summary>A body at a film time (computed up to there on first use), interpolated between samples.</summary>
     public BodySample At(int body, double t)
     {
-        t = Math.Max(0, t);
+        if (_isPast) return PastAt(body, t);
+        if (t < 0) return Past.PastAt(body, t);
         var k = (int)Math.Floor(t * Rate);
         Extend(k + 1);
         if (k + 1 >= _samples.Count) return _samples[^1][body];
@@ -251,7 +268,7 @@ public sealed class Dynamics : Relativity.IMotion
     /// line, so this runs on smoothly where At has to hold the nearer sample.</summary>
     public (D3 X, D3 V) StartChartAt(int body, double t)
     {
-        t = Math.Max(0, t);
+        if (t < 0) { var p = At(body, t); return (p.X, p.V); }   // no crossing before 0 (Ruling O1)
         var k = (int)Math.Floor(t * Rate);
         Extend(k + 1);
         static (D3 X, D3 V) Back(BodySample s)
@@ -271,6 +288,22 @@ public sealed class Dynamics : Relativity.IMotion
         return (xa * h00 + va * (h10 * h) + xb * h01 + vb * (h11 * h), va * (1 - s) + vb * s);
     }
 
+    /// <summary>The past run's body at film time t ≤ 0 (sample k at −k / PastRate), by the same cubic Hermite as At.</summary>
+    BodySample PastAt(int body, double t)
+    {
+        var tau = Math.Max(0, -t);
+        var k = (int)Math.Floor(tau * _rate);
+        Extend(k + 1);
+        if (k + 1 >= _samples.Count) return _samples[^1][body];
+        var a = _samples[k][body]; var b = _samples[k + 1][body];
+        var s = tau * _rate - k; var h = -1.0 / _rate;
+        double s2 = s * s, s3 = s2 * s;
+        double h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+        var x = a.X * h00 + a.V * (h10 * h) + b.X * h01 + b.V * (h11 * h);
+        var near = s < .5 ? a : b;
+        return new BodySample(x, a.V * (1 - s) + b.V * s, near.Mass, a.ProperTime + (b.ProperTime - a.ProperTime) * s, near.Swallowed, near.Sheet, near.Absent, near.Turn, near.Carry);
+    }
+
     void Record()
     {
         var row = new BodySample[_b.Length];
@@ -282,14 +315,15 @@ public sealed class Dynamics : Relativity.IMotion
 
     void Extend(int samples)
     {
-        var dT = _c / Rate;
+        var dT = _c / _rate;
         while (_samples.Count <= samples && !Stalled)
         {
-            var target = _samples.Count * dT;
+            var target = _isPast ? -(_samples.Count * dT) : _samples.Count * dT;
             var guard = 0;
-            while (_T < target - 1e-12)
+            // (forward, the comparison and the step are written exactly as they always were: bit for bit the same run)
+            while (_isPast ? _T > target + 1e-12 : _T < target - 1e-12)
             {
-                var h = Math.Min(StepSize(), target - _T);
+                var h = _isPast ? -Math.Min(StepSize(), _T - target) : Math.Min(StepSize(), target - _T);
                 Step(h);
                 if (++guard > 200_000) { Stalled = true; Events.Add($"The simulation stalled near film time {_T / _c:0.###} s (bodies too close to integrate)."); break; }
             }
@@ -410,7 +444,7 @@ public sealed class Dynamics : Relativity.IMotion
     /// <summary>A keyframed body's acceleration d²x/dT², from its path.</summary>
     D3 PathAccel(int j, double T)
     {
-        const double e = 1.0 / 240; var t = Math.Max(T / _c, e); var p = _b[j].Path!;
+        const double e = 1.0 / 240; var t = T / _c; if (t >= 0) t = Math.Max(t, e); var p = _b[j].Path!;
         return (p(t + e) - p(t) * 2 + p(t - e)) * (1 / (e * e * _c * _c));
     }
 
@@ -419,7 +453,8 @@ public sealed class Dynamics : Relativity.IMotion
         var t = T / _c; const double e = 1.0 / 480;
         var p = _b[j].Path!;
         var x = p(t);
-        var v = (p(t + e) - p(Math.Max(0, t - e))) * (1 / (t + e - Math.Max(0, t - e)));
+        var lo = t < 0 ? t - e : Math.Max(0, t - e);     // before 0 (the past run): a central difference
+        var v = (p(t + e) - p(lo)) * (1 / (t + e - lo));
         return (x, v * (1 / _c));
     }
 
@@ -633,7 +668,7 @@ public sealed class Dynamics : Relativity.IMotion
 
     double StepSize()
     {
-        var h = _c / Rate;
+        var h = _c / _rate;
         for (var i = 0; i < _b.Length; i++)
         {
             if (!Moves(i)) continue;
