@@ -1,0 +1,39 @@
+namespace Mograph.Controls.Layers;
+
+/// <summary>
+/// The Keystone swarm (G15, RHI-2147): about 3,000 small craft in crews on both mouths of a wormhole. The layer draws
+/// nothing by itself; it carries the swarm's parameters: the asset folder (keystone.glb and keystone_channels.json), the
+/// wormhole it holds open, how many craft in how many crews, the placement's seed, and the hero's station (world, the
+/// swarm camera's subject). The craft are placed by <see cref="Swarm.SwarmPlan"/>, scheduled by
+/// <see cref="Swarm.ClipSchedule"/> and moved by <see cref="Swarm.SwarmTracks"/>.
+/// </summary>
+public sealed class SwarmLayer : Layer
+{
+    public override string KindLabel => "Swarm";
+    public override string Glyph => "⁂";
+
+    /// <summary>The asset folder: keystone.glb and keystone_channels.json.</summary>
+    public string AssetDir { get; set; } = "";
+    /// <summary>The wormhole layer whose mouths the crews sit on.</summary>
+    public string? WormholeId { get; set; }
+
+    int _count = 3000, _seed = 15, _crews = 460;
+    public int Count { get => _count; set { _count = Math.Max(0, value); Touch(LayerChange.Structure); } }
+    public int Seed { get => _seed; set { _seed = value; Touch(LayerChange.Structure); } }
+    public int Crews { get => _crews; set { _crews = Math.Max(2, value); Touch(LayerChange.Structure); } }
+    /// <summary>The hero's station (world units): mouth B's crew nearest it is moved onto it, and its hero is craft 0.</summary>
+    public double HeroX { get; set; }
+    public double HeroY { get; set; }
+    public double HeroZ { get; set; }
+
+    public override IEnumerable<LayerParam> Params()
+    {
+        yield return OpacityParam();
+        yield return P("count", "Craft", "Swarm", () => Count, v => Count = (int)Math.Round(v), 0, 10000, format: "0");
+        yield return P("crews", "Crews", "Swarm", () => Crews, v => Crews = (int)Math.Round(v), 2, 2000, format: "0");
+        yield return P("seed", "Seed", "Swarm", () => Seed, v => Seed = (int)Math.Round(v), 0, 1000000, format: "0");
+        yield return P("hx", "Hero station x", "Swarm", () => HeroX, v => { HeroX = v; Touch(LayerChange.Structure); }, -1e6, 1e6, format: "0.000000");
+        yield return P("hy", "Hero station y", "Swarm", () => HeroY, v => { HeroY = v; Touch(LayerChange.Structure); }, -1e6, 1e6, format: "0.000000");
+        yield return P("hz", "Hero station z", "Swarm", () => HeroZ, v => { HeroZ = v; Touch(LayerChange.Structure); }, -1e6, 1e6, format: "0.000000");
+    }
+}

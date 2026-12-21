@@ -99,6 +99,7 @@ public static class ProjectFile
             case WormholeLayer wh: o["kind"] = "wormhole"; o["motion"] = wh.Motion == WormholeMotion.Free ? "free" : "keyframed"; break;
             case StarLayer st: o["kind"] = "star"; o["target"] = st.TargetLayerId; break;
             case PlanetLayer pl: o["kind"] = "planet"; o["target"] = pl.TargetLayerId; break;
+            case SwarmLayer sw: o["kind"] = "swarm"; o["path"] = sw.AssetDir; o["target"] = sw.WormholeId; break;
         }
         var values = new JsonObject();
         foreach (var p in l.Params()) values[p.Id] = Math.Round(p.Get(), 6);
@@ -174,6 +175,9 @@ public static class ProjectFile
                         break;
                     case "planet":
                         layer = new PlanetLayer { Id = id, TargetLayerId = (string?)o["target"] };
+                        break;
+                    case "swarm":
+                        layer = new SwarmLayer { Id = id, AssetDir = (string?)o["path"] ?? "", WormholeId = (string?)o["target"] };
                         break;
                     case var kind:
                         problems.Add($"{(string?)o["name"]}: the layer kind \"{kind}\" is not known to this version, so the layer was skipped");
