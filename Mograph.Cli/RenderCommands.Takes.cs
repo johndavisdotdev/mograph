@@ -140,6 +140,10 @@ static partial class RenderCommands
                     Console.Error.WriteLine($"[takes] {renders} frames rendered ({clock.Elapsed.TotalSeconds / renders:0.00} s a frame); now frame {n} of {first}–{end - 1}, {cameras[c]}");
             }
 
+        // a time-scaled take's frame-by-frame time map, beside its frames, encoded or not (the meter reads it)
+        if (!encodeOnly)
+            for (var c = 0; c < cameras.Count; c++)
+                if (!maps[c].IsIdentity && ends[c] > 0) maps[c].WriteSidecar(Path.Combine(outDir, $"{cameras[c]}.timemap.json"), fps, 0, ends[c]);
         var films = new List<string>[cameras.Count];
         for (var c = 0; c < cameras.Count; c++) films[c] = [];
         if (encode)
@@ -157,7 +161,6 @@ static partial class RenderCommands
                 // a time-scale is marked in the film (a chapter, a comment) and beside it (the frame-by-frame time map)
                 var chapters = maps[c].IsIdentity ? null : maps[c].Chapters(first / (double)fps).Where(x => x.End > 0 && x.Start < (ends[c] - first) / (double)fps).ToList();
                 var comment = maps[c].IsIdentity ? null : $"{cameras[c]}: take time runs as film time except " + string.Join("; ", chapters!.Select(x => x.Title)) + $"; frame-by-frame map in {cameras[c]}.timemap.json";
-                if (!maps[c].IsIdentity) maps[c].WriteSidecar(Path.Combine(outDir, $"{cameras[c]}.timemap.json"), fps, first, ends[c] - first);
                 foreach (var (ext, codec) in new[] { ("mov", FilmCodec.ProRes), ("mp4", FilmCodec.H264) })
                 {
                     try { FilmEncoder.EncodeSequence(pattern, first, ends[c] - first, fps, timecode, Path.Combine(outDir, $"{cameras[c]}.{ext}"), codec, ffmpeg, chapters, comment); }

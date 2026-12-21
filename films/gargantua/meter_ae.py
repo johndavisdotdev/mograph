@@ -7,10 +7,12 @@ out and one meter per camera.
   python3 -I films/gargantua/meter_ae.py probes
       writes meter/probe{14,1,-12}.json: copies of gargantua-v2.json whose scene.exposure and every exposure and
       exposure.<id> curve hold one constant key (14, 1 or −12).
-  python3 -I films/gargantua/meter_ae.py meter ROOT
+  python3 -I films/gargantua/meter_ae.py meter ROOT [--cameras ID,ID]
       reads ROOT/probe{e}/<id>/frames/*.png (rendered by `mograph takes … --fps 3`), merges the three probes into
       scene luminance per pixel, meters each frame, lags the result like a camera's auto-exposure and writes the
-      exposure.<id> keys (linear, 15 fps) into gargantua-v2.json; every intermediate goes to meter/ae.json.
+      exposure.<id> keys (linear, 15 fps) into gargantua-v2.json; every intermediate goes to meter/ae.json. With
+      --cameras only those are metered (the others' curves are left as they are). A take with a time-scale is read
+      through its ROOT/probe{e}/<id>.timemap.json: its frames are keyed at their film times (Plan 2, Ruling 16).
 
 The merge: ACES and the 2.2 gamma are inverted (by a table over the 16-bit display codes), and each pixel comes from
 the most exposed probe that does not clip it (display value < 0.92 in every channel). A pixel clipped in every probe
@@ -231,7 +233,28 @@ def decode(frames_dir, start, count, w, h):
     return [a[i * per:(i + 1) * per] for i in range(count)]
 
 
-def meter(root):
+def _timemap(probe_dir, camera):
+    path = os.path.join(probe_dir, f"{camera}.timemap.json")
+    if not os.path.exists(path): return None
+    with open(path) as fh: return json.load(fh)
+
+
+def frame_times(probe_dir, camera, first, count):
+    """Film times of a camera's frames first..first+count−1: take time n/fps, through the camera's time map when its
+    take has one (<camera>.timemap.json beside the frames, written by `mograph takes`; Ruling 16)."""
+    tm = _timemap(probe_dir, camera)
+    if tm is None: return [n / FPS_PROBE for n in range(first, first + count)]
+    by_n = {round(t * tm["fps"]): f for t, f in tm["frames"]}
+    return [by_n[n] for n in range(first, first + count)]
+
+
+def frame_count(probe_dir, camera, fps, end):
+    """How many frames the camera's take has: its time map's, else the film's ceil(end · fps)."""
+    tm = _timemap(probe_dir, camera)
+    return len(tm["frames"]) if tm is not None else math.ceil(end * fps - 1e-9)
+
+
+def meter(root, only=None):
     proj = json.load(open(PROJECT))
     split, end = proj["timeline"]["split"], proj["timeline"]["end"]
     sizes = set()
@@ -241,7 +264,6 @@ def meter(root):
         sizes.add((man["width"], man["height"]))
     if len(sizes) != 1: raise SystemExit(f"the probes differ in size: {sorted(sizes)}")
     (w, h), = sizes
-    last = math.ceil(end * FPS_PROBE - 1e-9) - 1            # the last probe frame inside the film
     curves = {c["id"]: c for c in proj["animation"]["curves"]}
     ae = {"probes": list(PROBES), "size": [w, h], "fps_probe": FPS_PROBE, "fps_keys": FPS_KEYS, "split": split,
           "end": end, "probes_by_camera": {k: list(v) for k, v in PROBES_BY_CAMERA.items()},
@@ -249,6 +271,8 @@ def meter(root):
           "TAU_CLOSE": TAU_CLOSE, "KEY": KEY, "HL_FRAC": HL_FRAC, "HL_LEVEL": HL_LEVEL, "CAP": CAP, "CLIP": CLIP},
           "cameras": {}}
     for cid in proj["cameras"]:
+        if only and cid not in only: continue
+        last = frame_count(os.path.join(root, f"probe{PROBES[0]}"), cid, FPS_PROBE, end) - 1
         first = math.ceil(meter_from(cid, split) * FPS_PROBE - 1e-9)
         probes = probes_for(cid)
         dirs = {e: os.path.join(root, f"probe{e}", cid, "frames") for e in probes}
@@ -256,6 +280,7 @@ def meter(root):
                    if not _complete(os.path.join(dirs[e], f"{n:06d}.png"))]
         if missing: raise SystemExit(f"{cid}: probe{missing[0][0]} frame {missing[0][1]} is missing or incomplete")
         count = last - first + 1
+        times = frame_times(os.path.join(root, f"probe{PROBES[0]}"), cid, first, count)
         px = {e: decode(dirs[e], first, count, w, h) for e in probes}
         rows = {k: [] for k in ("t", "logavg", "p99.5", "e_key", "e_hl", "target", "clipped")}
         thr = CLIP * 65535
@@ -265,7 +290,7 @@ def meter(root):
             s = stats(lums, cid)
             low = frame[min(probes)]
             clipped = sum(1 for j in range(0, len(low), 3) if low[j] >= thr or low[j + 1] >= thr or low[j + 2] >= thr)
-            rows["t"].append((first + i) / FPS_PROBE)
+            rows["t"].append(times[i])
             for k in ("logavg", "p99.5", "e_key", "e_hl", "target"): rows[k].append(s[k])
             rows["clipped"].append(clipped / (w * h))
         keys = camera_keys(cid, rows["t"], rows["target"], split, end)
@@ -284,4 +309,5 @@ def meter(root):
 if __name__ == "__main__":
     if sys.argv[1:] == ["probes"]: write_probes()
     elif len(sys.argv) == 3 and sys.argv[1] == "meter": meter(sys.argv[2])
-    else: raise SystemExit("usage: meter_ae.py probes | meter ROOT")
+    elif len(sys.argv) == 5 and sys.argv[1] == "meter" and sys.argv[3] == "--cameras": meter(sys.argv[2], sys.argv[4].split(","))
+    else: raise SystemExit("usage: meter_ae.py probes | meter ROOT [--cameras ID,ID]")

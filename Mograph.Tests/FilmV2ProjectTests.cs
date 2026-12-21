@@ -759,4 +759,80 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
         var fast = await AsCompiled("swarm", times.Where((_, k) => k % 10 == 0).Append(times[^1]), (t, any) => any || F.Scene.Place.Superluminal, false);
         Assert.False(fast, "the swarm's station is faster than light: a static observer cannot hold it");
     }
+
+    // ── the Keystone swarm (Plan 2, RHI-2147) ──────────────────────────────────────────────────────────────────────
+    static Mograph.Controls.Layers.SwarmLayer SwarmL => F.Scene.Layers.Items.OfType<Mograph.Controls.Layers.SwarmLayer>().Single();
+
+    [Fact]
+    public void Project_HasSwarmLayer_TargetingTheWormhole()
+    {
+        Open();
+        var l = SwarmL;
+        Assert.Equal("wh", l.WormholeId);
+        Assert.True(File.Exists(Path.Combine(l.AssetDir, "keystone.glb")) && File.Exists(Path.Combine(l.AssetDir, "keystone_channels.json")));
+        Assert.Equal((3000, 460, 15), (l.Count, l.Crews, l.Seed));
+        Assert.Equal(Timeline("arrive"), l.Arrive, 6); Assert.Equal(Timeline("collapse"), l.Collapse, 6);
+        Assert.Equal(Timeline("enterA") - 1, l.FreeFrom, 6); Assert.Equal(Timeline("flat") + 2, l.FreeTo, 6);
+        // the hero's station is Plan 1's: 45° from B's exit pole, 3 km (proper) above mid-throat
+        var b = Mouth('b'); var st = new D3(l.HeroX, l.HeroY, l.HeroZ); var rho = (st - b).Length;
+        Assert.InRange((rho - Wormhole.Radius * Wormhole.Radius / (4 * rho)) * UnitKm, 2.97, 3.03);
+    }
+
+    [Fact]
+    public void SwarmCamera_Is40To80mFromHero_HeroAboutAThirdOfFrame()
+    {
+        Open();
+        var l = SwarmL; var t = Timeline("arrive") + 10;
+        var worm = Mograph.Controls.Swarm.SwarmRuntime.Worm(F.Sim, l);
+        var w0 = worm(l.FreeFrom);
+        var hero = Mograph.Controls.Swarm.SwarmPlan.Build(l, w0, new D3(l.HeroX, l.HeroY, l.HeroZ))[0];
+        var psi = Mograph.Controls.Swarm.SwarmPlan.Psi(w0, (hero.Station - w0.Bm.C).Length);
+        var c = Cam("swarm", t); var o = P(c.Position);
+        var metres = (hero.Station - o).Length * psi * UnitKm * 1000;
+        // the hero, posed at its clip there, projected by the camera's pinhole
+        var asset = KeystoneAssetTests.Asset;
+        var cs = Mograph.Controls.Swarm.ClipSchedule.At(hero, t, new(l.Arrive, l.Collapse), asset.Channels);
+        var pose = asset.PartPose(cs.Clip, cs.ClipTime);
+        var x = D3.Cross(hero.Up, hero.Nose); var k = 1 / (847_500 * psi);
+        double lo = 9, hi = -9, mid = 0; var n = 0;
+        for (var p = 0; p < asset.Parts.Count; p++)
+            for (var v = 0; v < asset.Parts[p].Pos.Length; v += 7)
+            {
+                var q = System.Numerics.Vector3.Transform(asset.Parts[p].Pos[v], pose[p]);
+                var wpt = hero.Station + (x * q.X + hero.Up * q.Y + hero.Nose * q.Z) * k;
+                var pr = Frustum.Project(c, wpt, Aspect);
+                Assert.True(pr.Front);
+                lo = Math.Min(lo, pr.X); hi = Math.Max(hi, pr.X); mid += pr.X; n++;
+            }
+        var span = (hi - lo) / 2; mid /= n;
+        // the fov (60°) is vertical: the 4:3 frame is 75° across, so Ruling 17's 17° is 0.23 of the width (Ruling 32)
+        var tanX = Math.Tan(c.Fov * Math.PI / 360) * Aspect;
+        var deg = (Math.Atan(hi * tanX) - Math.Atan(lo * tanX)) * 180 / Math.PI;
+        log.WriteLine($"swarm camera: {metres:0.0} m (proper) from the hero; at arrive + 10 s ({cs.Clip} {cs.ClipTime:0.00} s) it spans {deg:0.0}° = {span:P1} of the width, centred at x = {mid:0.00}");
+        Assert.InRange(metres, 40, 80);
+        Assert.InRange(deg, 15, 20);
+        Assert.InRange(mid, -.6, 0);   // centred-left
+    }
+
+    [Fact]
+    public void SwarmCamera_HasFloatingOrigin_AndOneSlowSegment()
+    {
+        Open();
+        Assert.True(F.Anim.FloatingOrigin("swarm"));
+        foreach (var other in F.Anim.CameraIds.Where(c => c != "swarm")) { Assert.False(F.Anim.FloatingOrigin(other)); Assert.True(F.Anim.TimeMapOf(other).IsIdentity); }
+        var seg = Assert.Single(F.Anim.TimeMapOf("swarm").Segments);
+        Assert.Equal(1 / 40.0, seg.Speed, 9);
+        Assert.InRange(seg.To - seg.From, .2, 1.0 + 1e-9);
+        Assert.Equal(.1, seg.Ease, 9);
+        // within the swarm's free window, where the captures are
+        Assert.InRange(seg.From, SwarmL.FreeFrom, SwarmL.FreeTo + 5);
+    }
+
+    [Fact]
+    public void Timeline_Unchanged()
+    {
+        Open();
+        foreach (var (beat, v) in new[] { ("arrive", 62.961442), ("enterA", 94.957776), ("exit", 94.966667), ("collapse", 95.726871), ("pinch", 97.326871), ("flat", 98.326871), ("end", 333.991323) })
+            Assert.Equal(v, Timeline(beat), 6);
+    }
 }

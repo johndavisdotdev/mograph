@@ -144,6 +144,17 @@ class MeterTests(unittest.TestCase):
                              [c for c in before["animation"]["curves"] if not c["id"].startswith("exposure")])
         self.assertEqual(proj, before)                                    # the project itself is untouched
 
+    def test_frame_times_follow_a_cameras_time_map(self):
+        # a take with a time-scale: its frames are take time n/fps; the meter keys exposure in film time (Ruling 16)
+        import tempfile, json as _json
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(m.frame_times(d, "orbit", 3, 4), [k / 3 for k in range(3, 7)])
+            frames = [[n / 3, n / 3 if n < 6 else 2 + (n / 3 - 2) / 40] for n in range(0, 12)]
+            with open(os.path.join(d, "swarm.timemap.json"), "w") as fh: _json.dump({"format": "mograph-timemap/1", "fps": 3, "frames": frames}, fh)
+            self.assertEqual(m.frame_times(d, "swarm", 6, 3), [f for _, f in frames[6:9]])
+            self.assertEqual(m.frame_count(d, "swarm", 3, 100.0), 12)
+            self.assertEqual(m.frame_count(d, "orbit", 3, 10.0), 30)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
