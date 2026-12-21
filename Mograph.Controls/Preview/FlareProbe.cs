@@ -32,14 +32,15 @@ public sealed record ProbeCluster(int Star, double Sx, double Sy, double Radius,
 /// </summary>
 public static class FlareProbe
 {
-    public const int CoarseW = 160, Fine = 48, MaxFine = 192, MaxSources = 16, Grows = 2;
+    public const int CoarseW = 160, Fine = 48, MaxFine = 256, LensSide = 256, MaxSources = 16, Grows = 2;
 
     /// <summary>The coarse pass: the frame × 1.25, 160 rays across at the frame's aspect.</summary>
     public static ProbeWindow Coarse(double tanY, double aspect) => new(0, 0, 1.25 * tanY, CoarseW, Math.Max(1, (int)Math.Round(CoarseW / aspect)));
 
-    /// <summary>The star images in a probe's output (rgba floats per pixel, a = star look + 1, 0 = no star), 8-connected
-    /// per star look.</summary>
-    public static List<ProbeCluster> Clusters(ProbeWindow w, ReadOnlySpan<float> rgba)
+    /// <summary>The star images in a probe's output (rgba floats per pixel, a = star look + 1, 0 = no star), per star look:
+    /// pixels within <paramref name="link"/> pixels of each other (1: 8-connected) are one image, so a thin arc the rays
+    /// sample as dots stays whole.</summary>
+    public static List<ProbeCluster> Clusters(ProbeWindow w, ReadOnlySpan<float> rgba, int link = 1)
     {
         var id = new int[w.W * w.H];
         for (var k = 0; k < id.Length; k++) id[k] = rgba[4 * k + 3] > .5f ? (int)Math.Round(rgba[4 * k + 3]) : 0;
@@ -64,8 +65,8 @@ public static class FlareProbe
                 wsum += lum; wx += lum * sx; wy += lum * sy; ox += dO * sx; oy += dO * sy;
                 minX = Math.Min(minX, sx); maxX = Math.Max(maxX, sx); minY = Math.Min(minY, sy); maxY = Math.Max(maxY, sy);
                 if (i == 0 || j == 0 || i == w.W - 1 || j == w.H - 1) edge = true;
-                for (var dj = -1; dj <= 1; dj++)
-                    for (var di = -1; di <= 1; di++)
+                for (var dj = -link; dj <= link; dj++)
+                    for (var di = -link; di <= link; di++)
                     {
                         int ii = i + di, jj = j + dj;
                         if (ii < 0 || jj < 0 || ii >= w.W || jj >= w.H) continue;
@@ -136,8 +137,22 @@ public static class FlareProbe
         return new ProbeWindow(sx, sy, 1.6 * rad + 2 * mainPx, Fine, Fine);
     }
 
+    /// <summary>A lens's window (RHI-2044 Ruling 14): round the straight-line direction <paramref name="n"/> of a hole or a
+    /// wormhole's mouth, as a camera moving with β sees it, 1.25 × its strong-lensing zone (angular radius
+    /// <paramref name="zone"/>) + 2 pixels of the frame, <see cref="LensSide"/> rays a side; null when it is not ahead. The
+    /// images there (a hole's secondary images and Einstein arcs, the star seen through a throat) can be thinner than the
+    /// coarse pass's ray spacing.</summary>
+    public static ProbeWindow? Lens(D3 n, double zone, D3 beta, D3 eF, D3 eR, D3 eU, double mainPx)
+    {
+        var (f, r, u) = RestAxes(eF, eR, eU, beta);
+        var m = Aberrate(n, beta);
+        var df = D3.Dot(m, f);
+        if (df <= .05) return null;
+        return new ProbeWindow(D3.Dot(m, r) / df, D3.Dot(m, u) / df, 1.25 * Math.Tan(Math.Min(zone, 1.2)) / df + 2 * mainPx, LensSide, LensSide);
+    }
+
     /// <summary>Windows that overlap become one square window over both (so no image is counted twice), its pixels no
-    /// coarser than the finer of the two (up to 192 a side).</summary>
+    /// coarser than the finer of the two (up to 256 a side).</summary>
     public static List<ProbeWindow> Merge(IEnumerable<ProbeWindow> windows)
     {
         var list = windows.ToList();
@@ -165,20 +180,22 @@ public static class FlareProbe
     /// predicted image, merged; each fine window grown ×2 (up to twice) while an image touches its border; then the
     /// sources, brightest 16, each image's irradiance times its star's lens-flare strength. <paramref name="probe"/> traces
     /// a window and returns its rgba floats.</summary>
-    public static FlareSource[] Run(Func<ProbeWindow, float[]> probe, ProbeWindow coarse, IEnumerable<ProbeWindow> predicted, double mainPx, Func<int, float> strength)
+    public static FlareSource[] Run(Func<ProbeWindow, float[]> probe, ProbeWindow coarse, IEnumerable<ProbeWindow> predicted, double mainPx, Func<int, float> strength,
+        IEnumerable<ProbeWindow>? lenses = null)
     {
-        var windows = Clusters(coarse, probe(coarse)).Select(c => Around(c, coarse, mainPx)).Concat(predicted);
+        var windows = Clusters(coarse, probe(coarse)).Select(c => Around(c, coarse, mainPx)).Concat(predicted).Concat(lenses ?? []);
         var sources = new List<FlareSource>();
         foreach (var w0 in Merge(windows))
         {
-            var w = w0; var found = Clusters(w, probe(w));
-            for (var g = 0; g < Grows && found.Any(c => c.TouchesEdge); g++) { w = w with { Half = w.Half * 2 }; found = Clusters(w, probe(w)); }
+            var w = w0; var found = Clusters(w, probe(w), Link(w));
+            for (var g = 0; g < Grows && found.Any(c => c.TouchesEdge); g++) { w = w with { Half = w.Half * 2 }; found = Clusters(w, probe(w), Link(w)); }
             foreach (var c in found)
             {
                 var s = strength(c.Star);
                 if (s > 0 && c.Phi.X + c.Phi.Y + c.Phi.Z > 0) sources.Add(new FlareSource(c.Star, c.Sx, c.Sy, c.Radius, c.Phi * s));
             }
         }
+        static int Link(ProbeWindow w) => Math.Max(1, w.W / 20);   // a fine window's image: pixels within 1/20 of it apart
         return [.. sources.OrderByDescending(s => s.Phi.X + s.Phi.Y + s.Phi.Z).Take(MaxSources)];
     }
 }

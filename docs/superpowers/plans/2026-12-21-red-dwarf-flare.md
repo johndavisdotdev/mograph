@@ -110,6 +110,14 @@ with a stark lens flare) and G4 (a flare that the terrain hides), Testing → Fl
     every golden keeps its bytes, and the film's frame time does not move (the wider sphere that also fixed it cost
     +25 % GPU on the surface take). Pinned by `LensFlareTests.AStarFarFromTheMassCentre_IsStillReached`. The
     numerical (`numTrace`) path keeps its old sphere.
+14. **Lens windows.** Found in Task 4: on the trip camera at 86–94 s the star is seen only as thin arcs through mouth
+    B's throat (≈ 0.0004 rad wide, ≈ 10 % of the star's unlensed flux). The coarse pass's rays are 0.015 rad apart, so
+    it caught them in 1 frame of 32 at 1080p: the flare would pop on for one frame. Now every wormhole mouth in view
+    (zone: the throat's angular radius asin(b/d)) and every black hole in view with a star within 5 Einstein radii (and
+    the star's own size) behind it (zone: max(θ_E, the shadow 5.2M/d)) gets a 256 × 256 window of 1.25 × its zone; and in
+    fine windows pixels within 1/20 of the window of each other are one image, so a dotted arc is one source. The arcs
+    are found in all 32 frames; their sum is unbiased but shimmers by about ±20 % (point samples of a ring thinner than
+    their spacing). Cost: one more dispatch while a lens is in view (≈ +45–95 ms at 1080p).
 
 ## Review Focus
 

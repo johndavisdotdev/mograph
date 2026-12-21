@@ -69,6 +69,45 @@ internal sealed unsafe partial class MetalKerrRenderer
             if (dist <= rad * 1.02) continue;
             if (FlareProbe.Predicted(to * (1 / dist), Math.Asin(rad / dist), beta, Ax(u.EF), Ax(u.ER), Ax(u.EU), mainPx) is { } w) predicted.Add(w);
         }
+        // the lenses' windows (Ruling 14): a mouth's throat as it looks from here; a hole's Einstein zone and shadow, when a
+        // star sits within 5 Einstein radii (and its own size) behind it
+        var coarse = FlareProbe.Coarse(u.TanY, u.Res.X / u.Res.Y);
+        var lenses = new List<ProbeWindow>();
+        D3 eF = Ax(u.EF), eR = Ax(u.ER), eU = Ax(u.EU);
+        void AddLens(D3 c, double zone)
+        {
+            var to = c - x; var d = to.Length;
+            if (!(d > 0) || zone <= 0) return;
+            zone = Math.Min(zone, Math.Atan(coarse.Half));
+            if (FlareProbe.Lens(to * (1 / d), zone, beta, eF, eR, eU, mainPx) is not { } w) return;
+            if (Math.Abs(w.Cx) - w.HalfW < coarse.HalfW && Math.Abs(w.Cy) - w.Half < coarse.Half) lenses.Add(w);
+        }
+        foreach (var wm in scene.Worms)
+            foreach (var c in (ReadOnlySpan<Vector4>)[wm.CA, wm.CB])
+            {
+                var d = (Ax(c) - x).Length;
+                if (wm.K.X > 0 && d > wm.K.X) AddLens(Ax(c), Math.Asin(wm.K.X / d));
+            }
+        foreach (var b in scene.Bodies)
+        {
+            if (b.Ez.W < .5f || b.C.W <= 0) continue;
+            var c = Ax(b.C); var dl = (c - x).Length; if (!(dl > 0)) continue;
+            var nl = (c - x) * (1 / dl);
+            var zone = 0.0;
+            foreach (var i in stars)
+            {
+                var inst = looks[i].Info.X;
+                if (inst < 0 || inst >= scene.Instances.Length) continue;
+                var o2w = scene.Instances[inst].O2W;
+                var sc = new D3(o2w.M41, o2w.M42, o2w.M43); var ds = (sc - x).Length;
+                var rad = looks[i].A.X * new Vector3(o2w.M11, o2w.M12, o2w.M13).Length();
+                if (ds <= dl) continue;
+                var thE = Math.Sqrt(4 * b.C.W * (sc - c).Length / (dl * ds));
+                var sep = Math.Acos(Math.Clamp(D3.Dot(nl, (sc - x) * (1 / ds)), -1, 1));
+                if (sep < 5 * thE + Math.Asin(Math.Min(rad / ds, 1))) zone = Math.Max(zone, Math.Max(thE, Math.Atan(5.2 * b.C.W / dl)));
+            }
+            AddLens(c, zone);
+        }
         var ms = 0.0; var n = 0;
         float[] Probe(ProbeWindow w)
         {
@@ -79,7 +118,7 @@ internal sealed unsafe partial class MetalKerrRenderer
             ms += DispatchProbe(pu, su, w.W, w.H, px); n++;
             return px;
         }
-        var sources = FlareProbe.Run(Probe, FlareProbe.Coarse(u.TanY, u.Res.X / u.Res.Y), predicted, mainPx, s => looks[s].D.Y);
+        var sources = FlareProbe.Run(Probe, coarse, predicted, mainPx, s => looks[s].D.Y, lenses);
         LastFlareSources = sources; LastProbeMs = ms; LastProbeDispatches = n;
         if (FrameProfile.On) { FrameProfile.Add("gpu.flare probe (GPUEnd-GPUStart)", ms); FrameProfile.Count("gpu.flare probe dispatches", n); }
         if (sources.Length == 0) return;

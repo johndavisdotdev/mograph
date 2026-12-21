@@ -106,4 +106,47 @@ public class FlareProbeTests
         // behind the camera: no window
         Assert.Null(FlareProbe.Predicted(-f, rad, default, f, r, u, MainPx));
     }
+
+    /// <summary>A thin ring on the tangent plane (a star lensed round a hole or seen through a throat): centre, radius,
+    /// width, radiance; and its irradiance on the lens.</summary>
+    static Func<ProbeWindow, float[]> Ring(double r, double width, float L) => w =>
+    {
+        var px = new float[w.W * w.H * 4];
+        for (var j = 0; j < w.H; j++)
+            for (var i = 0; i < w.W; i++)
+            {
+                var (sx, sy) = w.At(i, j);
+                if (Math.Abs(Math.Sqrt(sx * sx + sy * sy) - r) >= width / 2) continue;
+                var k = 4 * (j * w.W + i);
+                px[k] = px[k + 1] = px[k + 2] = L; px[k + 3] = 1;
+            }
+        return px;
+    };
+
+    [Fact]
+    public void Lens_WindowCoversItsStrongLensingZone()
+    {
+        D3 f = new(1, 0, 0), r = new(0, -1, 0), u = new(0, 0, 1);
+        var n = new D3(Math.Cos(.1), -Math.Sin(.1), 0);
+        var w = FlareProbe.Lens(n, .15, default, f, r, u, MainPx)!.Value;
+        Assert.InRange(w.Cx, Math.Tan(.1) - 1e-9, Math.Tan(.1) + 1e-9);
+        Assert.True(w.Half >= Math.Tan(.15) * 1.2, $"half {w.Half}");
+        Assert.Equal(FlareProbe.LensSide, w.W);
+        Assert.Null(FlareProbe.Lens(-f, .15, default, f, r, u, MainPx));
+    }
+
+    [Fact]
+    public void ThinArcs_RoundALens_AreFound_AsOneImage()
+    {
+        // a ring 0.11 across the throat, 0.0004 wide: thinner than a coarse ray's spacing, so the coarse pass misses it
+        var probe = Ring(.11, .0004, 5);
+        var coarse = FlareProbe.Coarse(TanY, Aspect);
+        Assert.Empty(FlareProbe.Clusters(coarse, probe(coarse)));
+        var lens = FlareProbe.Lens(new D3(1, 0, 0), Math.Atan(.15), default, new D3(1, 0, 0), new D3(0, -1, 0), new D3(0, 0, 1), MainPx)!.Value;
+        var s = FlareProbe.Run(probe, coarse, [], MainPx, _ => 1, [lens]);
+        var flux = 5 * 2 * Math.PI * .11 * .0004;
+        var one = Assert.Single(s);
+        // point samples of a ring thinner than their spacing: unbiased, but ±20 % with where the grid falls on it
+        Assert.InRange(one.Phi.Y / flux, .7, 1.3);
+    }
 }
