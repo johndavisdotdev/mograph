@@ -63,6 +63,32 @@ public class FilmEncoderTests
     }
 
     [Fact]
+    public void Encoder_WritesChapterAndComment()
+    {
+        string ffmpeg;
+        try { ffmpeg = FilmEncoder.FindFfmpeg(); } catch (FileNotFoundException) { return; }
+        var ffprobe = Path.Combine(Path.GetDirectoryName(ffmpeg)!, "ffprobe");
+        if (!File.Exists(ffprobe)) return;
+        var dir = Directory.CreateTempSubdirectory("mograph-chap-").FullName;
+        try
+        {
+            for (var n = 0; n < 20; n++)
+                File.WriteAllBytes(Path.Combine(dir, $"{n:D6}.png"), Mograph.Controls.Imaging.PngWriter.Encode(Enumerable.Repeat((byte)128, 32 * 24 * 4).ToArray(), 32, 24));
+            var tm = Mograph.Controls.Project.TimeMap.From([new Mograph.Controls.Project.TimeScaleSegment(.5, .6, .25, .02)]);
+            foreach (var (ext, codec) in new[] { ("mov", FilmCodec.ProRes), ("mp4", FilmCodec.H264) })
+            {
+                var o = Path.Combine(dir, "t." + ext);
+                FilmEncoder.EncodeSequence(Path.Combine(dir, "%06d.png"), 0, 20, 10, "00:00:00:00", o, codec, ffmpeg, tm.Chapters(0), "the swarm take");
+                var psi = new System.Diagnostics.ProcessStartInfo(ffprobe, $"-v error -show_chapters -show_entries format_tags \"{o}\"") { RedirectStandardOutput = true };
+                using var p = System.Diagnostics.Process.Start(psi)!; var said = p.StandardOutput.ReadToEnd(); p.WaitForExit();
+                Assert.Contains("slow motion ×4", said);
+                Assert.Contains("the swarm take", said);
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void Sequence_BecomesATakeWithATimecodeTrack()
     {
         string ffmpeg;

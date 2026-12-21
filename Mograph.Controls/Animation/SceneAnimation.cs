@@ -90,6 +90,7 @@ public sealed class SceneAnimation
     readonly List<string> _named = [];
     readonly Dictionary<string, (KerrCamera Pose, string? Attach)> _rest = [];
     readonly HashSet<string> _floating = [];
+    readonly Dictionary<string, Project.TimeMap> _timeMaps = [];
     string? _active;
 
     public SceneAnimation()
@@ -151,7 +152,7 @@ public sealed class SceneAnimation
         lock (_gate)
         {
             _props.RemoveAll(p => p.CameraId is { } c && c != MainCamera);
-            _named.Clear(); _rest.Clear(); _floating.Clear(); _active = null; Changed();
+            _named.Clear(); _rest.Clear(); _floating.Clear(); _timeMaps.Clear(); _active = null; Changed();
         }
     }
 
@@ -162,6 +163,17 @@ public sealed class SceneAnimation
     /// <summary>Whether a camera has a floating origin (Ruling 10: <c>"origin": "camera"</c> in the project): every
     /// position the GPU reads is then relative to it, computed in double. Off unless set.</summary>
     public bool FloatingOrigin(string cameraId) { lock (_gate) return _floating.Contains(cameraId); }
+
+    /// <summary>A camera's time-scale (Ruling 16): take time against film time; identity unless set.</summary>
+    public Project.TimeMap TimeMapOf(string cameraId) { lock (_gate) return _timeMaps.TryGetValue(cameraId, out var m) ? m : Project.TimeMap.Identity; }
+
+    /// <summary>Set a camera's time-scale (identity removes it).</summary>
+    public void SetTimeMap(string cameraId, Project.TimeMap map)
+    {
+        if (cameraId != MainCamera && !_named.Contains(cameraId))
+            throw new ArgumentException($"no camera “{cameraId}”; the cameras are: {string.Join(", ", CameraIds)}", nameof(cameraId));
+        lock (_gate) { if (map.IsIdentity) _timeMaps.Remove(cameraId); else _timeMaps[cameraId] = map; }
+    }
 
     /// <summary>Turn a camera's floating origin on or off (<c>main</c> too).</summary>
     public void SetFloatingOrigin(string cameraId, bool on)

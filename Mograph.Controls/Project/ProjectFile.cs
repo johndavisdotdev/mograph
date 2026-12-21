@@ -75,6 +75,7 @@ public static class ProjectFile
                 };
                 if (anim.AttachedTo(id) is { } layer) o["attach"] = layer;
                 if (anim.FloatingOrigin(id)) o["origin"] = "camera";
+                if (!anim.TimeMapOf(id).IsIdentity) o["timescale"] = anim.TimeMapOf(id).Write();
                 cameras[id] = o;
             }
             project.Insert(project.IndexOf("animation"), "cameras", cameras);
@@ -206,6 +207,10 @@ public static class ProjectFile
                         attach = null;
                     }
                     anim.AddCamera(id, rest, attach, Origin(c, $"camera “{id}”", problems));
+                    if (c["timescale"] is { } ts)
+                        try { anim.SetTimeMap(id, TimeMap.Read(ts)); }
+                        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NullReferenceException or FormatException)
+                        { problems.Add($"camera “{id}”: its timescale could not be read ({ex.Message}); it runs at film speed"); }
                 }
                 catch (Exception ex) { problems.Add($"camera “{id}”: {ex.Message}"); }
         var summary = $"{scene.Layers.Items.Count} layers";
