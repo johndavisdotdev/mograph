@@ -25,6 +25,12 @@ public sealed class SwarmLayer : Layer
     public double HeroX { get; set; }
     public double HeroY { get; set; }
     public double HeroZ { get; set; }
+    /// <summary>The film's beats the swarm keeps (film seconds): the trip's arrival (the brace begins), the collapse key
+    /// (the escape burn), and the window in which the craft are free bodies (Ruling 8: enterA − 1 to flat + 2).</summary>
+    public double Arrive { get; set; }
+    public double Collapse { get; set; }
+    public double FreeFrom { get; set; }
+    public double FreeTo { get; set; }
 
     public override IEnumerable<LayerParam> Params()
     {
@@ -35,5 +41,9 @@ public sealed class SwarmLayer : Layer
         yield return P("hx", "Hero station x", "Swarm", () => HeroX, v => { HeroX = v; Touch(LayerChange.Structure); }, -1e6, 1e6, format: "0.000000");
         yield return P("hy", "Hero station y", "Swarm", () => HeroY, v => { HeroY = v; Touch(LayerChange.Structure); }, -1e6, 1e6, format: "0.000000");
         yield return P("hz", "Hero station z", "Swarm", () => HeroZ, v => { HeroZ = v; Touch(LayerChange.Structure); }, -1e6, 1e6, format: "0.000000");
+        yield return P("arrive", "Brace from", "Swarm", () => Arrive, v => { Arrive = v; Touch(LayerChange.Structure); }, 0, 1e5, "s", format: "0.000000");
+        yield return P("collapse", "Escape at", "Swarm", () => Collapse, v => { Collapse = v; Touch(LayerChange.Structure); }, 0, 1e5, "s", format: "0.000000");
+        yield return P("free", "Free from", "Swarm", () => FreeFrom, v => { FreeFrom = v; Touch(LayerChange.Structure); }, 0, 1e5, "s", format: "0.000000");
+        yield return P("freeTo", "Free to", "Swarm", () => FreeTo, v => { FreeTo = v; Touch(LayerChange.Structure); }, 0, 1e5, "s", format: "0.000000");
     }
 }

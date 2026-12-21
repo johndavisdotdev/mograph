@@ -16,6 +16,9 @@ const string Usage = """
                     made from another project file, build or options is stale and rendered again; --encode-only renders nothing
                     and encodes the frames on disk as they are
       solve P.json --quality draft|normal|high --save F [--span S] [--light-speed U]
+      swarm P.json --summary F.json [--cache DIR] [--camera ID]
+                    runs (or reads from DIR's cache) the swarm layer's craft through the scene's gravity and writes who escaped,
+                    was captured or stranded, and when each capture is seen from the camera (default swarm)
       paths P.json --layers ID,ID --out F.json [--fps N] [--to S]
                     where the simulation takes those layers' bodies, every 1/fps s to --to (default 30 fps, to the project's end), as
                     mograph-paths/1 JSON: t, the drawn position x and velocity v (units, units/s), and the time each went through a wormhole
@@ -43,8 +46,9 @@ try
         "takes" => await RenderCommands.Takes(rest),
         "solve" => await RenderCommands.Solve(rest),
         "paths" => PathsCommand.Paths(rest),
+        "swarm" => SwarmCommand.Swarm(rest),
         "project" => ProjectCommands.Run(rest),
-        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, takes, solve, paths and project"),
+        var other => throw new UsageException($"there is no command “{other}”; the commands are render, film, takes, solve, paths, swarm and project"),
     };
 }
 catch (UsageException e) { Console.Error.WriteLine($"mograph: {e.Message}\n(mograph --help lists the commands)"); return 2; }

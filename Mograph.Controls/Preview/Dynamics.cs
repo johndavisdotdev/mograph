@@ -59,6 +59,10 @@ public sealed class DynamicBody
     /// <summary>Keyframed bodies: the centre at a film time.</summary>
     public Func<double, D3>? Path { get; init; }
     public required Func<double, BodyState> At { get; init; }
+    /// <summary>A test body whose worldline ends where it crosses a hole's event horizon (the swarm's craft: nothing
+    /// they do inside can be seen, and following them to the singularity would hold every other body in the run to
+    /// the tiny steps there). It then goes where the hole goes, as a body at the singularity does.</summary>
+    public bool EndsAtHorizon { get; init; }
 }
 
 /// <summary>What a mouth is at one film time: axes (z = spin axis), spin, and the mass it was given.</summary>
@@ -154,6 +158,7 @@ public sealed class Dynamics : Relativity.IMotion
             };
         }))];
         _c = lightSpeed > 0 ? lightSpeed : 10;
+        _endsAtHorizon = _b.Any(b => b.EndsAtHorizon);
         var n = _b.Length;
         _x = new D3[n]; _u = new D3[n]; _tau = new double[n]; _extra = new double[n]; _swallowed = new bool[n]; _stopped = new bool[n]; _sheet = Enumerable.Repeat(1, n).ToArray();
         _ball = Enumerable.Repeat(-1, n).ToArray(); _ride = Enumerable.Repeat(-1, n).ToArray(); _rideAt = new D3[n]; _heldU = new D3[n];
@@ -184,6 +189,7 @@ public sealed class Dynamics : Relativity.IMotion
         Record();
     }
 
+    readonly bool _endsAtHorizon;
     public double LightSpeed => _c;
     public int Count => _b.Length;
     public int IndexOf(string id) => Array.FindIndex(_b, b => b.Id == id);
@@ -291,6 +297,9 @@ public sealed class Dynamics : Relativity.IMotion
             {
                 var h = Math.Min(StepSize(), target - _T);
                 Step(h);
+                // a test body that ends at a horizon ends at the step that crosses it: left to the sample's end it would
+                // fall on to r = 0 and hold every body in the run to the tiny steps there (only in runs that have one)
+                if (_endsAtHorizon) Swallow();
                 if (++guard > 200_000) { Stalled = true; Events.Add($"The simulation stalled near film time {_T / _c:0.###} s (bodies too close to integrate)."); break; }
             }
             Swallow();
@@ -913,6 +922,7 @@ public sealed class Dynamics : Relativity.IMotion
                     _extra[j] += mi; _swallowed[i] = true; _holeOf[i] = j;
                     if (i < _nb) for (var m = 0; m < _own[i].Length; m++) { _own[j][m] += _own[i][m]; _own[i][m] = 0; }   // its image is the hole's now
                     Events.Add($"{_b[i].Name} crossed {_b[j].Name}'s event horizon at film time {t:0.###} s{(mi > 0 ? $"; {_b[j].Name} is now {M + mi:0.###} M" : "")}.");
+                    if (_b[i].EndsAtHorizon) { _stopped[i] = true; break; }
                 }
                 if (_swallowed[i] && _holeOf[i] == j)
                 {

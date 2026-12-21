@@ -470,5 +470,13 @@ public sealed class SceneSimulation : IDisposable
         return bodies;
     }
 
+    /// <summary>What the swarm's craft move through (<see cref="Swarm.SwarmTracks"/>): the simulation's own bodies and
+    /// wormholes, built as the simulation builds them, and the simulation itself (for the state at the craft's release).</summary>
+    internal (List<DynamicBody> Bodies, List<DynamicWormhole> Wormholes, Dynamics? Main, List<MeshLayer> Layers) SwarmInputs()
+    {
+        EnsureDynamics();
+        return (BuildBodies(_dynLayers), BuildWormholes(_dynWorms), _dynamics, _dynLayers);
+    }
+
     public void Dispose() { (_solved as IDisposable)?.Dispose(); _solved = null; }
 }
