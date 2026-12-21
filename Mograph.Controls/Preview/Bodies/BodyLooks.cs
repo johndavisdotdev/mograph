@@ -58,14 +58,19 @@ public static class BodyLook
             var ph = StarAt(s.Temperature); var (c, r) = sphere(m);
             var k = (float)(s.Brightness * s.Opacity);
             float R(double km) => (float)(km / s.RadiusKm);
+            // the flare event in the star's spare slots: A.w t_peak, D.z t½, D.w peak filling factor, E.w T_flare, F.w and
+            // G.w the kernel's latitude and longitude (rad); H.w is the light speed, set where the frame is dispatched
+            var fx = (float)StellarFlare.FillingFactor(s.FlarePeak, ph, s.FlareTemp);
+            const double Rad = Math.PI / 180;
             list.Add(new GpuLook
             {
                 Info = new LookInfo { X = inst, Y = Star, Z = -1, W = -1 },
-                A = new Vector4(r, (float)s.Seed, (float)s.Temperature, 0),
+                A = new Vector4(r, (float)s.Seed, (float)s.Temperature, (float)s.FlareTime),
                 B = new Vector4((float)s.GranuleContrast, R(s.GranuleSizeKm), (float)s.Evolution, (float)s.SpotCoverage),
                 C = new Vector4((float)s.SpotContrast, (float)s.Faculae, (float)s.Chromosphere, R(s.ChromosphereKm)),
-                D = new Vector4((float)s.Corona, (float)s.Flare, 0, 0),
-                E = V(ph.Centre * k), F = V(V3(ph.LimbA, s.LimbDarkening)), G = V(V3(ph.LimbB, s.LimbDarkening)), H = V(V3(ph.X)),
+                D = new Vector4((float)s.Corona, (float)s.Flare, (float)s.FlareHalf, fx),
+                E = V(ph.Centre * k, (float)s.FlareTemp), F = V(V3(ph.LimbA, s.LimbDarkening), (float)(s.FlareLat * Rad)),
+                G = V(V3(ph.LimbB, s.LimbDarkening), (float)(s.FlareLon * Rad)), H = V(V3(ph.X)),
             });
             // the disk's mean radiance, with the limb darkening as the layer sets it (1 − a/3 − b/6 of the centre)
             var mean = ph.Mean * k;

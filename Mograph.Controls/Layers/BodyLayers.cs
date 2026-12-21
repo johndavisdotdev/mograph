@@ -54,6 +54,15 @@ public sealed class StarLayer : BodyLookLayer
     /// <summary>Scales the grey atmosphere's limb darkening (1 = the grey atmosphere at this temperature; it darkens
     /// M dwarfs' limbs somewhat more than non-grey model atmospheres do).</summary>
     public double LimbDarkening { get; private set; } = 1;
+    /// <summary>A flare event (RHI-2044, StellarFlare): the film time of its peak (s), its peak as the green (V-like) band's
+    /// fractional brightening with the kernel at the disc's centre (0: no flare, the default), its full width at half
+    /// maximum t½ (s), the kernel's blackbody temperature (K), and where the kernel sits in the star's own frame (deg).</summary>
+    public double FlareTime { get; private set; }
+    public double FlarePeak { get; private set; }
+    public double FlareHalf { get; private set; } = 120;
+    public double FlareTemp { get; private set; } = 9000;
+    public double FlareLat { get; private set; }
+    public double FlareLon { get; private set; }
 
     public override IEnumerable<LayerParam> Params()
     {
@@ -73,6 +82,13 @@ public sealed class StarLayer : BodyLookLayer
         yield return Mat("chromosphereKm", "Chromosphere height", A, () => ChromosphereKm, v => ChromosphereKm = v, 100, 50000, "km", "0");
         yield return Mat("corona", "Corona", A, () => Corona, v => Corona = v, 0, 50, "×");
         yield return Mat("flare", "Lens flare", "Camera", () => Flare, v => Flare = v, 0, 4, "×");
+        const string E = "Flare event";
+        yield return Mat("flareTime", "Flare peak time", E, () => FlareTime, v => FlareTime = v, -100000, 100000, "s", "0.00");
+        yield return Mat("flarePeak", "Flare peak (V brightening)", E, () => FlarePeak, v => FlarePeak = v, 0, 50, "×", "0.00");
+        yield return Mat("flareHalf", "Flare half-width t½", E, () => FlareHalf, v => FlareHalf = v, 1, 100000, "s", "0.0");
+        yield return Mat("flareTemp", "Flare temperature", E, () => FlareTemp, v => FlareTemp = v, 4000, 40000, "K", "0");
+        yield return Mat("flareLat", "Flare latitude", E, () => FlareLat, v => FlareLat = v, -90, 90, "°", "0.0");
+        yield return Mat("flareLon", "Flare longitude", E, () => FlareLon, v => FlareLon = v, -180, 180, "°", "0.0");
         yield return Mat("seed", "Pattern", "Pattern", () => Seed, v => Seed = v, 0, 1000, "", "0.0");
     }
 }
