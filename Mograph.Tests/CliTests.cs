@@ -292,6 +292,18 @@ public class CliTests : IDisposable
         Assert.Contains(at, stderr);
     }
 
+    /// <summary>Ruling O2: a film starts at 0, or where its earliest take starts (the orbit's time-lapse pre-roll).</summary>
+    [Fact]
+    public void ATimeBeforeTheFilmsStart_IsAUsageError_ButThePreRollIsNot()
+    {
+        var v2 = Path.Combine(FindRepo(), "films", "gargantua", "gargantua-v2.json");
+        var (code, _, stderr) = Run("render", v2, "--camera", "orbit", "--out", Path.Combine(_dir, "x.png"), "--at", "-1000");
+        Assert.Equal(2, code);
+        Assert.Contains("-909.739", stderr);
+    }
+
+    static string FindRepo([System.Runtime.CompilerServices.CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, ".."));
+
     [Fact]
     public void MissingFfmpeg_FailsTheFilmSayingSo()
     {

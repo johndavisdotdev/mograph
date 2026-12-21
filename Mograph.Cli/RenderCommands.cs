@@ -68,6 +68,10 @@ static partial class RenderCommands
         if (id != SceneAnimation.MainCamera && !s.Anim.HasCameraKeys) s.Scene.Camera = s.Anim.RestOf(id);
     }
 
+    /// <summary>Where the film starts (Ruling O2): film time 0, or earlier where a camera's take starts before it (a
+    /// time-lapse's pre-roll, its time map's Start).</summary>
+    static double FilmStart(SceneAnimation anim) => Math.Min(0, anim.CameraIds.Select(c => anim.TimeMapOf(c).Start).DefaultIfEmpty(0).Min());
+
     /// <summary>--from and --to against the film's end (a project's own length, else the default), once the project is open.</summary>
     static double CheckSpan(double from, string? fromText, double? to, string? toText, double end)
     {
@@ -107,6 +111,7 @@ static partial class RenderCommands
         {
             var end = opened.Load.End ?? FilmClock.Duration;
             if (t > end) throw new UsageException($"--at {atText} is after the end of the film ({end:0.###} s)");
+            if (t < FilmStart(opened.Anim)) throw new UsageException($"--at {atText} is before the start of the film ({FilmStart(opened.Anim):0.###} s)");
         });
         using var owned = sim;
         using var renderer = new FrameRenderer();
@@ -140,7 +145,11 @@ static partial class RenderCommands
         var o = SceneOptions.From(a);
 
         var to = 0.0;
-        var (s, sim) = await PrepareAsync(path, o, "rendered", opened => to = CheckSpan(from, fromText, toGiven, toText, opened.Load.End ?? FilmClock.Duration));
+        var (s, sim) = await PrepareAsync(path, o, "rendered", opened =>
+        {
+            if (from < FilmStart(opened.Anim)) throw new UsageException($"--from {fromText} is before the start of the film ({FilmStart(opened.Anim):0.###} s)");
+            to = CheckSpan(from, fromText, toGiven, toText, opened.Load.End ?? FilmClock.Duration);
+        });
         using var owned = sim;
         using var renderer = new FrameRenderer();
         var frames = Math.Max(1, (int)Math.Round((to - from) * fps));
