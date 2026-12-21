@@ -441,67 +441,120 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
         }
     }
 
-    // ── the orbit camera ─────────────────────────────────────────────────────────────────────────────────────────
+    // ── the orbit camera (RHI-2166, Rulings O3–O7): a time-lapse from above the orbital plane, then a push-in ───────
+    static JsonNode OrbitScale => F.Root["cameras"]!["orbit"]!["timescale"]![0]!;
+    /// <summary>The orbit take's film time at take time u while the time-lapse holds (×speed from the take's start).</summary>
+    static double OrbitFilm(double u)
+    {
+        var easeFrom = (double)OrbitScale["to"]! - (double)OrbitScale["easeOut"]!;
+        Assert.InRange(u, 0, easeFrom);
+        return (double)OrbitScale["start"]! + (double)OrbitScale["speed"]! * u;
+    }
+
+    static int OrbitHits(double t, int w, int h, double r, int fromColumn = 0)
+    {
+        var c = Cam("orbit", t); var o = P(c.Position); var p = X("planetbody", t); var n = 0;
+        for (var j = 0; j < h; j++) for (var i = fromColumn; i < w; i++) if (Frustum.HitsSphere(o, Frustum.Ray(c, i, j, w, h), p, r)) n++;
+        return n;
+    }
+
     [Fact]
-    public void Orbit_OpensOnBlack_TheLimbCreeps_ThenFollowsThePlanet()
+    public void Orbit_OpensOnEmptyStarfield_AboveTheOrbitalPlane()
     {
         Open();
-        var c0 = Cam("orbit", 0);
-        for (var t = 0.5; t <= 10; t += 0.5)
-        {
-            var c = Cam("orbit", t);
-            Assert.True(Math.Abs(c.Yaw - c0.Yaw) < 1e-9 && Math.Abs(c.Pitch - c0.Pitch) < 1e-9 && Math.Abs(c.Roll - c0.Roll) < 1e-9 && Math.Abs(c.Fov - c0.Fov) < 1e-9,
-                $"the orbit camera turns at {t} s");
-        }
-        D3 Planet(double t) => X("planetbody", t);
-        var (d0, d10) = (Planet(0) - CamAt("orbit", 0), Planet(10) - CamAt("orbit", 10));
-        var creep = Math.Acos(Math.Clamp(D3.Dot(d0.Normalized, d10.Normalized), -1, 1)) * d0.Length / R;
-        log.WriteLine($"orbit: {d0.Length:0.0} units out, fov {c0.Fov:0.000}°; the limb creeps {creep:0.000} R in 10 s");
-        Assert.InRange(creep, 0.10, 0.14);
+        var start = Timeline("orbitStart");
+        Assert.Equal(start, OrbitFilm(0), 6);
+        Assert.Equal(start, (double)OrbitScale["from"]!, 6);
+        Assert.Equal(0, OrbitHits(start, 640, 480, R + 25 / UnitKm));
+        // looking down the orbital plane's normal: the planet's and the star's relative motion lies across the look
+        var c = Cam("orbit", start); var (f, _, _) = KerrMath.Basis(c);
+        var rel = V("planetbody", start) - V("starbody", start);
+        var across = Math.Abs(D3.Dot(rel.Normalized, P(f)));
+        log.WriteLine($"orbit take starts at film {start:0.00} s, x{(double)OrbitScale["speed"]!:0.00}; |look·v_rel| = {across:0.000}; fov {c.Fov:0.0}°");
+        Assert.True(across < 0.05, "the camera does not look down on the orbital plane");
+        Assert.True(P(f).Z < 0, "the camera is not on the world-up side of the plane, looking down");
+    }
 
-        int Hits(double t, int w, int h, double r)
-        {
-            var c = Cam("orbit", t); var o = P(c.Position); var p = Planet(t); var n = 0;
-            for (var j = 0; j < h; j++) for (var i = 0; i < w; i++) if (Frustum.HitsSphere(o, Frustum.Ray(c, i, j, w, h), p, r)) n++;
-            return n;
-        }
-        Assert.Equal(0, Hits(0, 640, 480, R + 25 / UnitKm));
+    [Fact]
+    public void Orbit_ThePlanetEntersFromTheRightAtTwo_AndIsCentredAtSeven()
+    {
+        Open();
+        Assert.Equal(0, OrbitHits(OrbitFilm(1.9), 640, 480, R));
+        var at = OrbitFilm(2.1);
+        var all = OrbitHits(at, 640, 480, R); var right = OrbitHits(at, 640, 480, R, fromColumn: 576);
+        log.WriteLine($"take 2.1 s (film {at:0.00} s): {all} planet pixels, {right} of them in the right tenth");
+        Assert.True(all > 0 && right == all, "the planet does not enter at the right edge at about 2 s");
+        var t7 = OrbitFilm(7);
+        Assert.Equal(Timeline("orbitCentre"), t7, 3);
+        var (x, y, front) = Frustum.Project(Cam("orbit", t7), X("planetbody", t7), Aspect);
+        log.WriteLine($"take 7 s (film {t7:0.00} s): the planet's centre at ({x:0.0000}, {y:0.0000})");
+        Assert.True(front && Math.Abs(x) < 0.05 && Math.Abs(y) < 0.05, $"the planet is not centred at take 7 s: ({x:0.000}, {y:0.000})");
+        // its diameter about a sixth of the frame's width
+        var dist = (X("planetbody", t7) - CamAt("orbit", t7)).Length;
+        var frac = Math.Tan(Math.Asin(R / dist)) / (Math.Tan(Cam("orbit", t7).Fov * Math.PI / 360) * Aspect);
+        Assert.InRange(frac, 0.15, 0.19);
+    }
 
-        // the first ray to touch the planet lands on its sunlit side
-        double? first = null;
-        for (var t = 0.1; t <= 10 && first is null; t += 0.1)
+    [Fact]
+    public void Orbit_PushesInToALowPass_WithoutClipping_AndFollowsThePlanetToTheEnd()
+    {
+        Open();
+        var low = Timeline("orbitLow");
+        Assert.Equal(17.0, low, 9);
+        double Alt(double t) => Rest(CamAt("orbit", t), t).Length * UnitKm - 3390;
+        log.WriteLine($"orbit altitude at take 7, 10, 13, 15 s: {Alt(OrbitFilm(7)):0} {Alt(OrbitFilm(10)):0} {Alt(OrbitFilm(13)):0} {Alt(OrbitFilm(15)):0} km; at film 17 s {Alt(low):0.00} km");
+        Assert.InRange(Alt(low), 59, 61);
+        // from the centred planet to the end: the frame's centre is on the planet (the camera tracks it), and the camera
+        // clears the terrain by a kilometre (60 Hz while below 200 km)
+        var (lowest, when) = (double.MaxValue, 0.0);
+        var times = new List<double>();
+        for (var u = 7.0; u <= 15; u += 0.05) times.Add(OrbitFilm(u));
+        for (var t = OrbitFilm(15); t <= End; t += Alt(t) < 200 ? 1 / 60.0 : 1) times.Add(t);
+        foreach (var t in times)
         {
-            var c = Cam("orbit", t); var o = P(c.Position); var p = Planet(t); var sun = (X("starbody", t) - p).Normalized;
-            for (var j = 0; j < 480 && first is null; j++)
-                for (var i = 0; i < 640; i++)
-                {
-                    var d = Frustum.Ray(c, i, j, 640, 480);
-                    if (Frustum.HitDistance(o, d, p, R) is not { } lam) continue;
-                    var nrm = (o + d * lam - p).Normalized;
-                    first = t;
-                    log.WriteLine($"the first ray hits at {t:0.0} s, pixel ({i}, {j}), normal·ŝ = {D3.Dot(nrm, sun):0.000}");
-                    Assert.True(D3.Dot(nrm, sun) > 0, "the first limb point in the frame is in the night");
-                    break;
-                }
+            var c = Cam("orbit", t); var o = P(c.Position); var (f, _, _) = KerrMath.Basis(c);
+            Assert.True(Frustum.HitsSphere(o, P(f), X("planetbody", t), R), $"the orbit frame's centre is off the planet at film {t:0.00} s");
+            var rest = Rest(o, t); var clear = rest.Length * UnitKm - 3390 - HalogenTerrain.HeightKm(World, rest.Normalized, 1e-5);
+            if (clear < lowest) (lowest, when) = (clear, t);
         }
-        Assert.NotNull(first);
-        var cover = Hits(10, 64, 48, R) / (64.0 * 48);
-        log.WriteLine($"at 10 s the planet covers {cover:P1} of the frame");
-        Assert.InRange(cover, 0.25, 0.75);
+        log.WriteLine($"orbit: lowest terrain clearance {lowest:0.00} km at film {when:0.00} s");
+        Assert.True(lowest >= 1, $"the orbit camera is {lowest:0.00} km over the ground at {when:0.00} s");
+        // after the push-in it moves slowly round the planet, at its height
+        for (var t = low; t <= End; t += 10)
+        {
+            var v = (Rest(CamAt("orbit", t + .5), t + .5) - Rest(CamAt("orbit", t - .5), t - .5)).Length * UnitKm;
+            Assert.True(v is >= 1.0 and <= 2.0, $"the low pass moves at {v:0.000} km/s at film {t:0.00} s");
+            Assert.True(Alt(t) is >= 59 and <= 61, $"the low pass is {Alt(t):0.000} km up at film {t:0.00} s");
+        }
+    }
 
-        for (var t = 20.0; t <= End; t += 1)
-        {
-            var c = Cam("orbit", t); var o = P(c.Position); var p = Planet(t);
-            var u = (p - o).Normalized; var dist = (p - o).Length; var alpha = Math.Asin(R / dist);
-            var e1 = D3.Cross(u, Math.Abs(u.Z) < .9 ? D3.Axis(2) : D3.Axis(0)).Normalized; var e2 = D3.Cross(u, e1);
-            for (var k = 0; k < 16; k++)
-            {
-                var th = k * Math.PI / 8;
-                var dir = u * Math.Cos(alpha) + (e1 * Math.Cos(th) + e2 * Math.Sin(th)) * Math.Sin(alpha);
-                var (x, y, front) = Frustum.Project(c, o + dir, Aspect);
-                Assert.True(front && Math.Abs(x) <= 1 && Math.Abs(y) <= 1, $"the planet's disc leaves the orbit frame at {t} s ({x:0.00}, {y:0.00})");
-            }
-        }
+    [Fact]
+    public void Orbit_TimeMap_IsTheIdentityFromSeventeen()
+    {
+        Open();
+        Assert.Equal(17.0, (double)OrbitScale["to"]!, 9);
+        Assert.Equal(17.0, Timeline("orbitLow"), 9);
+        Assert.Equal("log", (string?)OrbitScale["shape"]);
+        // from 17 s the orbit camera keys on the film clock like every other camera
+        var keys = F.Root["animation"]!["curves"]!.AsArray().First(c => (string?)c!["id"] == "cam.orbit.x")!["keys"]!.AsArray()
+            .Select(k => (double)k!["t"]!).Where(t => t > 17).ToList();
+        Assert.True(keys.Count > 0 && keys[^1] >= End - 1e-6);
+    }
+
+    /// <summary>Ruling O9: the orbit work leaves the surface, trip, hole and wide cameras and the film's beats as film-v2
+    /// had them (9339583). The swarm camera is left out: its own branch re-blocks it.</summary>
+    [Fact]
+    public void OtherCameras_AndTheBeats_AreUnchanged()
+    {
+        Open();
+        var curves = F.Root["animation"]!["curves"]!.AsArray()
+            .Where(c => (string?)c!["id"] is { } id && new[] { "surface", "trip", "hole", "wide" }.Any(k => id.StartsWith($"cam.{k}.") || id == $"exposure.{k}"));
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in curves) sb.Append(c!.ToJsonString()).Append('\n');
+        foreach (var k in new[] { "surface", "trip", "hole", "wide" }) sb.Append(F.Root["cameras"]![k]!.ToJsonString()).Append('\n');
+        foreach (var k in new[] { "reveal", "split", "arrive", "enterA", "exit", "collapse", "pinch", "flat", "pass", "star", "end" }) sb.Append(k).Append((double)F.Root["timeline"]![k]!).Append(';');
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sb.ToString())));
+        Assert.True(hash == "F007B0B80D9A7A0E9BDC37352E5F3D4A754BF4BB646CDF7212213E4588BB41F0", $"the other cameras or the beats changed: {hash}");
     }
 
     // ── the surface camera ───────────────────────────────────────────────────────────────────────────────────────

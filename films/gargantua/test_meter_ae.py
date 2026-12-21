@@ -145,5 +145,18 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(proj, before)                                    # the project itself is untouched
 
 
+    def test_keep_copies_the_metered_exposure_of_every_camera_but_those_named(self):
+        old = {"cameras": {"orbit": {}, "surface": {}}, "animation": {"curves": [
+            {"id": "exposure.orbit", "keys": [{"t": 0.0, "v": 1.0, "interp": "linear"}, {"t": 1.0, "v": 2.0, "interp": "linear"}]},
+            {"id": "exposure.surface", "keys": [{"t": 0.0, "v": 3.0, "interp": "linear"}, {"t": 1.0, "v": 4.0, "interp": "linear"}]}]}}
+        new = copy.deepcopy(old)
+        for c in new["animation"]["curves"]:
+            c["keys"] = [{"t": 0.0, "v": 6.5, "interp": "linear"}]
+        kept = m.keep_exposure(new, old, ("orbit",))
+        self.assertEqual(kept, ["surface"])
+        by = {c["id"]: c["keys"] for c in new["animation"]["curves"]}
+        self.assertEqual([k["v"] for k in by["exposure.surface"]], [3.0, 4.0])
+        self.assertEqual([k["v"] for k in by["exposure.orbit"]], [6.5])
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

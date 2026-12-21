@@ -7,6 +7,9 @@ out and one meter per camera.
   python3 -I films/gargantua/meter_ae.py probes
       writes meter/probe{14,1,-12}.json: copies of gargantua-v2.json whose scene.exposure and every exposure and
       exposure.<id> curve hold one constant key (14, 1 or −12).
+  python3 -I films/gargantua/meter_ae.py keep OLD.json [ID,ID]
+      copies every camera's exposure.<id> keys from OLD (a metered project) into gargantua-v2.json, except the cameras
+      named: after make_v2.py re-blocks only those (RHI-2166: the orbit), the others keep their meter.
   python3 -I films/gargantua/meter_ae.py meter ROOT
       reads ROOT/probe{e}/<id>/frames/*.png (rendered by `mograph takes … --fps 3`), merges the three probes into
       scene luminance per pixel, meters each frame, lags the result like a camera's auto-exposure and writes the
@@ -281,7 +284,30 @@ def meter(root):
     _dump(proj, PROJECT)
 
 
+def keep_exposure(proj, old, skip):
+    """RHI-2166: the exposure.<id> curves of a camera re-blocked elsewhere are metered again; every other camera keeps the
+    keys the meter wrote before (old), which make_v2.py's regeneration replaced with placeholders. Returns the kept ids."""
+    before = {c["id"]: c for c in old["animation"]["curves"]}
+    kept = []
+    for c in proj["animation"]["curves"]:
+        cid = c["id"][len("exposure."):] if c["id"].startswith("exposure.") else None
+        if cid is None or cid in skip or cid not in old.get("cameras", {}) or c["id"] not in before:
+            continue
+        c["keys"] = copy.deepcopy(before[c["id"]]["keys"])
+        kept.append(cid)
+    return kept
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["probes"]: write_probes()
     elif len(sys.argv) == 3 and sys.argv[1] == "meter": meter(sys.argv[2])
-    else: raise SystemExit("usage: meter_ae.py probes | meter ROOT")
+    elif len(sys.argv) >= 3 and sys.argv[1] == "keep":
+        # meter_ae.py keep OLD.json [ID,ID]: keep every camera's metered exposure from OLD but those named
+        with open(PROJECT) as fh:
+            proj = json.load(fh)
+        with open(sys.argv[2]) as fh:
+            old = json.load(fh)
+        kept = keep_exposure(proj, old, tuple(sys.argv[3].split(",")) if len(sys.argv) > 3 else ())
+        _dump(proj, PROJECT)
+        print("kept the metered exposure of " + ", ".join(kept), file=sys.stderr)
+    else: raise SystemExit("usage: meter_ae.py probes | meter ROOT | keep OLD.json [ID,ID]")

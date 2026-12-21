@@ -55,9 +55,12 @@ CHANGED.
   nearer B than A; star is the aim stage's closest approach; end = star + 60.
 - Keys: KEY_RATE = 30 Hz, linear; a curve that holds still gets only its end keys.
 - The cameras (orbit, surface, trip): offsets in planetbody's rest frame (unrotated: its axes are the world's).
-  orbit: 100 000 km out, 0.5° wide, drifting at -41.2 km/s · v̂, line of sight ⟂ v̂ at 100° from ŝ; a still telephoto
-  for 0–10 s aimed by the same ray test the C# test uses (no planet in frame 0, a sunlit limb enters first, about half
-  the frame by 10 s), then over 10–20 s it eases to the planet's centre and a 6° fov.
+  orbit (RHI-2166, John 2026-12-21; plan 2026-12-21-orbit-opening, Rulings O1–O9): a time-lapse from above the orbital
+  plane (n̂ = ŝ × v̂), looking straight down, 50° fov, 32 714 km from the planet (its disc 1/6 of the frame), riding with
+  the star; the planet creeps in from the right at take 2 s and is centred at 7 s (×N, N found by the ray test against
+  the past run, paths-past.json); then a quintic push-in (film time, C²) to a low pass 60 km up at 1.5 km/s, 60° round
+  from the pole towards the star's side; the time-lapse eases (log-speed, take 15–17 s) to ×1, and film = take from
+  17 s. The take starts at a negative film time (timeline orbitStart), written as the camera's "timescale".
   surface: the low pass to the split, then a hover: ground speed eases to 0 over HOVER_EASE along the track (straight on
   past its end) at altitude(s) (19 km here); the look eases to the star and the horizon and the fov from 45° to 70°.
   trip: surface's keys to the split, then the Bézier flight (a world path, written as planet-frame offsets
@@ -90,8 +93,7 @@ PART 2: THE HOLE, WIDE AND SWARM CAMERAS.
   so this station is 45° from the spin axis, between the pole and the throat's equator.
 
 TUNED (each value as used): PASS_MKM = 0.5 (measured p = 0.4783 Mkm, inside 0.45–0.55: unchanged); altitude() unchanged
-(the surface camera's lowest clearance is 3.26 km, at 33.8 s); the orbit opening's limb point, 26.94° from v̂, is found
-by the ray search (50.0% of the frame at 10 s). The aim converges on its first run (miss 0.36 units).
+(the surface camera's lowest clearance is 3.26 km, at 33.8 s); the orbit: ×59.17, take 0 at film −909.74 s, the push-in peaks at 119.6 km/s and 93.5 g (kinematic). The aim converges on its first run (miss 0.36 units).
 
 THE ENGINE (Ruling CU): a crossing body does not feel the ±M its own crossing leaves on the mouths (its own flux
 threading the throat); every other body does; the mouths' flux masses fade to 0 from the pinch to flat space
@@ -182,12 +184,25 @@ AIM_RUNS, AIM_TOL = 5, 0.02 * R_STAR     # 3.5 units
 STAR_SPHERE = 10.0 * R_STAR              # 1770 units: where the miss is extrapolated from
 
 FOV = 45.0
-ORBIT_D = 100000.0 / UNIT_KM             # 118 units
-ORBIT_WIDE = 0.5                         # degrees across
-ORBIT_FOV0 = math.degrees(2 * math.atan(0.75 * math.tan(math.radians(ORBIT_WIDE / 2))))   # 0.375° vertical
-ORBIT_FOV1 = 6.0
-ORBIT_LOS = 100.0                        # degrees from ŝ
-ORBIT_MARGIN_KM = 25.0 + 1.0             # frame 0 clears the sphere R + 25 km (the test's) by another km
+# the orbit camera (RHI-2166, John 2026-12-21; plan 2026-12-21-orbit-opening, Rulings O3–O7): a time-lapse from above the
+# orbital plane, the planet creeping in from the right, then a push-in to a low pass. Take seconds unless said otherwise.
+ORBIT_FOVY = 50.0                        # vertical fov (4:3: 63.7° across)
+ORBIT_ASPECT = 640 / 480
+ORBIT_PLANET_FRAC = 1 / 6                # the planet's disc against the frame's width, at the start distance
+ORBIT_ENTER, ORBIT_CENTRE = 2.0, 7.0     # the leading limb at the right edge; the centre at the frame's centre
+ORBIT_EASE_FROM, ORBIT_LOW = 15.0, 17.0  # ×N to here, then ln(speed) eases to 0 (×1); film = take from ORBIT_LOW on
+ORBIT_TRACK = (7.0, 8.5)                 # the look eases from straight down onto the planet's centre
+ORBIT_LOOK_LOW = (12.5, 16.0)            # and from there onto the low pass's look
+ORBIT_ALT_KM = 60.0                      # the low pass: height above the datum
+ORBIT_GROUND_KMS = 1.5                   # and speed along its great circle
+ORBIT_SWING, ORBIT_SWING_PSI = 60.0, 30.0   # its point at ORBIT_LOW: this far from the pole n̂, towards cos ψ (−v̂) + sin ψ ŝ
+ORBIT_HORIZON_Y = 0.5                    # the horizon this far up the half-height
+ORBIT_TAKE_RATE = 60                     # keys per take second until ORBIT_LOW (then KEY_RATE per film second)
+ORBIT_MARGIN_KM = 25.0                   # take 0 clears the sphere R + 25 km (the test's)
+PATHS_PAST = os.path.join(HERE, "paths-past.json")
+PAST_FPS = 10
+PAST_FROM = -2400.0                      # the backwards run (Ruling O1) covers the take's start with room
+ORBIT_DLL = [None]                       # the mograph dll, for the past run (set by main)
 HOVER_EASE = 20.0
 SURFACE_FOV1 = 70.0
 TRIP_LOOK_EASE = 3.0
@@ -677,57 +692,188 @@ def uncontracted(w, beta_v):
     bh = nrm(beta_v); g = 1 / math.sqrt(1 - b * b)
     return add(w, mul(bh, (g - 1) * dot(w, bh)))
 
-def orbit_camera(w, ts):
+# ═══════════════════════════════ the orbit camera (RHI-2166) ═══════════════════════════════
+class PastPaths:
+    """paths-past.json: the bodies before film time 0, from the backwards run (Ruling O1); t from t[0] < 0 to 0."""
+    def __init__(self, j):
+        self.fps = j["fps"]; L = j["layers"]; self.t = L["planetbody"]["t"]; self.t0 = self.t[0]
+        self.x = {k: [tuple(p) for p in v["x"]] for k, v in L.items()}
+        self.v = {k: [tuple(p) for p in v["v"]] for k, v in L.items()}
+    def _k(self, t):
+        h = 1.0 / self.fps; k = int(math.floor((t - self.t0) * self.fps)); k = max(0, min(k, len(self.t) - 2))
+        return k, h, (t - self.t[k]) / h
+    def at(self, layer, t):
+        k, h, s = self._k(t)
+        a, b, va, vb = self.x[layer][k], self.x[layer][k + 1], self.v[layer][k], self.v[layer][k + 1]
+        s2, s3 = s * s, s * s * s
+        return add(add(mul(a, 2 * s3 - 3 * s2 + 1), mul(va, (s3 - 2 * s2 + s) * h)), add(mul(b, -2 * s3 + 3 * s2), mul(vb, (s3 - s2) * h)))
+    def vel(self, layer, t):
+        k, h, s = self._k(t); return lerp3(self.v[layer][k], self.v[layer][k + 1], s)
+
+def past_paths(P):
+    """The planet and the star before 0 (Ruling O1): paths-past.json, run again unless it covers PAST_FROM and starts from
+    this world (its t = 0 sample equal to paths.json's)."""
+    def fits(j):
+        L = j.get("layers", {})
+        return all(k in L and L[k]["t"][0] <= PAST_FROM + 1e-9 and abs(L[k]["t"][-1]) < 1e-12
+                   and norm(sub(tuple(L[k]["x"][-1]), P.x[k][0])) < 1e-9 for k in ("planetbody", "starbody"))
+    if os.path.exists(PATHS_PAST):
+        with open(PATHS_PAST) as fh: j = json.load(fh)
+        if fits(j): return PastPaths(j)
+    if ORBIT_DLL[0] is None: raise SystemExit("the orbit camera needs the past run: give --mograph")
+    cmd = ["dotnet", ORBIT_DLL[0], "paths", PROJECT, "--layers", "planetbody,starbody", "--fps", str(PAST_FPS),
+           "--from", f"{PAST_FROM:g}", "--to", "0", "--out", PATHS_PAST]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0: raise SystemExit(f"mograph paths (the past) failed ({r.returncode}):\n{r.stderr}")
+    with open(PATHS_PAST) as fh: j = json.load(fh)
+    if not fits(j): raise SystemExit("paths-past.json does not join paths.json at 0")
+    return PastPaths(j)
+
+def S5(x):
+    x = clamp(x, 0.0, 1.0); return x * x * x * (x * (6 * x - 15) + 10)
+
+class OrbitTimeMap:
+    """Take seconds → film seconds (Ruling O5): speed ×n to ORBIT_EASE_FROM, ln(speed) easing by a smootherstep to 0 at
+    ORBIT_LOW, the identity after (film = take from ORBIT_LOW on)."""
+    STEP = 1e-3
+    def __init__(self, n):
+        self.n = n; m = int(round(ORBIT_LOW / self.STEP))
+        self.f = [0.0] * (m + 1); self.f[m] = ORBIT_LOW
+        for k in range(m - 1, -1, -1):
+            self.f[k] = self.f[k + 1] - 0.5 * (self.speed(k * self.STEP) + self.speed((k + 1) * self.STEP)) * self.STEP
+        self.start = self.f[0]
+    def speed(self, u):
+        if u <= ORBIT_EASE_FROM: return self.n
+        if u >= ORBIT_LOW: return 1.0
+        return math.exp(math.log(self.n) * (1 - S5((u - ORBIT_EASE_FROM) / (ORBIT_LOW - ORBIT_EASE_FROM))))
+    def film(self, u):
+        if u >= ORBIT_LOW: return u
+        x = max(u, 0.0) / self.STEP; k = min(int(x), len(self.f) - 2); s = x - k
+        return self.f[k] * (1 - s) + self.f[k + 1] * s
+
+def orbit_camera(w, P, end):
+    """The orbit camera (attached to planetbody; Rulings O3–O7). Returns the key times (film), pos (planet-frame offsets),
+    look, fov, and what it is (the time map, its beats, its numbers)."""
+    PP = past_paths(P)
+    def X(layer, t): return P.at(layer, t) if t >= 0 else PP.at(layer, t)
+    def Vel(layer, t): return P.vel(layer, t) if t >= 0 else PP.vel(layer, t)
     s_hat, v_hat = w["s_hat"], w["v_hat"]
-    o_hat = add(mul(s_hat, math.cos(math.radians(ORBIT_LOS))), mul(nrm(cross(s_hat, v_hat)), math.sin(math.radians(ORBIT_LOS))))
-    def off(t): return add(mul(o_hat, -ORBIT_D), mul(v_hat, -V_STAR * t))
-    w2 = nrm(cross(o_hat, v_hat))
-    if dot(w2, s_hat) < 0: w2 = mul(w2, -1.0)
-    half = math.radians(ORBIT_FOV0 / 2)
-    def aim(phi):
-        n = add(mul(v_hat, math.cos(phi)), mul(w2, math.sin(phi)))
-        c0 = off(0.0); d0 = nrm(mul(c0, -1.0)); nperp = nrm(sub(n, mul(d0, dot(d0, n))))
-        al = math.asin((R_P + ORBIT_MARGIN_KM * KM) / norm(c0)) + half
-        return add(mul(d0, math.cos(al)), mul(nperp, math.sin(al))), add(mul(d0, -math.sin(al)), mul(nperp, math.cos(al))), n
-    def hits(F, U, t, w_, h_, r, rows=None):
-        Rt = cross(F, U); o = off(t); n = 0; first = None
-        for j in (rows if rows is not None else range(h_)):
-            for i in range(w_):
-                d = ray(F, Rt, U, ORBIT_FOV0, i, j, w_, h_)
-                lam = hit_sphere(o, d, (0.0, 0.0, 0.0), r)
-                if lam is not None:
-                    n += 1
-                    if first is None: first = nrm(add(o, mul(d, lam)))
-        return n, first
-    lo, hi = 0.0, math.radians(85.0)
-    for _ in range(40):
-        mid = (lo + hi) / 2; F, U, _ = aim(mid)
-        cov = hits(F, U, 10.0, 64, 48, R_P)[0] / (64 * 48)
-        if cov > 0.5: lo = mid
+    n_hat = nrm(cross(s_hat, v_hat))                          # O3: the world-up side of the orbital plane
+    F_down = mul(n_hat, -1.0)
+    tanY = math.tan(math.radians(ORBIT_FOVY / 2)); tanX = tanY * ORBIT_ASPECT
+    D = R_P / (ORBIT_PLANET_FRAC * tanX)                      # O4
+    def q(f): return sub(X("planetbody", f), X("starbody", f))          # the planet against the star
+    def rel(f, f7): return sub(sub(q(f), q(f7)), mul(n_hat, D))         # the planet from the camera (riding with the star)
+    def limb_gap(n):
+        tm = OrbitTimeMap(n); f2, f7 = tm.film(ORBIT_ENTER), tm.film(ORBIT_CENTRE)
+        d = rel(f2, f7); dperp = sub(d, mul(n_hat, dot(d, n_hat)))
+        phi = math.atan2(norm(dperp), -dot(d, n_hat))
+        return phi - math.asin(R_P / norm(d)) - math.atan(tanX)
+    lo, hi = 5.0, 400.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if limb_gap(mid) < 0: lo = mid
         else: hi = mid
-    phi = (lo + hi) / 2; F0, U0, n_ref = aim(phi)
-    cover10 = hits(F0, U0, 10.0, 64, 48, R_P)[0] / (64 * 48)
-    blank0 = hits(F0, U0, 0.0, 640, 480, R_P + 25.0 * KM)[0]
-    first_t, first_n = None, None
-    for k in range(1, 101):
-        n, fh = hits(F0, U0, k / 10, 640, 480, R_P, rows=range(440, 480))
-        if n: first_t, first_n = k / 10, fh; break
-    lit = dot(first_n, s_hat) if first_n else float("nan")
-    if blank0 or first_t is None or lit <= 0:
-        raise SystemExit(f"the orbit opening fails its ray test: {blank0} hits at 0 s, first hit {first_t}, normal·ŝ {lit}")
-    creep = angle(off(0), off(10)) * math.pi / 180 * ORBIT_D / R_P
-    print(f"[orbit] limb point {math.degrees(phi):.2f}° from v̂; frame 0 clear; first hit {first_t:.1f} s at normal·ŝ {lit:.3f}; "
-          f"{cover10:.1%} covered at 10 s; creep {creep:.3f} R")
+    N = (lo + hi) / 2; tm = OrbitTimeMap(N)
+    f0, f2, f7 = tm.start, tm.film(ORBIT_ENTER), tm.film(ORBIT_CENTRE)
+    if f0 < PAST_FROM + 5: raise SystemExit(f"the orbit take starts at {f0:.1f} s, before the past run ({PAST_FROM:g} s)")
+    d2 = rel(f2, f7); right = nrm(sub(d2, mul(n_hat, dot(d2, n_hat))))  # it enters from the right
+    U_open = cross(right, F_down)
+
+    # the opening: riding with the star (O4); its state at take 7 s starts the push-in
+    def o_open(f): return add(mul(sub(q(f), q(f7)), -1.0), mul(n_hat, D))
+    e = 1.0
+    v7 = mul(sub(Vel("planetbody", f7), Vel("starbody", f7)), -1.0)
+    a7 = mul(sub(sub(Vel("planetbody", f7 + e), Vel("starbody", f7 + e)), sub(Vel("planetbody", f7 - e), Vel("starbody", f7 - e))), -1 / (2 * e))
+    # the low pass (O7)
+    rho = R_P + ORBIT_ALT_KM * KM; vg = ORBIT_GROUND_KMS * KM; om = vg / rho
+    th, ps = math.radians(ORBIT_SWING), math.radians(ORBIT_SWING_PSI)
+    side = add(mul(v_hat, -math.cos(ps)), mul(s_hat, math.sin(ps)))
+    e_end = add(mul(n_hat, math.cos(th)), mul(side, math.sin(th)))
+    t_end = add(mul(n_hat, -math.sin(th)), mul(side, math.cos(th)))
+    def low(f):
+        a = om * (f - ORBIT_LOW); r_hat = add(mul(e_end, math.cos(a)), mul(t_end, math.sin(a)))
+        fwd = add(mul(e_end, -math.sin(a)), mul(t_end, math.cos(a)))
+        return mul(r_hat, rho), r_hat, fwd
+    p1, _, _ = low(ORBIT_LOW); v1 = mul(t_end, vg); a1 = mul(e_end, -vg * om)
+    # the push-in (O6): a quintic Hermite in film time, C² at both ends
+    T = ORBIT_LOW - f7; p0 = o_open(f7)
+    def push(f):
+        x = (f - f7) / T
+        h = (1 - 10 * x ** 3 + 15 * x ** 4 - 6 * x ** 5, x - 6 * x ** 3 + 8 * x ** 4 - 3 * x ** 5, .5 * x * x - 1.5 * x ** 3 + 1.5 * x ** 4 - .5 * x ** 5,
+             10 * x ** 3 - 15 * x ** 4 + 6 * x ** 5, -4 * x ** 3 + 7 * x ** 4 - 3 * x ** 5, .5 * x ** 3 - x ** 4 + .5 * x ** 5)
+        out = (0.0, 0.0, 0.0)
+        for k, vec in zip(h, (p0, mul(v7, T), mul(a7, T * T), p1, mul(v1, T), mul(a1, T * T))): out = add(out, mul(vec, k))
+        return out
+    def offset(f): return o_open(f) if f <= f7 else push(f) if f < ORBIT_LOW else low(f)[0]
+    dip = math.acos(R_P / rho); beta = dip + math.atan(ORBIT_HORIZON_Y * tanY)
+    def low_look(f):
+        _, r_hat, fwd = low(f)
+        return add(mul(fwd, math.cos(beta)), mul(r_hat, -math.sin(beta))), add(mul(fwd, math.sin(beta)), mul(r_hat, math.cos(beta)))
+    def blend(L1, L2, k):
+        F = nrm(slerp(L1[0], L2[0], k)); U = slerp(L1[1], L2[1], k); return F, nrm(sub(U, mul(F, dot(U, F))))
+    def look_at(u, f, o):
+        F = nrm(mul(o, -1.0)); L_track = (F, nrm(sub(U_open, mul(F, dot(U_open, F)))) if abs(dot(F, U_open)) < .999 else U_open)
+        L = blend((F_down, U_open), L_track, S5((u - ORBIT_TRACK[0]) / (ORBIT_TRACK[1] - ORBIT_TRACK[0])))
+        return blend(L, low_look(f), S5((u - ORBIT_LOOK_LOW[0]) / (ORBIT_LOOK_LOW[1] - ORBIT_LOOK_LOW[0])))
+    # keys: every 1/ORBIT_TAKE_RATE s of take to ORBIT_LOW (dense where the time-lapse is fast), then KEY_RATE in film time
+    us = [k / ORBIT_TAKE_RATE for k in range(int(ORBIT_LOW * ORBIT_TAKE_RATE) + 1)]
+    ots = [tm.film(u) for u in us] + [t for t in key_times(end) if t > ORBIT_LOW + 1e-9]
     pos, look, fov = [], [], []
-    for t in ts:
-        o = off(t); pos.append(o)
-        fc = nrm(mul(o, -1.0))
-        if t <= 10: F = F0
-        elif t < 20: F = slerp(F0, fc, sstep((t - 10) / 10))
-        else: F = fc
-        look.append((F, nrm(sub(n_ref, mul(F, dot(F, n_ref))))))
-        fov.append(ORBIT_FOV0 + (ORBIT_FOV1 - ORBIT_FOV0) * sstep((t - 10) / 10))
-    return pos, look, fov
+    for k, f in enumerate(ots):
+        u = us[k] if k < len(us) else f
+        o = offset(f)
+        pos.append(o)                                         # a rest-frame offset: CameraOn contracts it as it does the planet
+        look.append(look_at(u, f, o)); fov.append(ORBIT_FOVY)
+    # what it is
+    fs = [f7 + T * k / 20000 for k in range(20001)]; dt = T / 20000
+    pts = [push(f) for f in fs]
+    vmax = max((norm(sub(pts[k + 1], pts[k - 1])) / (2 * dt), fs[k]) for k in range(1, 20000))
+    amax = max((norm(add(sub(pts[k + 1], mul(pts[k], 2)), pts[k - 1])) / dt ** 2, fs[k]) for k in range(1, 20000))
+    altmin = min(norm(p) - R_P for p in pts) * UNIT_KM
+    info = dict(n=N, start=f0, enter=f2, centre=f7, low=ORBIT_LOW, D=D, n_hat=n_hat, right=right, tm=tm,
+                vmax=vmax[0] * UNIT_KM, vmax_t=vmax[1], amax=amax[0] * UNIT_KM * 1000, amax_t=amax[1], altmin=altmin,
+                rel7=norm(v7) * UNIT_KM, sun_el=math.degrees(math.asin(dot(e_end, s_hat))),
+                sun_az=angle(sub(s_hat, mul(e_end, dot(s_hat, e_end))), t_end), offset=offset, look=look_at, us=us)
+    orbit_check(P, PP, info, ots, pos, look)
+    return ots, pos, look, fov, info
+
+def orbit_check(P, PP, info, ots, pos, look):
+    """The orbit opening's ray test, as FilmV2ProjectTests makes it (flat pinhole, 640×480): no planet at take 0; the first
+    hit at take ≈ ORBIT_ENTER at the right edge; the centre at the frame's centre at ORBIT_CENTRE; the frame's centre on the
+    planet from ORBIT_CENTRE on; the push-in never below the low pass. Stops on a failure."""
+    tm = info["tm"]
+    def cam(u):
+        f = tm.film(u); o = info["offset"](f); F, U = info["look"](u, f, o); return o, F, U
+    def hits(u, cols, rows, r):
+        o, F, U = cam(u); Rt = cross(F, U)
+        for j in rows:
+            for i in cols:
+                if hit_sphere(o, ray(F, Rt, U, ORBIT_FOVY, i, j, 640, 480), (0.0, 0.0, 0.0), r) is not None: return (i, j)
+        return None
+    if hits(0.0, range(640), range(480), R_P + ORBIT_MARGIN_KM * KM): raise SystemExit("the orbit take's first frame shows the planet")
+    first = None
+    for k in range(0, 301):
+        u = 1.0 + k / 100
+        hit = hits(u, range(600, 640), range(0, 480, 4), R_P)
+        if hit: first = (u, hit); break
+    if first is None or abs(first[0] - ORBIT_ENTER) > 0.1 or first[1][0] < 630:
+        raise SystemExit(f"the planet does not enter at the right edge at {ORBIT_ENTER} s: {first}")
+    o, F, U = cam(ORBIT_CENTRE); c = mul(o, -1.0); Rt = cross(F, U); z = dot(c, F)
+    tY = math.tan(math.radians(ORBIT_FOVY / 2))
+    x, y = dot(c, Rt) / z / (tY * ORBIT_ASPECT), dot(c, U) / z / tY
+    if abs(x) > 0.05 or abs(y) > 0.05: raise SystemExit(f"the planet is not centred at {ORBIT_CENTRE} s: ({x:.3f}, {y:.3f})")
+    for k in range(int((ORBIT_LOW - ORBIT_CENTRE) * 20) + 1):
+        u = ORBIT_CENTRE + k / 20; o, F, U = cam(u)
+        if hit_sphere(o, F, (0.0, 0.0, 0.0), R_P) is None: raise SystemExit(f"the orbit frame's centre is off the planet at take {u:.2f} s")
+    if info["altmin"] < ORBIT_ALT_KM - 0.5: raise SystemExit(f"the push-in dips to {info['altmin']:.1f} km, under the low pass")
+    info["first"] = first; info["centred"] = (x, y)
+    alts = ", ".join(f"{u:g}: {(norm(cam(u)[0]) - R_P) * UNIT_KM:.0f}" for u in (7, 9, 11, 12, 13, 14, 15, 16, 17))
+    print(f"[orbit] ×{info['n']:.2f} time-lapse; take 0 = film {info['start']:.2f} s, enter (take {first[0]:.2f}) film {tm.film(first[0]):.2f}, "
+          f"centre film {info['centre']:.2f} s ({x:+.4f}, {y:+.4f}); start {info['D'] * UNIT_KM:.0f} km from the centre")
+    print(f"[orbit] the planet against the star at take 7: {info['rel7']:.2f} km/s; push-in peak {info['vmax']:.1f} km/s at film {info['vmax_t']:.0f} s, "
+          f"peak {info['amax']:.0f} m/s² ({info['amax'] / 9.80665:.1f} g) at film {info['amax_t']:.0f} s; lowest {info['altmin']:.2f} km")
+    print(f"[orbit] altitude (km) by take second: {alts}; the low pass's star {info['sun_el']:.1f}° up, {info['sun_az']:.1f}° off the track")
 
 def surface_track(w, P, ts, split):
     """The surface camera: the low pass, then the hover. Returns pos (planet rest frame), look, fov."""
@@ -909,7 +1055,7 @@ def stage_cameras(w, P, m, misses):
     for k, t in enumerate(P.t):
         if norm(sub(P.x["bh"][k], g["A"])) < MOUTH_R / 2: enterA = min(enterA, t); break
     ts = key_times(end, [split])
-    o = orbit_camera(w, ts)
+    *o, orb = orbit_camera(w, P, end); ots = o.pop(0)
     surf = surface_track(w, P, ts, split)
     reveal = star_reveal(w, P, ts, split, surf)
     tl = dict(reveal=R6(reveal), split=R6(split), arrive=R6(arrive), enterA=R6(enterA), exit=R6(m["exit"]),
@@ -921,12 +1067,15 @@ def stage_cameras(w, P, m, misses):
     wide = wide_camera(w, P, ts, m["pass_t"], star)
     *swarm, sw = swarm_camera(w, ts, tl)
     curves, cameras = [], {}
-    for cid, (pos, look, fov), cts, attach in (("orbit", o, ts, "planetbody"), ("surface", surf, ts, "planetbody"),
+    for cid, (pos, look, fov), cts, attach in (("orbit", o, ots, "planetbody"), ("surface", surf, ts, "planetbody"),
                                                ("trip", trip, ts, "planetbody"), ("hole", hole, ts, "bh"),
                                                ("wide", wide, ts, "planetbody"), ("swarm", swarm, ts, None)):
         cc, rest = cam_curves(cid, cts, pos, look, fov, fixed=[split], attach=attach)
         curves += cc; cameras[cid] = rest
-    curves.append(curve("exposure.orbit", [(0, EXPOSURE["orbit"]), (end, EXPOSURE["orbit"])]))
+    curves.append(curve("exposure.orbit", [(orb["start"], EXPOSURE["orbit"]), (end, EXPOSURE["orbit"])]))
+    cameras["orbit"]["timescale"] = [{"from": R6(orb["start"]), "to": ORBIT_LOW, "speed": R6(orb["n"]), "easeIn": 0.0,
+                                      "easeOut": ORBIT_LOW - ORBIT_EASE_FROM, "shape": "log", "easeUnit": "take", "start": R6(orb["start"])}]
+    tl.update(orbitStart=R6(orb["start"]), orbitEnter=R6(orb["enter"]), orbitCentre=R6(orb["centre"]), orbitLow=ORBIT_LOW)
     curves.append(curve("exposure.surface", [(0, EXPOSURE["surface"]), (end, EXPOSURE["surface"])]))
     e0, e1 = split + 0.5, arrive - 1.0
     ramp = [(0.0, EXPOSURE_LOW_PASS)] + [(e0 + 0.5 * k, EXPOSURE_LOW_PASS + (EXPOSURE_FINALE - EXPOSURE_LOW_PASS) * sstep(0.5 * k / (e1 - e0)))
@@ -980,6 +1129,7 @@ def main():
     ap.add_argument("--reuse-paths", action="store_true",
                     help="read the paths.json already written (from this same world) instead of running mograph paths")
     args = ap.parse_args()
+    ORBIT_DLL[0] = args.mograph
 
     # Stage 1: the world
     w = build_world()
