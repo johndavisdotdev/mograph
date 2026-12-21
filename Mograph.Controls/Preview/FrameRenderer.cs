@@ -109,7 +109,12 @@ public sealed class FrameRenderer : IDisposable
         {
             const double e = 1.0 / 240;
             var lo = time < 0 ? time - e : Math.Max(0, time - e);   // before 0 a central difference (Ruling O2); from 0 as before
-            var v = (at(time + e).Position.ToVector3() - at(lo).Position.ToVector3()) / (float)((time + e - lo) * lightSpeed);
+            var dt = (float)((time + e - lo) * lightSpeed);
+            // with a floating origin the camera is far out: its float position is ~200 m coarse at 3,000 units, so the
+            // difference is taken in double there (Task 1 review; without an origin the bytes are as before)
+            var v = scene.Origin is { X: 0, Y: 0, Z: 0 }
+                ? (at(time + e).Position.ToVector3() - at(lo).Position.ToVector3()) / dt
+                : (at(time + e).Position - at(lo).Position).ToVector3() / dt;
             if (v.LengthSquared() > 1e-12f) vel = new System.Numerics.Vector4(v, 1);
         }
         if (debugRays != 0) vel = System.Numerics.Vector4.Zero;   // the ray check compares with a camera at rest
