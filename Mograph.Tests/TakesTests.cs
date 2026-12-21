@@ -65,6 +65,31 @@ public class TakesTests : IDisposable
     }
 
     [Fact]
+    public void Takes_FrameCount_UsesTakeLength()
+    {
+        var anim = new SceneAnimation(); var rest = new KerrCamera(new Vec3(1, 2, 3), 10, -5, 2, 40);
+        anim.AddCamera("a", rest); anim.AddCamera("slow", rest);
+        anim.SetTimeMap("slow", TimeMap.From([new TimeScaleSegment(2, 3, .25, .1)]));
+        var tm = anim.TimeMapOf("slow");
+        Assert.Equal(TakeFrames.Count(anim.TimeMapOf("a"), 10, 30), 300);
+        Assert.Equal((int)Math.Ceiling(tm.TakeLength(10) * 30 - 1e-9), TakeFrames.Count(tm, 10, 30));
+        Assert.True(TakeFrames.Count(tm, 10, 30) > 360);
+        Assert.Equal(tm.FilmAt(100 / 30.0), TakeFrames.FilmTime(tm, 100, 30));
+    }
+
+    [Fact]
+    public void Takes_StopSharing_AtSegmentStart()
+    {
+        var scene = new HeadlessScene(); var anim = new SceneAnimation();
+        var rest = new KerrCamera(new Vec3(1, 2, 3), 10, -5, 2, 40);
+        anim.AddCamera("a", rest); anim.AddCamera("b", rest);
+        foreach (var id in new[] { "a", "b" }) foreach (var (t, x) in new[] { (0.0, 0.0), (4.0, 2.0) }) anim[$"cam.{id}.x"].Curve.SetKey(t, x, CurveInterpolation.Linear);
+        anim.SetTimeMap("b", TimeMap.From([new TimeScaleSegment(2, 3, .25, .1)]));
+        // frame 60 is film time 2.0 for both; frame 61 is 2.0333 for a and less for b
+        Assert.Equal(60, Takes.SharedThrough(anim, scene, "a", "b", 30, 120));
+    }
+
+    [Fact]
     public void SharedThrough_SeesAnExposureDifference()
     {
         var scene = new HeadlessScene(); var anim = new SceneAnimation();

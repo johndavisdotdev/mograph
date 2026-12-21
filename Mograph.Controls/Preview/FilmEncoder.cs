@@ -36,16 +36,34 @@ public sealed class FilmEncoder : IDisposable
 
     /// <summary>Encode a numbered PNG sequence as a take with a timecode track. It is written beside <paramref name="output"/> as
     /// <c>.partial</c> and moved into place when ffmpeg is done; if ffmpeg fails nothing is left and an <see cref="IOException"/> carries what it said.</summary>
-    public static void EncodeSequence(string pattern, int startNumber, int frames, int fps, string timecode, string output, FilmCodec codec, string? ffmpeg = null)
+    public static void EncodeSequence(string pattern, int startNumber, int frames, int fps, string timecode, string output, FilmCodec codec, string? ffmpeg = null,
+        IReadOnlyList<(double Start, double End, string Title)>? chapters = null, string? comment = null)
     {
         var partial = output + ".partial" + Path.GetExtension(output);
         File.Delete(partial);
-        var psi = new ProcessStartInfo(FindFfmpeg(ffmpeg), SequenceArguments(pattern, startNumber, frames, fps, timecode, partial, codec))
+        var args = SequenceArguments(pattern, startNumber, frames, fps, timecode, partial, codec);
+        string? meta = null;
+        if (chapters is { Count: > 0 } || comment is not null)
+        {
+            // chapters and a comment from an FFMETADATA file, the second input (Ruling 16): the slow-motion span is marked
+            meta = output + ".ffmeta.txt";
+            static string Esc(string v) => v.Replace("\\", "\\\\").Replace("=", "\\=").Replace(";", "\\;").Replace("#", "\\#").Replace("\n", "\\\n");
+            var sb = new System.Text.StringBuilder(";FFMETADATA1\n");
+            if (comment is not null) sb.Append("comment=").Append(Esc(comment)).Append('\n').Append("com.apple.quicktime.comment=").Append(Esc(comment)).Append('\n');
+            foreach (var (start, end, title) in chapters ?? [])
+                sb.Append(CultureInfo.InvariantCulture, $"[CHAPTER]\nTIMEBASE=1/1000\nSTART={(long)Math.Round(start * 1000)}\nEND={(long)Math.Round(end * 1000)}\ntitle={Esc(title)}\n");
+            File.WriteAllText(meta, sb.ToString());
+            var at = args.IndexOf(" -frames:v ", StringComparison.Ordinal);
+            args = args[..at] + $" -f ffmetadata -i \"{meta}\" -map 0:v -map_metadata 1 -map_chapters 1" + args[at..];
+            args = codec == FilmCodec.H264 ? args.Replace("-movflags +faststart", "-movflags +faststart+use_metadata_tags") : args.Replace($" \"{partial}\"", $" -movflags use_metadata_tags \"{partial}\"");
+        }
+        var psi = new ProcessStartInfo(FindFfmpeg(ffmpeg), args)
         { RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
         using var p = Process.Start(psi) ?? throw new IOException("ffmpeg did not start.");
         var said = p.StandardError.ReadToEndAsync();
         p.WaitForExit();
         var errors = said.GetAwaiter().GetResult().Trim();
+        if (meta is not null) File.Delete(meta);
         if (p.ExitCode != 0 || !File.Exists(partial))
         {
             File.Delete(partial);

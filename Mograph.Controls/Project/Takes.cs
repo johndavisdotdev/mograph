@@ -56,15 +56,18 @@ public static class Takes
     }
 
     /// <summary>The last frame n &lt; <paramref name="end"/> up to which the two cameras' states are equal at every frame 0..n (so
-    /// frame n of one is frame n of the other); −1 when they differ at frame 0.</summary>
+    /// frame n of one is frame n of the other): the same film time through their time maps, and the same pose and exposure
+    /// there; −1 when they differ at frame 0.</summary>
     public static int SharedThrough(SceneAnimation a, IRenderScene s, string c1, string c2, int fps, int end)
     {
         // two cameras on different bodies cross a wormhole by their own bodies' maps: equal poses are not equal frames
         if (a.AttachedTo(c1) != a.AttachedTo(c2)) return -1;
+        // frame n is take time n/fps, film time through each camera's time map: they share it only at one film time
+        TimeMap m1 = a.TimeMapOf(c1), m2 = a.TimeMapOf(c2);
         for (var n = 0; n < end; n++)
         {
-            var t = n / (double)fps;
-            if (StateOf(a, s, c1, t) != StateOf(a, s, c2, t)) return n - 1;
+            double t1 = TakeFrames.FilmTime(m1, n, fps), t2 = TakeFrames.FilmTime(m2, n, fps);
+            if (t1 != t2 || StateOf(a, s, c1, t1) != StateOf(a, s, c2, t2)) return n - 1;
         }
         return end - 1;
     }

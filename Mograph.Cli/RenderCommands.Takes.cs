@@ -47,7 +47,7 @@ static partial class RenderCommands
         var fingerprint = TakeFingerprint.Of(ReadProjectBytes(path), Fingerprinted(o, fps, w, h, ss), typeof(RenderCommands).Assembly);
 
         List<string> cameras = [];
-        var to = 0.0;
+        var to = 0.0; var filmEnd = 0.0;
         var (s, sim) = await PrepareAsync(path, o, "rendered", opened =>
         {
             // everything that can be refused is refused here, before a solve or a frame, and before the folder is touched
@@ -55,7 +55,11 @@ static partial class RenderCommands
             cameras = asked ?? [.. ids];
             if (cameras.FirstOrDefault(c => !ids.Contains(c)) is { } unknown)
                 throw new CliException($"the project has no camera “{unknown}”; its cameras are: {string.Join(", ", ids)}");
-            to = CheckSpan(from, fromText, toGiven, toText, opened.Load.End ?? FilmClock.Duration);
+            // --from and --to are take seconds (a camera with a time-scale has a longer take than the film); by default the
+            // run goes to the longest take's end
+            filmEnd = opened.Load.End ?? FilmClock.Duration;
+            var longest = cameras.Max(c => opened.Anim.TimeMapOf(c).TakeLength(filmEnd));
+            to = CheckSpan(from, fromText, toGiven, toText, longest);
             TakesManifest? held;
             try { held = TakesManifest.Read(outDir); }
             catch (InvalidDataException e) { throw new CliException(e.Message); }
@@ -68,11 +72,14 @@ static partial class RenderCommands
         using var owned = sim;
         using var renderer = new FrameRenderer();
         var (first, end) = TakeFiles.FrameRange(from, to, fps);
+        // each camera's own last frame: its take's length (Ruling 16)
+        var maps = cameras.Select(c => s.Anim.TimeMapOf(c)).ToArray();
+        var ends = maps.Select(m => Math.Min(end, TimeMapFrames(m, filmEnd, fps))).ToArray();
 
         var records = cameras.Select(c => TakeRecord.Read(outDir, c, fingerprint)).ToArray();
         var stale = new int[cameras.Count];
         for (var c = 0; c < cameras.Count; c++)
-            for (var n = first; n < end; n++)
+            for (var n = first; n < ends[c]; n++)
                 if (!records[c].Has(n) && TakeFiles.IsComplete(TakeFiles.FramePath(outDir, cameras[c], n))) stale[c]++;
         for (var c = 0; c < cameras.Count; c++)
             if (stale[c] > 0)
@@ -85,7 +92,7 @@ static partial class RenderCommands
         for (var j = 1; j < cameras.Count && !encodeOnly; j++)
             for (var i = 0; i < j; i++)
             {
-                shared[i, j] = TakeFiles.SharedThrough(s.Anim, s.Scene, cameras[i], cameras[j], fps, end);
+                shared[i, j] = TakeFiles.SharedThrough(s.Anim, s.Scene, cameras[i], cameras[j], fps, Math.Min(ends[i], ends[j]));
                 if (shared[i, j] >= first) Console.Error.WriteLine($"[takes] {cameras[j]} shows what {cameras[i]} does through frame {shared[i, j]}");
             }
 
@@ -95,6 +102,7 @@ static partial class RenderCommands
         for (var n = first; n < end; n++)
             for (var c = 0; c < cameras.Count; c++)
             {
+                if (n >= ends[c]) continue;   // past this camera's take
                 var file = TakeFiles.FramePath(outDir, cameras[c], n);
                 if (TakeFiles.IsComplete(file) && (encodeOnly || records[c].Has(n))) { onDisk[c]++; continue; }
                 if (encodeOnly) continue;   // the encode below names the missing frame
@@ -112,7 +120,7 @@ static partial class RenderCommands
                 var frameSpan = FrameProfile.Span("frame"); var frameClock = Stopwatch.StartNew();
                 s.Scene.Camera = baseCamera; s.Scene.Exposure = baseExposure;
                 UseCamera(s, cameras[c]);
-                var (bgra, fw, fh, _) = await FrameAsync(renderer, s, o, n / (double)fps, w * ss, h * ss);
+                var (bgra, fw, fh, _) = await FrameAsync(renderer, s, o, TakeFrames.FilmTime(maps[c], n, fps), w * ss, h * ss);
                 using (FrameProfile.Span("png.downscale")) if (ss > 1) bgra = PngWriter.Downscale(bgra, fw, fh, ss);
                 byte[] png;
                 using (FrameProfile.Span("png.encode")) png = PngWriter.Encode(bgra, w, h);
@@ -137,17 +145,22 @@ static partial class RenderCommands
         if (encode)
         {
             // a take is whole or it is not made: every frame of every camera first
-            foreach (var camera in cameras)
-                for (var n = first; n < end; n++)
-                    if (!TakeFiles.IsComplete(TakeFiles.FramePath(outDir, camera, n)))
-                        throw new CliException($"the take {camera} is missing frame {n} ({TakeFiles.FramePath(outDir, camera, n)}), so nothing was encoded");
+            for (var c = 0; c < cameras.Count; c++)
+                for (var n = first; n < ends[c]; n++)
+                    if (!TakeFiles.IsComplete(TakeFiles.FramePath(outDir, cameras[c], n)))
+                        throw new CliException($"the take {cameras[c]} is missing frame {n} ({TakeFiles.FramePath(outDir, cameras[c], n)}), so nothing was encoded");
             var timecode = Timecode.Format(first / (double)fps, fps);
             for (var c = 0; c < cameras.Count; c++)
             {
                 var pattern = Path.Combine(Path.GetFullPath(Path.Combine(outDir, cameras[c], "frames")).Replace("%", "%%"), "%06d.png");
+                if (ends[c] <= first) continue;
+                // a time-scale is marked in the film (a chapter, a comment) and beside it (the frame-by-frame time map)
+                var chapters = maps[c].IsIdentity ? null : maps[c].Chapters(first / (double)fps).Where(x => x.End > 0 && x.Start < (ends[c] - first) / (double)fps).ToList();
+                var comment = maps[c].IsIdentity ? null : $"{cameras[c]}: take time runs as film time except " + string.Join("; ", chapters!.Select(x => x.Title)) + $"; frame-by-frame map in {cameras[c]}.timemap.json";
+                if (!maps[c].IsIdentity) maps[c].WriteSidecar(Path.Combine(outDir, $"{cameras[c]}.timemap.json"), fps, first, ends[c] - first);
                 foreach (var (ext, codec) in new[] { ("mov", FilmCodec.ProRes), ("mp4", FilmCodec.H264) })
                 {
-                    try { FilmEncoder.EncodeSequence(pattern, first, end - first, fps, timecode, Path.Combine(outDir, $"{cameras[c]}.{ext}"), codec, ffmpeg); }
+                    try { FilmEncoder.EncodeSequence(pattern, first, ends[c] - first, fps, timecode, Path.Combine(outDir, $"{cameras[c]}.{ext}"), codec, ffmpeg, chapters, comment); }
                     catch (IOException e) { throw new CliException(e.Message); }
                     films[c].Add($"{cameras[c]}.{ext}");
                 }
@@ -160,6 +173,9 @@ static partial class RenderCommands
             Console.WriteLine($"{cameras[c]}: {rendered[c]} rendered, {reused[c]} reused, {onDisk[c]} on disk" + (films[c].Count > 0 ? "; " + string.Join(", ", films[c]) : ""));
         return 0;
     }
+
+    /// <summary>A take's frame count under its time map.</summary>
+    static int TimeMapFrames(TimeMap m, double filmEnd, int fps) => TakeFrames.Count(m, filmEnd, fps);
 
     /// <summary>The project file's bytes, for the fingerprint.</summary>
     static byte[] ReadProjectBytes(string path)
