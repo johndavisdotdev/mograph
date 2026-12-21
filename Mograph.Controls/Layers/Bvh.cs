@@ -31,6 +31,10 @@ public sealed class Bvh
         bvh.Nodes[0] = new Node { LeftOrFirst = 0, Count = n };
         if (n == 0) { bvh.Nodes[0].Lo = bvh.Nodes[0].Hi = Vector3.Zero; return bvh; }
         var stack = new Stack<int>(); stack.Push(0);
+        // the bins, once for the whole build (a stackalloc inside the loop would grow the stack with every node)
+        Span<int> cnt = stackalloc int[Bins];
+        Span<Vector3> blo = stackalloc Vector3[Bins], bhi = stackalloc Vector3[Bins];
+        Span<float> leftArea = stackalloc float[Bins]; Span<int> leftCount = stackalloc int[Bins];
         while (stack.Count > 0)
         {
             var ni = stack.Pop();
@@ -45,9 +49,6 @@ public sealed class Bvh
             if (node.Count <= LeafSize) continue;
             // best split over three axes by the surface-area heuristic
             var bestCost = float.MaxValue; int bestAxis = -1, bestBin = 0;
-            Span<int> cnt = stackalloc int[Bins];
-            Span<Vector3> blo = stackalloc Vector3[Bins], bhi = stackalloc Vector3[Bins];
-            Span<float> leftArea = stackalloc float[Bins]; Span<int> leftCount = stackalloc int[Bins];
             for (var axis = 0; axis < 3; axis++)
             {
                 float mn = clo[axis], mx = chi[axis];
