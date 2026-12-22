@@ -134,7 +134,7 @@ public sealed class FrameRenderer : IDisposable
             TanY = (float)Math.Tan(cam.Fov * D2R / 2), Time = (float)time, Expo = (float)s.Exposure,
             Steps = steps, Guides = guides ?? s.ShowGuides ? 1 : 0, Grade = s.Grade ? 1 : 0,
             FieldLoX = scene.FieldLo.X, FieldLoY = scene.FieldLo.Y, FieldLoZ = scene.FieldLo.Z, FieldH = scene.FieldH, FieldN = scene.FieldN,
-            Stars = StarFieldLayer.Level(scene.Stars, scene.StarsFloor, s.Exposure), Debug = debugRays, NBody = scene.Bodies.Length, NDisk = scene.Disks.Length, Numerical = scene.Nr ? 2 : scene.Numerical ? 1 : 0, NWorm = scene.Worms.Length,
+            Stars = StarFieldLayer.Level(scene.Stars, scene.StarsFloor, scene.StarsFade, s.Exposure), Debug = debugRays, NBody = scene.Bodies.Length, NDisk = scene.Disks.Length, Numerical = scene.Nr ? 2 : scene.Numerical ? 1 : 0, NWorm = scene.Worms.Length,
             LightSpeed = (float)Math.Max(0, lightSpeed), HistW = scene.HistW, HistK = scene.HistK, HistLead = scene.HistLead,
             Chart = pl.Chart, ChartBody = pl.ChartBody, Universe = pl.Universe, CamSheet = pl.Sheet,
         };

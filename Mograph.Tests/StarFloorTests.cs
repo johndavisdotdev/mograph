@@ -9,9 +9,10 @@ using Xunit;
 namespace Mograph.Tests;
 
 /// <summary>
-/// RHI-2167: the star field's exposure-relative floor (plan 2026-12-21-starfield-floor, Rulings S1–S2). The scale the
-/// kernel gets is max(stars, floor / (0.9 · 2^expo)), so a unit sky() star enters the tone map at <c>floor</c> whatever
-/// the camera's exposure; with the floor off (0) it is the physical scale, bit for bit. No GPU.
+/// RHI-2167: the star field's exposure-relative floor (plan 2026-12-21-starfield-floor, Rulings S1–S4). The scale the
+/// kernel gets is max(stars, floor · 2^(fade · expo) / (0.9 · 2^expo)), so a unit sky() star enters the tone map at
+/// <c>floor</c> · 2^(fade · expo): a fixed display level for fade 0, dimming by fade stops per stop the camera closes.
+/// With the floor off (0) it is the physical scale, bit for bit. No GPU.
 /// </summary>
 public class StarFloorTests
 {
@@ -22,7 +23,7 @@ public class StarFloorTests
     {
         foreach (var stars in new[] { 0f, 3.5e-7f, 1f, 1.4f })
             foreach (var e in Exposures)
-                Assert.Equal(BitConverter.SingleToInt32Bits(stars), BitConverter.SingleToInt32Bits(StarFieldLayer.Level(stars, 0, e)));
+                Assert.Equal(BitConverter.SingleToInt32Bits(stars), BitConverter.SingleToInt32Bits(StarFieldLayer.Level(stars, 0, .0625f, e)));
     }
 
     [Fact]
@@ -30,7 +31,7 @@ public class StarFloorTests
     {
         foreach (var e in Exposures)
         {
-            var level = StarFieldLayer.Level(1e-30f, .02f, e);
+            var level = StarFieldLayer.Level(1e-30f, .02f, 0, e);
             // what the kernel does next: col *= exp2(expo) * .9
             Assert.Equal(.02, level * Math.Pow(2, e) * .9, 6);
         }
@@ -40,9 +41,23 @@ public class StarFloorTests
     public void Level_LeavesBrighterPhysicalStarsAlone()
     {
         // at +20 the floor's scale is .02 / (0.9 · 2^20) = 2.1e-8, under the film's physical 3.5e-7
-        Assert.Equal(3.5e-7f, StarFieldLayer.Level(3.5e-7f, .02f, 20));
+        Assert.Equal(3.5e-7f, StarFieldLayer.Level(3.5e-7f, .02f, 0, 20));
         // at +6.5 it is 2.5e-4, far over it
-        Assert.Equal(.02 / (.9 * Math.Pow(2, 6.5)), StarFieldLayer.Level(3.5e-7f, .02f, 6.5), 9);
+        Assert.Equal(.02 / (.9 * Math.Pow(2, 6.5)), StarFieldLayer.Level(3.5e-7f, .02f, 0, 6.5), 9);
+    }
+
+    [Fact]
+    public void Fade_DimsTheFloor_AsTheCameraCloses()
+    {
+        // fade γ: the floor loses γ stops for each stop the camera closes (γ = 0 a fixed display level, γ = 1 the
+        // physical sky's own fall); the floor is the display level at exposure 0
+        foreach (var e in Exposures)
+            Assert.Equal(.015 * Math.Pow(2, .0625 * e), StarFieldLayer.Level(1e-30f, .015f, .0625f, e) * Math.Pow(2, e) * .9, 6);
+        var surface = StarFieldLayer.Level(0, .015f, .0625f, 6.5) * Math.Pow(2, 6.5);
+        var hole = StarFieldLayer.Level(0, .015f, .0625f, -15.0822) * Math.Pow(2, -15.0822);
+        Assert.Equal(Math.Pow(2, 21.5822 / 16), surface / hole, 4);   // 21.6 stops apart: 2.5× dimmer at the hole
+        // γ = 1 is a constant physical scale: the floor then acts as a second brightness
+        Assert.Equal(StarFieldLayer.Level(0, .015f, 1, -12), StarFieldLayer.Level(0, .015f, 1, 12), 9);
     }
 
     static (HeadlessScene Scene, SceneAnimation Anim, ProjectLoad Load) Open(JsonNode root)
@@ -66,17 +81,21 @@ public class StarFloorTests
         Assert.Empty(load.Problems);
         Assert.Equal(0, scene.Layers.Items.OfType<StarFieldLayer>().Single().Floor);
 
-        var root = HoleDisk(); StarsParams(root)["floor"] = .02;
+        Assert.Equal(0, scene.Layers.Items.OfType<StarFieldLayer>().Single().Fade);
+        var root = HoleDisk(); StarsParams(root)["floor"] = .02; StarsParams(root)["fade"] = .0625;
         var (s2, a2, l2) = Open(root);
         Assert.Empty(l2.Problems);
         Assert.Equal(.02, s2.Layers.Items.OfType<StarFieldLayer>().Single().Floor, 12);
         var written = ProjectFile.Write(s2, a2, null, FilmClock.Fps, FilmClock.Duration);
         Assert.Equal(.02, (double)StarsParams(written)["floor"]!, 12);
+        Assert.Equal(.0625, (double)StarsParams(written)["fade"]!, 12);
         var (s3, _, _) = Open(written);
         Assert.Equal(.02, s3.Layers.Items.OfType<StarFieldLayer>().Single().Floor, 12);
+        Assert.Equal(.0625, s3.Layers.Items.OfType<StarFieldLayer>().Single().Fade, 12);
 
-        root = HoleDisk(); StarsParams(root)["floor"] = -1.0;
-        Assert.Equal(0, Open(root).Scene.Layers.Items.OfType<StarFieldLayer>().Single().Floor);
+        root = HoleDisk(); StarsParams(root)["floor"] = -1.0; StarsParams(root)["fade"] = 3.0;
+        var clamped = Open(root).Scene.Layers.Items.OfType<StarFieldLayer>().Single();
+        Assert.Equal(0, clamped.Floor); Assert.Equal(1, clamped.Fade);
     }
 
     [Fact]
@@ -123,6 +142,8 @@ public class StarFloorTests
         var root = HoleDisk(); StarsParams(root)["floor"] = .02; StarsParams(root)["brightness"] = 3.5e-7;
         var u = Uniforms(root, 6.5);
         Assert.Equal(.02 / (.9 * Math.Pow(2, 6.5)), u.Stars, 7);
+        StarsParams(root)["fade"] = .0625;
+        Assert.Equal(.02 * Math.Pow(2, .0625 * -15) / (.9 * Math.Pow(2, -15)), Uniforms(root, -15).Stars, 3);
         // a hidden star layer gives neither stars nor a floor
         var hidden = HoleDisk(); StarsParams(hidden)["floor"] = .02;
         hidden["layers"]!.AsArray().First(l => (string?)l!["kind"] == "stars")!["visible"] = false;

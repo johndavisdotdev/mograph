@@ -260,19 +260,24 @@ public sealed class StarFieldLayer : Layer
     public override string Glyph => "✦";
     public double Brightness { get; private set; } = 1;
     /// <summary>RHI-2167: the lowest display level of the field, exposure-relative: the linear, pre-tone-map value a
-    /// unit sky() star has whatever the camera's exposure (0: off, the physical sky only).</summary>
+    /// unit sky() star has at exposure 0, whatever the scene's light (0: off, the physical sky only).</summary>
     public double Floor { get; private set; }
+    /// <summary>How the floor follows the camera: it loses this many stops for each stop the camera closes (0: a fixed
+    /// display level; 1: it falls as the physical sky does). Washes the stars out beside the brightest things.</summary>
+    public double Fade { get; private set; }
 
     /// <summary>The scale the kernel multiplies sky() by: the physical <paramref name="stars"/>, or the floor's
-    /// floor / (0.9 · 2^exposure) when that is more (the kernel then applies exp2(expo) · 0.9). Exactly
-    /// <paramref name="stars"/> when the floor is off.</summary>
-    public static float Level(float stars, float floor, double exposure) =>
-        floor > 0 ? Math.Max(stars, (float)(floor / (.9 * Math.Pow(2, exposure)))) : stars;
+    /// floor · 2^(fade · exposure) / (0.9 · 2^exposure) when that is more (the kernel then applies exp2(expo) · 0.9).
+    /// Exactly <paramref name="stars"/> when the floor is off.</summary>
+    public static float Level(float stars, float floor, float fade, double exposure) =>
+        floor > 0 ? Math.Max(stars, (float)(floor * Math.Pow(2, (fade - 1) * exposure) / .9)) : stars;
+
     public override IEnumerable<LayerParam> Params()
     {
         yield return OpacityParam();
         yield return P("brightness", "Brightness", "Stars", () => Brightness, v => { Brightness = Math.Max(0, v); Touch(LayerChange.Environment); }, 0, 10, "×");
         yield return P("floor", "Display floor (0 = physical)", "Stars", () => Floor, v => { Floor = Math.Max(0, v); Touch(LayerChange.Environment); }, 0, .1, "", format: "0.000");
+        yield return P("fade", "Floor fade (stops per stop)", "Stars", () => Fade, v => { Fade = Math.Clamp(v, 0, 1); Touch(LayerChange.Environment); }, 0, 1, "", format: "0.000");
     }
 }
 
