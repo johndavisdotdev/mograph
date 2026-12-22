@@ -66,6 +66,8 @@ public static class SwarmPack
     public const double Span = 14, LodPixels = .5, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
     public static readonly Vector3 Xenon = new(.45f, .55f, 1f), ShellColour = new(.62f, .5f, 1f);
     const float ShellBrightness = 6;
+    /// <summary>∫₀¹ e^{−3u} (0.5 + u)² du, the plume cone's length integral (Ruling 36).</summary>
+    static readonly double ConeIntegral = Enumerable.Range(0, 20000).Sum(i => { var u = (i + .5) / 20000; return Math.Exp(-3 * u) * (.5 + u) * (.5 + u) / 20000; });
     /// <summary>Tests: draw every craft as a mesh (true) or a sprite (false) whatever its size; null: by size (Ruling 11).</summary>
     internal static readonly AsyncLocal<bool?> ForceMesh = new();
 
@@ -229,7 +231,8 @@ public static class SwarmPack
         double[] kd = [0, 3 * charge, 30 * burn + 2 * heat, .6 * heat * heat, 8 * burn + 1.5 * heat * heat, 3 * charge + 60 * pulse];
         for (var d = 1; d < 6; d++) body += g.Glow[vi * 6 + d] * (float)(kd[d] * paintL);
         var L = (float)(PlumePerBurn * ch.Burn);
-        var plume = Xenon * (float)(plumeJ0 * ch.Burn * 5 * Math.PI * PlumeRadius * PlumeRadius * L / 3 * (1 - Math.Exp(-3)));
+        // ∫ j dV over the five cones: j0 burn L ∫₀¹ e^{−3u} π R² (0.5 + u)² / 2 du (the Gaussian's cross-section is π r²/2)
+        var plume = Xenon * (float)(plumeJ0 * ch.Burn * 5 * L * Math.PI * PlumeRadius * PlumeRadius / 2 * ConeIntegral);
         return body + plume;
     }
 
@@ -249,7 +252,8 @@ public static class SwarmPack
         // the paint's radiance in the calm at the hero's station: the brightness every emission is measured against
         var (Eh, _) = Sunlight(lights, R(rt.Crafts[0].Station));
         var paintL = MathF.Max(.7f * (Eh.X * .2126f + Eh.Y * .7152f + Eh.Z * .0722f) / MathF.PI, 1e-12f);
-        var plumeJ0 = (float)(PlumeContrast * paintL / (2 * PlumeRadius));
+        // the core's line-of-sight radiance at the nozzle, j0 · r(0) √(π/2), is PlumeContrast × the paint's (Ruling 14)
+        var plumeJ0 = (float)(PlumeContrast * paintL / (.5 * PlumeRadius * Math.Sqrt(Math.PI / 2)));
         var crafts = new List<GpuSwarmCraft>(); var parts = new List<GpuSwarmPart>(); var sprites = new List<(GpuSwarmSprite S, Vector3 Lo, Vector3 Hi, Vector4[] Track)>();
         var todo = new List<(Craft Cr, CraftSample St, double Tr0, double D, double K, ClipState Cs)>();
         Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);

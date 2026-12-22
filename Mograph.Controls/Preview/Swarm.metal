@@ -92,17 +92,18 @@ static float3 swEmit(SwarmMat m, SwarmCraft C) {
     return m.emit.rgb * k;
 }
 
-/// The plumes' emission along craft-space segment o + t d (t in [t0, t1]): each nozzle's exhaust is a cylinder of the
-/// plume radius and 30·burn m long, its emissivity j0·burn·e^{−3z/L} (z along the exhaust), integrated with 8 samples
-/// over the part of the segment inside it (optically thin: the craft and the other plumes are seen through it).
+/// The plumes' emission along craft-space segment o + t d (t in [t0, t1]) (Rulings 14, 36): each nozzle's exhaust is an
+/// expanding cone, radius r(z) = R (0.5 + z/L) over L = 30·burn m, its emissivity j0·burn·e^{−3z/L}·e^{−2ρ²/r(z)²} (ρ off
+/// the axis), integrated with 32 samples over the part of the segment inside its bounding cylinder (2 r(L)); optically
+/// thin, so the craft and the other plumes are seen through it.
 static float swPlumes(SwarmCraft C, float3 o, float3 d, float t0, float t1, constant SwarmScene& s) {
     float burn = C.ch0.y; if (burn < 1e-3f) return 0.f;
-    float L = C.vel.w * burn, r = s.plumeCol.w, acc = 0.f, dl = length(d);
+    float L = C.vel.w * burn, R = s.plumeCol.w, rb = 3.f * R, acc = 0.f, dl = length(d);
     for (int k = 0; k < 5; k++) {
         float3 a = C.axis[k].xyz, p0 = C.noz[k].xyz;
-        // the infinite cylinder about the axis: |(o + t d − p0) × a|² = r²
+        // the bounding cylinder about the axis: |(o + t d − p0) × a|² = rb²
         float3 w = o - p0; float3 dp = d - a * dot(d, a), wp = w - a * dot(w, a);
-        float A = dot(dp, dp), B = 2.f * dot(dp, wp), Cc = dot(wp, wp) - r * r;
+        float A = dot(dp, dp), B = 2.f * dot(dp, wp), Cc = dot(wp, wp) - rb * rb;
         if (A < 1e-20f) continue;
         float disc = B * B - 4.f * A * Cc; if (disc <= 0.f) continue;
         float sq = sqrt(disc), ta = (-B - sq) / (2.f * A), tb = (-B + sq) / (2.f * A);
@@ -112,8 +113,13 @@ static float swPlumes(SwarmCraft C, float3 o, float3 d, float t0, float t1, cons
         else if (wa < 0.f || wa > L) continue;
         ta = max(ta, t0); tb = min(tb, t1); if (tb <= ta) continue;
         float sum = 0.f;
-        for (int q = 0; q < 8; q++) { float t = ta + (tb - ta) * (q + .5f) / 8.f; float z = wa + da * t; sum += exp(-3.f * z / max(L, 1e-3f)); }
-        acc += sum / 8.f * (tb - ta) * dl;
+        for (int q = 0; q < 32; q++) {
+            float t = ta + (tb - ta) * (q + .5f) / 32.f;
+            float3 p = w + d * t; float z = dot(p, a); float3 rr = p - a * z;
+            float r = R * (.5f + z / max(L, 1e-3f));
+            sum += exp(-3.f * z / max(L, 1e-3f) - 2.f * dot(rr, rr) / (r * r));
+        }
+        acc += sum / 32.f * (tb - ta) * dl;
     }
     return acc * s.plumeJ0 * burn;
 }
