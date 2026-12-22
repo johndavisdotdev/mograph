@@ -65,7 +65,7 @@ public static class SwarmPack
 {
     public const double Span = 14, LodPixels = .5, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
     public static readonly Vector3 Xenon = new(.45f, .55f, 1f), ShellColour = new(.62f, .5f, 1f);
-    const float ShellBrightness = 6;
+    const float ShellBrightness = .05f;   // × the paint (face, each crossing); the limb up to 12× that (Ruling 23)
     /// <summary>∫₀¹ e^{−3u} (0.5 + u)² du, the plume cone's length integral (Ruling 36).</summary>
     static readonly double ConeIntegral = Enumerable.Range(0, 20000).Sum(i => { var u = (i + .5) / 20000; return Math.Exp(-3 * u) * (.5 + u) * (.5 + u) / 20000; });
     /// <summary>Tests: draw every craft as a mesh (true) or a sprite (false) whatever its size; null: by size (Ruling 11).</summary>
