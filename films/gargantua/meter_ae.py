@@ -184,9 +184,15 @@ def camera_keys(camera, times, targets, split, end):
 
 
 def probe_project(proj, e):
-    """A copy of the project with scene.exposure and every exposure / exposure.<id> curve held at e."""
+    """A copy of the project with scene.exposure and every exposure / exposure.<id> curve held at e, and no star field
+    floor (RHI-2167 Ruling S3: the floor follows the exposure, so the meter would read it as light that changes with
+    the probe; exposure is metered from the physical sky)."""
     p = copy.deepcopy(proj)
     p["scene"]["exposure"] = e
+    fields = {l["id"] for l in p.get("layers", []) if l.get("kind") == "stars"}
+    for l in p.get("layers", []):
+        if l["id"] in fields and "floor" in l.get("params", {}): l["params"]["floor"] = 0
+    p["animation"]["curves"] = [c for c in p["animation"]["curves"] if c["id"] not in {f"layer.{i}.floor" for i in fields}]
     for c in p["animation"]["curves"]:
         if c["id"] == "exposure" or c["id"].startswith("exposure."):
             c["keys"] = [{"t": 0.0, "v": float(e), "interp": "linear"}]

@@ -144,6 +144,22 @@ class MeterTests(unittest.TestCase):
                              [c for c in before["animation"]["curves"] if not c["id"].startswith("exposure")])
         self.assertEqual(proj, before)                                    # the project itself is untouched
 
+    def test_probe_projects_carry_no_star_floor(self):
+        # RHI-2167 Ruling S3: the meter measures the physical sky; a floor that follows the probe's exposure would read
+        # as scene light that changes from probe to probe
+        proj = {"scene": {"exposure": 6.5},
+                "layers": [{"id": "stars", "kind": "stars", "params": {"brightness": 3.5e-7, "floor": 0.0125, "fade": 0.1}},
+                           {"id": "star", "kind": "star", "params": {"brightness": 400, "floor": 3}}],
+                "animation": {"curves": [{"id": "layer.stars.floor", "keys": [{"t": 0, "v": 0.02, "interp": "linear"}]},
+                                         {"id": "layer.star.brightness", "keys": [{"t": 0, "v": 400, "interp": "linear"}]}]}}
+        before = copy.deepcopy(proj)
+        for e in m.PROBES:
+            p = m.probe_project(proj, e)
+            self.assertEqual(p["layers"][0]["params"], {"brightness": 3.5e-7, "floor": 0, "fade": 0.1})
+            self.assertEqual(p["layers"][1], before["layers"][1])          # only star fields lose their floor
+            self.assertEqual([c["id"] for c in p["animation"]["curves"]], ["layer.star.brightness"])
+        self.assertEqual(proj, before)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -111,7 +111,9 @@
    "visible": true,
    "kind": "stars",
    "params": {
-    "brightness": 3.5e-07
+    "brightness": 3.5e-07,
+    "floor": 0.0125,
+    "fade": 0.1
    }
   },
   {

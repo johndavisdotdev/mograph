@@ -197,6 +197,10 @@ L_RATIO_5600 = 40.71
 DISK_LUM_PER_BRIGHTNESS = 1.74
 DISK_BRIGHTNESS = STAR_BRIGHTNESS * L_RATIO_5600 / DISK_LUM_PER_BRIGHTNESS
 STARS_BRIGHTNESS = 3.5e-7
+# RHI-2167 (John: stars in every render, "if a tad bit washed out"): the star field's display floor, a unit sky() star's
+# linear pre-tone-map level at exposure 0, losing STARS_FADE stops per stop the camera closes (Rulings S4, S5): the
+# sunlit surface (+6.5) shows its brightest stars at ~0.45 of white, the hole camera beside its disk (-15) a little less
+STARS_FLOOR, STARS_FADE = 0.0125, 0.1
 DISK_RATE = C / M_HOLE
 EXPOSURE_LOW_PASS = 6.5
 EXPOSURE_FINALE = -12.5
@@ -556,7 +560,7 @@ def project_json(w, end, cameras=None, cam_curves=(), star_keys=None, timeline=N
             {"id": "star", "name": "Red dwarf", "visible": True, "kind": "star", "target": "starbody",
              "params": {"temperature": T_STAR, "brightness": STAR_BRIGHTNESS, "radiusKm": R_STAR_KM, "granuleContrast": 70,
                         "granuleSize": 300, "spots": 0.08, "spotContrast": 500, "chromosphere": 1, "corona": 1, "flare": 1, "seed": 3}},
-            {"id": "stars", "name": "Stars", "visible": True, "kind": "stars", "params": {"brightness": STARS_BRIGHTNESS}},
+            {"id": "stars", "name": "Stars", "visible": True, "kind": "stars", "params": {"brightness": STARS_BRIGHTNESS, "floor": STARS_FLOOR, "fade": STARS_FADE}},
             {"id": "wh", "name": "Wormhole", "visible": True, "kind": "wormhole", "motion": "keyframed",
              "params": {k: R6(v, 9) for k, v in wh.items()}},
             {"id": "bh", "name": "Black hole", "visible": True, "kind": "mesh", "path": "primitive:sphere", "motion": "free",
