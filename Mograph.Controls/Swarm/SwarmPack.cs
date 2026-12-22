@@ -27,8 +27,8 @@ internal unsafe struct GpuSwarmCraft
 {
     public Matrix4x4 W2C, C2W;
     public Vector4 Lo, Hi, Vel, Ch0, Ch1, Ch2, Aux0;
-    public fixed float Kick[10 * 4];   // per-socket kickback trims (10 × float4)
-    public fixed float Noz[40 * 4]; public fixed float Axis[40 * 4];   // position, radius; direction, drive
+    public fixed float Kick[16 * 4];   // per-socket kickback trims (16 × float4)
+    public fixed float Noz[64 * 4]; public fixed float Axis[64 * 4];   // position, radius; direction, drive
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -69,7 +69,7 @@ public static class SwarmPack
     /// threshold that keeps a crew of hundreds interactive.</summary>
     public const double LodPixels = 24, Span = 14, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
     /// <summary>Nozzles the GPU takes per craft (the Keystone contract: a main, its arm pods and any RCS); v2 has 39.</summary>
-    public const int MaxNozzles = 40;
+    public const int MaxNozzles = 64;
     public static readonly Vector3 Xenon = new(.45f, .55f, 1f), ShellColour = new(.62f, .5f, 1f);
     const float ShellBrightness = .05f;   // × the paint (face, each crossing); the limb up to 12× that (Ruling 23)
     /// <summary>∫₀¹ e^{−3u} (0.5 + u)² du, the plume cone's length integral (Ruling 36).</summary>
@@ -241,9 +241,11 @@ public static class SwarmPack
         double[] kd = [0, 3 * charge, 30 * burn + 2 * heat, .6 * heat * heat, 8 * burn + 1.5 * heat * heat, 3 * charge + 60 * pulse];
         for (var d = 1; d < 6; d++) body += g.Glow[vi * 6 + d] * (float)(kd[d] * paintL);
         var plume = Vector3.Zero;
+        // the pulse shell, when it is out: its faint violet radiance over the sphere's area (the sprite's share)
+        if (ch.Shell > .05 && ch.Pulse > 0) plume += ShellColour * (float)(.05 * paintL * ch.Pulse * 2 * Math.PI * ch.Shell * ch.Shell);
         foreach (var so in a.Nozzles)
         {
-            if (so.Name == "dock_service") continue;   // a docking marker, not a thruster (the v2 contract)
+            if (so.Name == "dock_service" || so.Kind == "emitter") continue;   // markers and the pulse, not thrusters
             var drive = so.Drive > 5 ? (so.Channel.StartsWith("kick") ? 2 : 1) * ch.Extra(so.Drive - 6) : ch.Burn;
             var R = so.Radius; var L = PlumePerBurn * drive * (R / PlumeRadius);
             // ∫ j dV over this cone: j0 drive L ∫₀¹ e^{−3u} π R² (0.5 + u)² / 2 du (the Gaussian's cross-section is π r²/2)
@@ -353,7 +355,7 @@ public static class SwarmPack
                     W2C = w2c, C2W = c2w, Lo = new Vector4(bl, BitConverter.Int32BitsToSingle(parts.Count)), Hi = new Vector4(bh, (float)k),
                     Vel = new Vector4((st.V * (1 / c)).ToVector3(), (float)PlumePerBurn),
                     Ch0 = new Vector4((float)cs.Ch.Charge, (float)cs.Ch.Burn, (float)cs.Ch.Pulse, (float)cs.Ch.Rcs),
-                    Ch1 = new Vector4((float)cs.Ch.Heat, (float)cs.Ch.Shell, 0, 0),
+                    Ch1 = new Vector4((float)cs.Ch.Heat, (float)cs.Ch.Shell, a.ShellMetres, 0),
                     Ch2 = new Vector4((float)trimCh.Extra(0), (float)trimCh.Extra(1), (float)trimCh.Extra(2), (float)trimCh.Extra(3)),
                     Aux0 = new Vector4((float)shellCentre.X, (float)shellCentre.Y, (float)shellCentre.Z, 0),
                 };
@@ -365,7 +367,7 @@ public static class SwarmPack
                     {
                         var so = a.Nozzles[n]; var m = pose[a.PartOfJoint(so.Joint)];
                         var no = new Vector4(Vector3.Transform(so.Local, m), so.Radius);
-                        var ax = new Vector4(Vector3.Normalize(Vector3.TransformNormal(so.Axis, m)), so.Drive);
+                        var ax = new Vector4(Vector3.Normalize(Vector3.TransformNormal(so.Axis, m)), so.Kind == "emitter" || so.Name == "dock_service" ? 0 : so.Drive);
                         for (var cc = 0; cc < 4; cc++) { np[n * 4 + cc] = no[cc]; ap[n * 4 + cc] = ax[cc]; }
                     }
                 }

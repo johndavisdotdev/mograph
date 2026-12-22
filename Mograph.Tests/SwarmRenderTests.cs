@@ -235,6 +235,7 @@ public class SwarmRenderTests(ITestOutputHelper log)
         // 220 m off, nose-on; the shell about the emitter at two clip times on its way out (4.5–5.5 s)
         var nose = new Vector3(-1, 0, 0); var up = new Vector3(0, 0, 1);
         var ch = KeystoneAssetTests.Asset.Channels;
+        SwarmPack.ForceMesh.Value = true;   // the shell is a mesh path (Ruling 42: a sprite at this distance)
         foreach (var ct in new[] { 4.85, 5.2 })
         {
             var st = SwarmScenes.Make([Ahead(220, nose, up)], new SwarmTimeline(10 - ct, 1e6), 10, sunYaw: 0, sunPitch: -89);
@@ -253,6 +254,7 @@ public class SwarmRenderTests(ITestOutputHelper log)
             log.WriteLine($"ct {ct}: shell {rs:0.00} m, ring at {best} px, expected {want:0.0} px");
             Assert.InRange(best, want - 1.5, want + 1.5);
         }
+        SwarmPack.ForceMesh.Value = null;
     }
 
     [Fact]

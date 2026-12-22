@@ -206,6 +206,8 @@ public class KeystoneV2ExportTests
         Assert.Contains(a.Nozzles, s => s.Kind == "pod" && s.Channel.StartsWith("kick_"));
         Assert.Contains(a.Nozzles, s => s.Kind == "main");
         Assert.Contains("kick_1", a.Channels.ExtraNames);
+        Assert.Contains("kickT_1", a.Channels.ExtraNames);
+        Assert.Contains("spin", a.Channels.ExtraNames);
         Assert.True(a.Parts.Sum(p => p.Indices.Length / 3) > 380_470, "more machinery than v1");
     }
 

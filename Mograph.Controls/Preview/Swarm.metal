@@ -27,8 +27,8 @@ struct SwarmCraft {
     float4 ch0, ch1;                          // (charge, burn, pulse, rcs), (heat, shell m, 0, 0)
     float4 ch2;                               // the asset's own extra channels (up to four)
     float4 aux0;                              // the pulse shell's centre, craft metres (posed)
-    float4 kick[10];                          // per nozzle: the kickback trim's share (1 = the nominal share), 40 in all
-    float4 noz[40], axis[40];                   // nozzles (craft metres, posed; w: radius m) and their exhaust directions (w: drive)
+    float4 kick[16];                          // per nozzle: the kickback trim's share (1 = the nominal share), 64 in all
+    float4 noz[64], axis[64];                   // nozzles (craft metres, posed; w: radius m) and their exhaust directions (w: drive)
 };
 struct SwarmPart { float4x4 l2c, c2l; float4 lo, hi; int node, tri, nTri, pad; };   // box in craft metres (posed)
 struct SwarmTri { float4 v0, e1, e2, n0, n1, n2; };                                   // bind-pose metres; v0.w: material
@@ -145,8 +145,8 @@ static float swPlumes(SwarmCraft C, float3 o, float3 d, float t0, float t1, cons
 /// The pulse shell (Ruling 23): a thin emissive sphere of radius `shell` m about the emitter (craft aux0), a
 /// faint rim that fades as it grows, (1 − r/46 m)², brighter towards its limb (1/|cos|, capped), at each crossing in [t0, t1).
 static float swShell(SwarmCraft C, float3 o, float3 d, float t0, float t1) {
-    float rs = C.ch1.y; if (rs < .05f || rs >= 46.f) return 0.f;
-    float fade = (1.f - rs / 46.f) * (1.f - rs / 46.f);
+    float rs = C.ch1.y, rmax = C.ch1.z > 0.f ? C.ch1.z : 46.f; if (rs < .05f || rs >= rmax) return 0.f;
+    float fade = (1.f - rs / rmax) * (1.f - rs / rmax);
     float3 w = o - C.aux0.xyz; float A = dot(d, d), B = dot(w, d), Cc = dot(w, w) - rs * rs;
     float disc = B * B - A * Cc; if (disc <= 0.f) return 0.f;
     float sq = sqrt(disc), acc = 0.f;
