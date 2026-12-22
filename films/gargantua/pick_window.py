@@ -17,9 +17,11 @@ def main():
     ap.add_argument("--seconds", type=float, default=3.0)
     ap.add_argument("--out")
     a = ap.parse_args()
-    with open(a.visible) as fh:
-        # ast-grep-ignore: unchecked-throwing-call-python — our own visibility file
-        v = json.load(fh)
+    try:
+        with open(a.visible) as fh:
+            v = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"{a.visible}: {e}") from e
     fps = v["fps"]
     rows = [r for r in v["frames"] if r[2] <= a.before]
     n = int(round(a.seconds * fps))
@@ -37,9 +39,11 @@ def main():
            "burstingMax": max(r[5] for r in w), "readMax": max(r[4] for r in w),
            "perFrame": [{"film": r[2], "read": r[4], "bursting": r[5], "inFrame": r[3]} for r in w]}
     if a.out:
-        with open(a.out, "w") as fh:
-            # ast-grep-ignore: unchecked-throwing-call-python — a failed write should stop the pick
-            json.dump(out, fh, indent=1)
+        try:
+            with open(a.out, "w") as fh:
+                json.dump(out, fh, indent=1)
+        except OSError as e:
+            raise SystemExit(f"{a.out}: {e}") from e
     print(f"window {out['inFilm']:.3f}–{out['outFilm']:.3f} s film ({out['inTake']:.3f}–{out['outTake']:.3f} s take): "
           f"{len(w)} frames at {fps} fps; {out['burstingMean']:.0f} bursting (max {out['burstingMax']}), "
           f"{out['readMean']:.0f} reading (max {out['readMax']}), of {w[0][3]} in frame")

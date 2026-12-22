@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ruff: noqa: E401, I001, E701, E702, SIM115, B905
 """Check a take's frames (standard library only): python3 -I films/gargantua/check_frames.py TAKE_DIR CAMERA [--skip t0:t1 ...]
 
 For every TAKE_DIR/CAMERA/frames/NNNNNN.png: no NaN pixels (the kernel's NaN guard paints them magenta, 255/0/255), no
@@ -12,7 +13,10 @@ import json, os, struct, sys, zlib
 
 def read_png(path):
     """(width, height, channels, rows) of an 8-bit RGB/RGBA PNG; rows are bytes per row, unfiltered."""
-    with open(path, "rb") as fh: data = fh.read()
+    try:
+        with open(path, "rb") as fh: data = fh.read()
+    except OSError as e:
+        raise OSError(f"{path}: {e}") from e
     if data[:8] != b"\x89PNG\r\n\x1a\n": raise ValueError(f"{path}: not a PNG")
     pos, idat, w, h, ch = 8, [], 0, 0, 3
     while pos < len(data):
@@ -54,12 +58,18 @@ def frame_stats(path):
 def main(argv):
     if len(argv) < 2: raise SystemExit(__doc__)
     take, cam = argv[0], argv[1]
-    skips = [tuple(float(v) for v in s.split(":")) for s in argv[3::2]] if len(argv) > 2 and argv[2] == "--skip" else []
-    fps = json.load(open(os.path.join(take, "takes.json")))["fps"]
-    tmp = os.path.join(take, f"{cam}.timemap.json")
-    film = {round(t * fps): f for t, f in json.load(open(tmp))["frames"]} if os.path.exists(tmp) else None
-    fdir = os.path.join(take, cam, "frames")
-    names = sorted(n for n in os.listdir(fdir) if n.endswith(".png"))
+    try:
+        skips = [tuple(float(v) for v in s.split(":")) for s in argv[3::2]] if len(argv) > 2 and argv[2] == "--skip" else []
+        with open(os.path.join(take, "takes.json")) as fh: fps = json.load(fh)["fps"]
+        tmp = os.path.join(take, f"{cam}.timemap.json")
+        if os.path.exists(tmp):
+            with open(tmp) as fh: film = {round(t * fps): f for t, f in json.load(fh)["frames"]}
+        else:
+            film = None
+        fdir = os.path.join(take, cam, "frames")
+        names = sorted(n for n in os.listdir(fdir) if n.endswith(".png"))
+    except (OSError, ValueError, KeyError) as e:
+        raise SystemExit(f"{take} {cam}: {e}") from e
     rows, bad = [], []
     for name in names:
         n = int(name[:6]); lum, mag, mx = frame_stats(os.path.join(fdir, name))

@@ -194,9 +194,10 @@ def probe_project(proj, e):
     the probe; exposure is metered from the physical sky)."""
     p = copy.deepcopy(proj)
     p["scene"]["exposure"] = e
-    fields = {l["id"] for l in p.get("layers", []) if l.get("kind") == "stars"}
-    for l in p.get("layers", []):
-        if l["id"] in fields and "floor" in l.get("params", {}): l["params"]["floor"] = 0
+    fields = {layer["id"] for layer in p.get("layers", []) if layer.get("kind") == "stars"}
+    for layer in p.get("layers", []):
+        if layer["id"] in fields and "floor" in layer.get("params", {}):
+            layer["params"]["floor"] = 0
     p["animation"]["curves"] = [c for c in p["animation"]["curves"] if c["id"] not in {f"layer.{i}.floor" for i in fields}]
     for c in p["animation"]["curves"]:
         if c["id"] == "exposure" or c["id"].startswith("exposure."):
@@ -316,6 +317,7 @@ def meter(root, only=None):
         print(f"{cid}: {count} frames from {first / FPS_PROBE:.2f} s; exposure {min(vs):+.2f} … {max(vs):+.2f}; "
               f"{len(keys)} keys; clipped in every probe up to {100 * max(rows['clipped']):.2f} % of a frame",
               file=sys.stderr)
+    # ast-grep-ignore: unchecked-throwing-call-python — creating the meter's own folder
     os.makedirs(METER, exist_ok=True)
     _dump(ae, os.path.join(METER, "ae.json"))
     _dump(proj, PROJECT)
