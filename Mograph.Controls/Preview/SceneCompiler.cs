@@ -109,6 +109,8 @@ internal sealed class SceneData
     /// shows meshes where they will be then.</summary>
     public float HistLead;
     public float Stars;
+    /// <summary>The star layers' display floor (RHI-2167), applied at the camera's exposure in FrameRenderer.Uniforms.</summary>
+    public float StarsFloor;
     public bool Numerical;
     /// <summary>Star and planet looks riding on mesh instances (Bodies.metal), ended by one of kind 0.</summary>
     public GpuLook[] Looks = [default];
@@ -258,6 +260,7 @@ internal sealed class SceneCompiler
         _data.WormList = worms; _data.Worms = [.. worms.Select(w => GpuWorm.From(w, time, gravity.LightSpeed))];
         _data.WormsLeftOut = [.. left.Select(id => stack.Find(id)?.Name ?? id)];
         _data.Stars = (float)layers.OfType<StarFieldLayer>().Sum(l => l.Brightness * l.Opacity);
+        _data.StarsFloor = (float)layers.OfType<StarFieldLayer>().Sum(l => l.Floor * l.Opacity);
         spBodies.Dispose();
         var numerical = gravity.Numerical && bodies.Count > 0 && worms.Count == 0;   // the numerical field does not hold wormholes: superposed instead
         if (numerical)
