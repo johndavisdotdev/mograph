@@ -42,9 +42,28 @@ then gamma 2.2). At +6.5 the brightest star is about 2.5e-4 of display white bef
   1 enters the tone map at 0.02, whatever the exposure. Cost if wrong: a re-tuned number.
 - **S3. The meter's probes carry no floor.** Exposure is metered from the physical scene only. Cost if wrong: one
   re-meter.
-- **S4. "Washed out" comes from the tone map, the existing lens veil and the sky's own contrast, plus nothing else
-  unless the stills show the need** (decided in Task 3 from the comparison stills; recorded there).
-- **S5. The floor value** is chosen in Task 3 by measurement and by eye (recorded there).
+- **S4. "Washed out" is a fade in the floor, not a new glare model.** The tone map plus the existing lens veil soften
+  stars beside bright things (the surface reveal and the trip's approach), but at a constant display floor the hole
+  camera's stars got *brighter* beside its disk than the surface's (the camera closes 21.6 stops, so more of the sky's
+  faint stars rise over the same floor): the floor loses `fade` stops per stop the camera closes.
+  `level = floor · 2^((fade − 1)·expo)`; fade 0 is the fixed floor, fade 1 is a constant physical scale. The fade is
+  deterministic per frame (a function of that frame's exposure alone), so re-rendered takes match. Cost if wrong:
+  change one number.
+- **S5. Floor = 0.0125, fade = 0.1** (the film's `STARS_FLOOR`, `STARS_FADE`). At +6.5 a unit star enters the tone
+  map at 0.0125·2^(−0.9·6.5) = 0.0064 and the brightest star of the low pass displays at 0.48 of white (median star
+  0.098, p90 0.25); at the hole camera's −15 it displays 2^(−0.1·21.6) = 4.4× lower (brightest 0.44 at arrive,
+  median 0.078). Candidates measured at 960×540 (open-sky stars, p50/p90/max of display white):
+
+  | floor, fade | surface 15 s | orbit 52 s | hole 62.961 s | surface 24.4 s |
+  |---|---|---|---|---|
+  | 0.01, 0 | 115: .067/.169/.294 | 7: .055/.140/.220 | 292: .106/.333/.671 | 35: .071/.147/.208 |
+  | 0.02, 0 | 145: .090/.246/.459 | 8: .063/.203/.357 | 358: .131/.482/.824 | 45: .098/.205/.337 |
+  | 0.015, 0.0625 | 145: .090/.246/.459 | 8: .063/.199/.353 | 273: .102/.289/.604 | 45: .094/.205/.333 |
+  | 0.012, 0.0625 | 135: .082/.219/.400 | 10: .055/.133/.306 | 265: .090/.252/.541 | 40: .086/.184/.286 |
+  | 0.0125, 0.1 | 144: .090/.244/.455 | 8: .063/.198/.353 | 231: .082/.212/.443 | 45: .094/.204/.333 |
+
+  0.0125/0.1 keeps the surface's brightest star at 0.45–0.48 (the brief's 0.3–0.6), its typical star at 0.09–0.10
+  (the brief's 0.05–0.15), and the hole sky below the surface's. Cost if wrong: one constant and a re-render.
 
 ## Tasks
 
@@ -81,8 +100,16 @@ then gamma 2.2). At +6.5 the brightest star is about 2.5e-4 of display white bef
 
 - [ ] Comparison stills at a few floor values on the surface low pass, the orbit and the hole; measure the brightest
   and the typical star's display level and the sky's; choose; record S4 and S5.
-- [ ] 1080p stills of the v2-metered list into `~/Movies/Mograph/gargantua/v2-stars/stills/`, before/after pairs, the
-  star count per still.
+- [x] 1080p stills of the v2-metered list into `~/Movies/Mograph/gargantua/v2-stars/stills/`, before/after pairs, the
+  star count per still. All 23 are rendered. `v2-stars/before/` (floor 0) is byte-identical to the existing
+  `v2-metered/stills/`, so the before is the old look. Pairs for the six named shots are in `v2-stars/pairs/`.
+  Star count: connected open-sky blobs where after − before ≥ 4/255, peaks ≥ 10/255; open sky = dark in the before
+  (≤ 8/255, ≥ 90 % of a 21×21 neighbourhood). At 1080p: surface 15 s 175 stars (brightest 0.482), reveal 24.4 s 50
+  (0.357), orbit 52 s 8 (0.349), trip 94.5 s 690 (0.235), hole 62.961 s 531 (0.443), torn surface 116.5 s 115 (0.475);
+  every still with open sky has stars except the orbit's opening at 8 s, whose 0.375° telephoto field holds no star of
+  the procedural sky (the floor can only raise stars that `sky()` emits; the rest of its field is the faint Milky Way
+  band). Orbit 121.7 s: 6, orbit 140 s: 4. The lake and split stills (41.85 s, 45.574 s) have no dark open sky
+  (the star and its flare fill them); the star is drawn by the star layer, not the field.
 - [ ] Contract run (baseline reds: `SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits`,
   `DrainageDensity_IsMartian_AndTheFilterMovesItThere`).
 - [ ] Linear comment on RHI-2167 with the pairs; commit; report.
