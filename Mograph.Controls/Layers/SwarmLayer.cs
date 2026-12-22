@@ -28,6 +28,11 @@ public sealed class SwarmLayer : Layer
     public double PatchKm { get => _patchKm; set { _patchKm = Math.Max(.1, value); Touch(LayerChange.Structure); } }
     /// <summary>The craft's own longest extent (m), for the crew spacing (Ruling 2): 14 for Keystone v1, 211 for v2.</summary>
     public double CraftSpan { get => _span; set { _span = Math.Max(.01, value); Touch(LayerChange.Structure); } }
+    /// <summary>The hero craft's close passes (Ruling 46). They are extra to the 3,000 dynamics craft, drawn only while a
+    /// pass lasts; the layer's own trajectories, not the swarm's tracks.</summary>
+    public List<Swarm.SwarmFlyby> Flybys { get; set; } = [];
+    /// <summary>The wormhole-formation choreography (RHI-2169); null: the ordinary swarm layout and dynamics.</summary>
+    public Swarm.FormationSpec? Formation { get; set; }
     public int Count { get => _count; set { _count = Math.Max(0, value); Touch(LayerChange.Structure); } }
     public int Seed { get => _seed; set { _seed = value; Touch(LayerChange.Structure); } }
     public int Crews { get => _crews; set { _crews = Math.Max(2, value); Touch(LayerChange.Structure); } }

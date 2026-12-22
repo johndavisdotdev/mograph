@@ -194,6 +194,23 @@ public static class SwarmPack
         return [.. list];
     }
 
+    /// <summary>A packed craft's sockets and kick trims (tests read the flybys' four pod plumes).</summary>
+    internal static (Vector4[] Noz, Vector4[] Axis, float[] Kick) SocketData(GpuSwarmCraft c)
+    {
+        var noz = new Vector4[MaxNozzles]; var ax = new Vector4[MaxNozzles]; var kick = new float[MaxNozzles];
+        unsafe
+        {
+            float* np = c.Noz, ap = c.Axis, kp = c.Kick;
+            for (var i = 0; i < MaxNozzles; i++)
+            {
+                noz[i] = new Vector4(np[i * 4], np[i * 4 + 1], np[i * 4 + 2], np[i * 4 + 3]);
+                ax[i] = new Vector4(ap[i * 4], ap[i * 4 + 1], ap[i * 4 + 2], ap[i * 4 + 3]);
+                kick[i] = kp[i];
+            }
+        }
+        return (noz, ax, kick);
+    }
+
     /// <summary>The scene's light at a point (rebased): irradiance (rgb, per unit radiance scale) and the direction to its
     /// strongest source. Sphere lights (the star looks): E = π L (R/d)²; point lights: I/d².</summary>
     internal static (Vector3 E, Vector3 Dir) Sunlight(GpuLight[] lights, Vector3 p)
@@ -281,25 +298,25 @@ public static class SwarmPack
         var crafts = new List<GpuSwarmCraft>(); var parts = new List<GpuSwarmPart>(); var sprites = new List<(GpuSwarmSprite S, Vector3 Lo, Vector3 Hi, Vector4[] Track)>();
         var todo = new List<(Craft Cr, CraftSample St, double Tr0, double D, double K, ClipState Cs)>();
         Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
-        foreach (var cr in rt.Crafts)
+        foreach (var cr in rt.RenderCrafts)
         {
             // where the craft was when the light now arriving left it (straight-line light time; the kernel refines
-            // a sprite's to the ray's own time)
-            var tr0 = t; CraftSample st = tr.At(cr.Id, tr0);
-            for (var it = 0; it < 3; it++) { tr0 = t + shift - (st.X - camera).Length / c; st = tr.At(cr.Id, tr0); }
+            // a sprite's to the ray's own time). A flyby is on its own powered path and is always a full mesh (Ruling 46).
+            var craftPose = rt.PoseAt(cr, t, camera, c);
+            if (craftPose is not { } pv) continue;
+            var st = pv.Sample; var tr0 = pv.Time; var cs = pv.Clip;
             var D = (st.X - camera).Length;
             var mouth = w.Mouth(cr.Mouth); var rho = (st.X - mouth.C).Length;
             // craft metres per unit at the craft: proper metres (Ruling 19) over the craft scale (Ruling 38: a craft drawn S×
             // larger is S× larger in every length, its surfaces and plume cores as bright, its flux S² larger)
             var k = SwarmRuntime.MetresPerUnit * SwarmPlan.Psi(w, rho) / rt.Layer.CraftScale;
-            var cs = ClipSchedule.At(cr, tr0, rt.Timeline, ch);
-            var mesh = ForceMesh.Value ?? a.SpanMetres / (D * k) > LodPixels * pix;
+            var mesh = pv.Flyby || (ForceMesh.Value ?? a.SpanMetres / (D * k) > LodPixels * pix);
             if (st.Gone && !mesh) { /* a sprite may still show light from before the crossing */ }
             else if (st.Gone) continue;
             if (mesh)
             {
                 var pose = a.PartPose(cs.Clip, cs.ClipTime);
-                var z = cr.Nose; var y = cr.Up; var x = D3.Cross(y, z);
+                var z = pv.Nose; var y = pv.Up; var x = D3.Cross(y, z);
                 var X = st.X - origin; var s = 1 / k;
                 var c2w = new Matrix4x4((float)(x.X * s), (float)(x.Y * s), (float)(x.Z * s), 0, (float)(y.X * s), (float)(y.Y * s), (float)(y.Z * s), 0,
                     (float)(z.X * s), (float)(z.Y * s), (float)(z.Z * s), 0, (float)X.X, (float)X.Y, (float)X.Z, 1);

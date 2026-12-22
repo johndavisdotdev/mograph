@@ -88,6 +88,12 @@ PART 2: THE HOLE, WIDE AND SWARM CAMERAS.
   exit + 1, so B's centre is held from exit + 2 to pinch + 1), then over pinch + 1…pinch + 4 along the axis after the
   receding hole. NOTE: with the mouths' spin axis along the hole's axis (Ruling CV), the exit pole is on the spin axis,
   so this station is 45° from the spin axis, between the pole and the throat's equator.
+- RHI-2169 (lore): the wormhole is stable once formed; Keystone craft confine and position the exotic matter during
+  formation and support the throat only while a black hole passes. The builders use the holes as weapons against
+  planets. The formation is its own 36 s take (gargantua-formation.json); the main timeline is unchanged.
+- RHI-2147 (lore): from 86.0–94.5 s the swarm camera accelerates to the border and four hero craft fly past on full
+  four-arm burn, racing to the wormhole before the passage. The older "always holding a collapsing wormhole open"
+  motivation is superseded.
 
 TUNED (each value as used): PASS_MKM = 0.5 (measured p = 0.4783 Mkm, inside 0.45–0.55: unchanged); altitude() unchanged
 (the surface camera's lowest clearance is 3.26 km, at 33.8 s); the orbit opening's limb point, 26.94° from v̂, is found
@@ -238,6 +244,16 @@ SWARM_WIDE_FOV = 90.0                    # degrees (vertical; 106° across at 4:
 SWARM_BACK_KM = 16.0                     # proper km from the station across the sphere, towards the star (the crews lit)
 SWARM_CAM_H_KM = 6.0                     # proper height above mid-throat (the crews are at 0.3–5 km)
 SWARM_PATCH_CREWS, SWARM_PATCH_KM, SWARM_CRAFT_SCALE, SWARM_CRAFT_SPAN = 80, 12.0, 1.0 if V2_READY else 15.0, 211.0 if V2_READY else 14.0
+# Ruling 46 (John, 2026-12-22): the camera accelerates towards the wormhole's border while the hole makes its approach,
+# and a few hero craft fly past it to reach the wormhole before the passage. The camera's path and the flybys are in
+# film time; the slow-motion time map is unchanged.
+SWARM_ACCEL_FROM, SWARM_ACCEL_TO, SWARM_END_H_KM = 86.0, 94.5, 1.5
+FLYBY_PASSES = [(86.6, 88.8, -1, 350.0), (88.9, 91.1, 1, 400.0), (90.9, 93.1, -1, 300.0), (92.7, 94.45, 1, 350.0)]
+# RHI-2169: the formation take's close passes, during the arrival and the release/edge transition
+FORMATION_PROJECT = os.path.join(HERE, "gargantua-formation.json")
+FORMATION_FIELD = os.path.join(HERE, "formation-field.metal")
+FORMATION_FLYBY_PASSES = [(0.8, 3.4, -1, 300.0), (3.6, 5.8, 1, 350.0), (21.8, 24.0, -1, 300.0),
+                          (24.2, 26.4, 1, 350.0), (26.6, 28.8, -1, 300.0), (29.0, 31.2, 1, 350.0)]
 SWARM_CAM_OFF = 30.0                     # degrees off the hero's axis (its nose, radial), towards the star
 SWARM_HERO_X = 0.40                      # the hero at this fraction of the width from the left (centred-left)
 SLOW_SPEED, SLOW_PAD, SLOW_CAP, SLOW_EASE = 1 / 40.0, 0.2, 1.0, 0.1   # Ruling 16
@@ -929,18 +945,138 @@ def swarm_camera(w, ts, tl):
     ang = SWARM_BACK_KM * KM / psi / rho                      # radians across the sphere (proper km → coordinate)
     d_cam = add(mul(n_s, math.cos(ang)), mul(t_sun, math.sin(ang)))
     cam = add(g["B"], mul(d_cam, rho_c))
-    f0 = nrm(sub(station, cam)); n_c = nrm(sub(cam, g["B"]))
-    up0 = nrm(sub(n_c, mul(f0, dot(n_c, f0))))
-    calm = (f0, up0)
+    # Ruling 46: from SWARM_ACCEL_FROM to TO the camera accelerates in towards the border (radially, on a spherical arc,
+    # so it never enters the mouth) from 6 km to SWARM_END_H_KM above mid-throat, then holds that place for the rest of
+    # the film. Smoothstep: it starts and ends at rest.
+    h_end = SWARM_END_H_KM * KM
+    rho_end = (h_end + math.sqrt(h_end * h_end + MOUTH_R * MOUTH_R)) / 2
+    half_w = math.atan(math.tan(math.radians(SWARM_WIDE_FOV / 2)) * 4.0 / 3.0)
+    yaw_off = math.atan((0.5 - SWARM_HERO_X) * 2 * math.tan(half_w))
+    border = add(g["B"], mul(n_s, rho0))
+    def cam_at(t):
+        u = sstep((t - SWARM_ACCEL_FROM) / (SWARM_ACCEL_TO - SWARM_ACCEL_FROM))
+        d = nrm(lerp3(d_cam, n_s, u))
+        return add(g["B"], mul(d, rho_c + (rho_end - rho_c) * u))
+    def calm_look(cam_t, t):
+        # the look eases from the station (hero left of centre) to the border itself as the camera arrives, so the
+        # throat stays in frame through the acceleration (Ruling 47)
+        u = sstep((t - SWARM_ACCEL_FROM) / (SWARM_ACCEL_TO - SWARM_ACCEL_FROM))
+        target = lerp3(station, border, u)
+        f0 = nrm(sub(target, cam_t))
+        n_c = nrm(sub(cam_t, g["B"]))
+        u0 = nrm(sub(n_c, mul(f0, dot(n_c, f0))))
+        r0 = cross(f0, u0)
+        off = yaw_off * (1 - u)
+        return nrm(add(mul(f0, math.cos(off)), mul(r0, math.sin(off)))), u0
     t0, t1 = enterA - 1, exit_t + 1
-    pos, look, fov = [], [], []
-    for t in ts:
+    def look_at(t):
         th = theta(t)
         plan1 = (F(th), F(th + 90.0))
+        calm = calm_look(cam_at(t), t)
         wgt = sstep((t - t0) / (t1 - t0))
-        L = calm if wgt <= 0 else plan1 if wgt >= 1 else (nrm(slerp(calm[0], plan1[0], wgt)), nrm(slerp(calm[1], plan1[1], wgt)))
-        pos.append(cam); look.append(L); fov.append(SWARM_WIDE_FOV)
-    return pos, look, fov, dict(station=station, d_rho=d_rho, n_s=n_s, th=(th_calm, th_exit, th_centre, th_axis), cam=cam, psi=psi)
+        return calm if wgt <= 0 else plan1 if wgt >= 1 else (nrm(slerp(calm[0], plan1[0], wgt)), nrm(slerp(calm[1], plan1[1], wgt)))
+    pos, look, fov = [], [], []
+    for t in ts:
+        pos.append(cam_at(t))
+        look.append(look_at(t))
+        fov.append(SWARM_WIDE_FOV)
+    return pos, look, fov, {"station": station, "d_rho": d_rho, "n_s": n_s, "th": (th_calm, th_exit, th_centre, th_axis),
+                            "cam": cam, "psi": psi, "cam_at": cam_at, "look_at": look_at}
+
+def flyby_paths(sw, passes, id0):
+    """Hero craft passes relative to a moving camera: full-mesh Keystone v2 craft on KS_escape_burn (all four pods),
+    with clearance built into the camera-relative path (Rulings 46 and 48)."""
+    out = []
+    for i, (t0, t1, side, up_m) in enumerate(passes):
+        n = int(math.ceil((t1 - t0) * KEY_RATE))
+        keys = []
+        for j in range(n + 1):
+            t = t0 + (t1 - t0) * j / n
+            f, u = sw["look_at"](t)
+            r = nrm(cross(f, u))
+            frac = (t - t0) / (t1 - t0)
+            across = side * 1600.0 * (0.5 - frac)   # off frame at both ends, so a pass never pops in
+            along = 600.0 + 100.0 * (frac - 0.5)   # ahead of the camera throughout the pass (550…650 m)
+            up = up_m
+            # proper metres → coordinate units at the camera (ψ ≈ 2 at the throat)
+            k = 1.0 / (847500.0 * sw["psi"])
+            p = add(sw["cam_at"](t), add(mul(r, across * k), add(mul(f, along * k), mul(u, up * k))))
+            keys.append({"t": R6(t, 6), "x": [R6(p[0], 9), R6(p[1], 9), R6(p[2], 9)],
+                         "nose": [R6(f[0], 9), R6(f[1], 9), R6(f[2], 9)], "up": [R6(u[0], 9), R6(u[1], 9), R6(u[2], 9)],
+                         "clip": R6(0.5 + (t - t0), 6)})
+        out.append({"craft": id0 + i, "clip": "KS_escape_burn", "keys": keys})
+    return out
+
+def swarm_flybys(sw, tl):
+    """Ruling 46: four hero craft fly past the swarm camera during its acceleration, on their way to the wormhole.
+    The paths are relative to the moving camera, so clearance is built in; the keys are film time."""
+    return flyby_paths(sw, FLYBY_PASSES, 3000)
+
+def formation_camera(w, sw, ts):
+    """The formation take's camera: outside mouth B, looking at the mouth's centre as the bottle forms, a slow orbit and
+    a small dolly in. The same mouth frame the toroidal stations use (Ruling 48)."""
+    g = w["g"]
+    B = g["B"]
+    Q = g["Q"]
+    axis = nrm(matvec(Q, (0.0, 0.0, 1.0)))
+    n_s = sw["n_s"]
+    def cam_at(t):
+        u = sstep(t / 36.0)
+        ang = math.radians(25.0) * u
+        v = add(mul(n_s, math.cos(ang)), mul(cross(axis, n_s), math.sin(ang)))
+        return add(B, add(mul(v, MOUTH_R * 1.5), mul(axis, MOUTH_R * (0.6 - 0.2 * u))))
+    def look_at(t):
+        c = cam_at(t)
+        f = nrm(sub(B, c))
+        u = nrm(sub(axis, mul(f, dot(axis, f))))
+        return f, u
+    pos, look, fov = [], [], []
+    for t in ts:
+        pos.append(cam_at(t))
+        look.append(look_at(t))
+        fov.append(50.0)
+    return pos, look, fov, {"cam_at": cam_at, "look_at": look_at, "psi": 2.0}
+
+def write_formation(w, tl, base, sw):
+    """RHI-2169: a dedicated formation take (36 s) with its own camera and timeline; the main film's beats are untouched.
+    Both mouths run the same formation clock (the other mouth's craft are in the same layer, on their own torus).
+    The wormhole's radius is keyed from a point to MOUTH_R between release and open, so the opening is real scene
+    geometry, not a shader trick."""
+    import copy
+    p = copy.deepcopy(base)
+    end = 36.0
+    p["timeline"] = {"arrive": 8.0, "settle": 16.0, "release": 22.0, "open": 26.0, "edge": 30.0, "end": end}
+    p["scene"]["exposure"] = 0.0
+    fts = key_times(end, [])
+    fpos, flook, ffov, fsw = formation_camera(w, sw, fts)
+    fc, frest = cam_curves("formation", fts, fpos, flook, ffov, fixed=[], attach=None)
+    curves = [c for c in p["animation"]["curves"] if c["id"].startswith("layer.star.")]
+    curves.append(curve("layer.wh.radius", [(0, 0.001), (22, 0.001), (26, MOUTH_R), (end, MOUTH_R)]))
+    curves.append(curve("layer.wh.length", [(0, 0.0), (end, 0.0)]))
+    curves += fc
+    curves.append(curve("exposure.formation", [(0, 0.0), (end, 0.0)]))
+    p["animation"] = {"format": "kerr-camera/2", "duration": R6(end), "curves": curves}
+    p["camera"] = frest
+    p["cameras"] = {"formation": frest}
+    for layer in p["layers"]:
+        if layer["kind"] == "wormhole":
+            layer["params"].update({"radius": 0.001, "length": 0.0, "pinch": 0.0, "ripple": 0.0})
+        elif layer["kind"] == "swarm":
+            layer["params"].update({"count": 3000, "crews": 460, "seed": 15, "craftScale": 1.0, "craftSpan": 211.0,
+                                    "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM})
+            layer["flybys"] = flyby_paths(fsw, FORMATION_FLYBY_PASSES, 3000)
+            layer["formation"] = {"arrive": 8.0, "settle": 16.0, "release": 22.0, "open": 26.0, "edge": 30.0, "end": end,
+                                  "major0": 0.25, "majorStep": 0.05, "minor": 0.05, "scatter": 0.15, "rings": 20, "perRing": 150}
+    B = w["g"]["B"]
+    axis = nrm(matvec(w["g"]["Q"], (0.0, 0.0, 1.0)))
+    p["layers"].append({"id": "formationfield", "name": "Toroidal confinement", "visible": True, "kind": "custom", "path": FORMATION_FIELD,
+                        "params": {"p.center.0": B[0], "p.center.1": B[1], "p.center.2": B[2],
+                                   "p.axis.0": axis[0], "p.axis.1": axis[1], "p.axis.2": axis[2],
+                                   "p.major": MOUTH_R * 0.35, "p.minor": MOUTH_R * 0.16,
+                                   "p.release": 22.0, "p.open": 26.0, "p.strength": 0.8}})
+    write_json(FORMATION_PROJECT, p)
+    print(f"[formation] {FORMATION_PROJECT}: 20 toroidal rings × 150 craft on each mouth; release 22 s, open 26 s, edge 30 s; "
+          f"{len(FORMATION_FLYBY_PASSES)} close passes")
 
 def swarm_slow_motion(tl):
     """Ruling 16: one segment at 1/40 from the first apparent capture − 0.2 s to the last + 0.2 s (film), capped at 1 s,
@@ -954,7 +1090,7 @@ def swarm_slow_motion(tl):
     print(f"[swarm] {len(seen)} captures seen from the swarm camera, {seen[0]:.3f}–{seen[-1]:.3f} s; slow motion ×{1 / SLOW_SPEED:.0f} over {t0:.3f}–{t1:.3f} s")
     return {"from": R6(t0), "to": R6(t1), "speed": SLOW_SPEED, "ease": SLOW_EASE}
 
-def stage_cameras(w, P, m, misses):
+def stage_cameras(w, P, m, misses, formation=False):
     g = w["g"]; split = g["t_dep"]
     # the trip starts where the planet has the low pass at the split (the hole's pull has moved the planet a little)
     w["trip"] = Trip(add(P.at("planetbody", split), g["dep"]), g["up_dep"], w["X_rest"])
@@ -1004,7 +1140,7 @@ def stage_cameras(w, P, m, misses):
                     "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM}
     if V2_READY: swarm_params["craftSpan"] = SWARM_CRAFT_SPAN
     proj["layers"].append({"id": "swarm", "name": "Keystone swarm", "visible": True, "kind": "swarm", "path": SWARM_ASSET, "target": "wh",
-                           "params": swarm_params})
+                           "params": swarm_params, "flybys": swarm_flybys(sw, tl)})
     proj["camera"] = legacy
     write_json(PROJECT, proj)
 
@@ -1035,11 +1171,15 @@ def stage_cameras(w, P, m, misses):
     print(f"[wide] {WIDE_DIST:.0f} units out, fov {WIDE_FOV:.0f}°; the swing over pass + {WIDE_TURN[0]:.0f}…{WIDE_TURN[1]:.0f} s; "
           f"largest |F·ẑ| {max(wf):.3f}")
     print(f"[swarm] camera {SWARM_BACK_KM:.0f} km (proper; ψ = {sw['psi']:.4f}) from the station towards the star, {SWARM_CAM_H_KM:.0f} km up, fov {SWARM_WIDE_FOV:.0f}°; "
+          f"accelerates {SWARM_ACCEL_FROM:.1f}–{SWARM_ACCEL_TO:.1f} s to {SWARM_END_H_KM:.1f} km above the border; "
+          f"{len(FLYBY_PASSES)} flybys {FLYBY_PASSES[0][0]:.1f}–{FLYBY_PASSES[-1][1]:.2f} s; "
           f"{SWARM_PATCH_CREWS} crews in {SWARM_PATCH_KM:.0f} km; craft ×{SWARM_CRAFT_SCALE:g}; origin: camera" +
           ("" if V2_READY else " (v1 stand-in for Keystone v2)"))
     print(f"[swarm] station {SWARM_LAT:.0f}° from the exit pole, Δρ = {sw['d_rho']:.6f} units = {sw['d_rho'] * UNIT_KM:.3f} km for "
           f"{SWARM_KM:.1f} km proper; looks θ = " + ", ".join(f"{x:.1f}°" for x in sw["th"]) + f" (calm, exit point, centre, axis); "
           f"largest |F·ẑ| {max(sf):.3f}")
+    if formation:
+        write_formation(w, tl, proj, sw)
     return tl
 
 # ═══════════════════════════════ main ═══════════════════════════════
@@ -1047,6 +1187,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mograph", required=True, help="the mograph CLI dll")
     ap.add_argument("--stage", type=int, default=3, help="stop after this stage (1, 2 or 3)")
+    ap.add_argument("--formation", action="store_true", help="also write gargantua-formation.json (RHI-2169)")
     ap.add_argument("--reuse-paths", action="store_true",
                     help="read the paths.json already written (from this same world) instead of running mograph paths")
     args = ap.parse_args()
@@ -1086,7 +1227,7 @@ def main():
     if args.stage < 3: return
 
     # Stage 3: the cameras
-    stage_cameras(w, P, m, misses)
+    stage_cameras(w, P, m, misses, args.formation)
 
 if __name__ == "__main__":
     main()

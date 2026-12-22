@@ -46,11 +46,13 @@ static class SwarmCommand
             var pix = 2 * Math.Tan(cam.Fov * Math.PI / 360) / h; var sig = SwarmPack.SigmaPixels * pix;
             var wm = rt.WormAt(t);
             int inFrame = 0, read = 0, bursting = 0;
-            var counts = new int[rt.Crafts.Count];
-            System.Threading.Tasks.Parallel.For(0, rt.Crafts.Count, i =>
+            var all = rt.RenderCrafts; var counts = new int[all.Count];
+            System.Threading.Tasks.Parallel.For(0, all.Count, i =>
             {
-                var cr = rt.Crafts[i]; var te = t; var st = tr.At(i, te);
-                for (var k = 0; k < 3; k++) { te = t - (st.X - o).Length / c; st = tr.At(i, te); }
+                var cr = all[i];
+                var pose = rt.PoseAt(cr, t, o, c);
+                if (pose is not { } pv) return;   // an extra flyby craft off its pass
+                var st = pv.Sample; var te = pv.Time;
                 if (st.Gone) return;
                 var (f0, r0, u0) = KerrMath.Basis(cam); var d = st.X - o;
                 var z = d.X * f0.X + d.Y * f0.Y + d.Z * f0.Z; if (z <= 0) return;
@@ -58,10 +60,11 @@ static class SwarmCommand
                 var px = (d.X * r0.X + d.Y * r0.Y + d.Z * r0.Z) / z / (tanY * w / h); var py = (d.X * u0.X + d.Y * u0.Y + d.Z * u0.Z) / z / tanY;
                 if (Math.Abs(px) > 1 || Math.Abs(py) > 1) return;
                 var D = d.Length; var k2 = SwarmRuntime.MetresPerUnit * SwarmPlan.Psi(wm, (st.X - wm.Mouth(cr.Mouth).C).Length) / rt.Layer.CraftScale;
-                var cs = ClipSchedule.At(cr, te, rt.Timeline, ch);
-                var span = SwarmPack.Span / (D * k2) / pix;
+                var cs = pv.Clip;
+                var span = rt.Asset.SpanMetres / (D * k2) / pix;
                 var (E, sun) = SwarmPack.Sunlight(lights, st.X.ToVector3());
-                var J = SwarmPack.Intensity(rt.Asset, cr, cs.Ch, E, sun, Vector3Of((o - st.X).Normalized), plumeJ0, paintL);
+                var crp = cr with { Nose = pv.Nose, Up = pv.Up };
+                var J = SwarmPack.Intensity(rt.Asset, crp, cs.Ch, E, sun, Vector3Of((o - st.X).Normalized), plumeJ0, paintL);
                 var Dm = D * k2; var peak = (.2126 * J.X + .7152 * J.Y + .0722 * J.Z) / (Dm * Dm) / (2 * Math.PI * sig * sig) * Math.Pow(2, expo) * .9;
                 var reads = span >= VisibleSpanPx || peak >= VisiblePeak;
                 counts[i] = 1 + (reads ? 2 : 0) + (reads && (cs.Ch.Burn > .05 || cs.Ch.Pulse > .05) ? 4 : 0);

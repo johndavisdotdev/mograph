@@ -6,6 +6,10 @@ using Mograph.Controls.Preview;
 
 namespace Mograph.Controls.Swarm;
 
+/// <summary>A craft at a film time as the renderer needs it: track sample, attitude, clip and whether it is a flyby
+/// (forced to a full mesh; Ruling 46). Null when an extra flyby craft is not on its pass.</summary>
+public readonly record struct CraftPose(CraftSample Sample, D3 Nose, D3 Up, ClipState Clip, bool Flyby, double Time);
+
 /// <summary>
 /// Everything the swarm needs for a scene, made once and shared by every take: the asset, the craft and their stations,
 /// the clip schedule's beats, the craft's tracks (cached, Ruling 18), and the wormhole as the simulation has it.
@@ -21,15 +25,50 @@ public sealed class SwarmRuntime
 
     public required SwarmLayer Layer { get; init; }
     public required KeystoneAsset Asset { get; init; }
-    public required IReadOnlyList<Craft> Crafts { get; init; }
+    public required IReadOnlyList<Craft> Crafts { get; init; }              // the 3,000 dynamics craft
+    /// <summary>Every craft the renderer considers: the dynamics craft plus the flybys (Ruling 46).</summary>
+    public IReadOnlyList<Craft> AllCrafts { get; private init; } = [];
+    /// <summary>What the renderer and the visibility counter walk: AllCrafts, or Crafts when a test builds a runtime
+    /// without the extra flyby craft.</summary>
+    public IReadOnlyList<Craft> RenderCrafts => AllCrafts.Count > 0 ? AllCrafts : Crafts;
     public required SwarmTimeline Timeline { get; init; }
+    /// <summary>The formation's layout (RHI-2169), when this is a formation take.</summary>
+    public FormationLayout? Formation { get; private init; }
     public required SwarmTracks Tracks { get; init; }
     /// <summary>The wormhole the crews sit on, at a film time, as the simulation has it (mouths, throat, flux masses).</summary>
     public required Func<double, WormholeState> WormAt { get; init; }
+    readonly Dictionary<int, SwarmFlyby> _flybys = [];
+
+    /// <summary>The flyby a craft id belongs to (Ruling 46), if any.</summary>
+    public SwarmFlyby? FlybyFor(int craft) => _flybys.TryGetValue(craft, out var f) ? f : null;
+
+    /// <summary>A craft's pose at a film time: its track (or flyby path), attitude and clip. The light time is iterated
+    /// against the camera so a moving craft is seen where the light left it (the flyby path is in film time too).</summary>
+    public CraftPose? PoseAt(Craft cr, double t, D3 camera, double c)
+    {
+        if (FlybyFor(cr.Id) is { } f)
+        {
+            var tf = t; var s = f.At(tf); if (s is not { } sf) return null;
+            for (var it = 0; it < 3; it++)
+            {
+                tf = t - (sf.X - camera).Length / c;
+                s = f.At(tf); if (s is not { } again) return null;
+                sf = again;
+            }
+            var clip = new ClipState(f.Clip, sf.ClipTime, Asset.Channels.At(f.Clip, sf.ClipTime));
+            return new CraftPose(new CraftSample(sf.X, sf.V, false), sf.Nose, sf.Up, clip, true, tf);
+        }
+        if (Formation is { } formation && cr.Id < Crafts.Count) return formation.At(cr.Id, t, Asset.Channels);
+        if (cr.Id >= Crafts.Count) return null;   // an extra craft off its pass
+        var tr0 = t; var st = Tracks.At(cr.Id, tr0);
+        for (var it = 0; it < 3; it++) { tr0 = t - (st.X - camera).Length / c; st = Tracks.At(cr.Id, tr0); }
+        return new CraftPose(st, cr.Nose, cr.Up, ClipSchedule.At(cr, tr0, Timeline, Asset.Channels), false, tr0);
+    }
+
     /// <summary>The local tide at a craft's station (world, units/s², and its torque about the craft's centre in craft
     /// axes, m²/s²): the gravity's difference across the craft, plus the mouth's own acceleration. Ruling 40 uses it for
     /// the station-keeping trims.</summary>
-    public Func<Craft, double, (D3 Accel, D3 Torque)>? TideAt { get; init; }
+    public Func<Craft, double, (D3 Accel, D3 Torque)>? TideAt { get; set; }
 
     /// <summary>The key of the craft run's inputs: the project with its cameras, camera curves and exposures left out (they
     /// do not move a craft), the swarm layer's parameters and the physics version.</summary>
@@ -38,6 +77,16 @@ public sealed class SwarmRuntime
         var p = project.DeepClone().AsObject();
         p.Remove("cameras"); p.Remove("camera"); p.Remove("saved"); p.Remove("timeline");
         if (p["scene"] is JsonObject sc) sc.Remove("exposure");   // (the meter's probe projects differ only in exposure)
+        // flyby paths are added craft on controlled paths, not inputs to the 3,000 craft's dynamics
+        foreach (var layer in p["layers"]?.AsArray() ?? [])
+        {
+            if ((string?)layer?["kind"] == "swarm") { (layer as JsonObject)?.Remove("flybys"); (layer as JsonObject)?.Remove("formation"); }
+            // the starfield display floor (RHI-2167) is a display choice, not an input to the craft's gravity
+            if ((string?)layer?["kind"] == "stars" && layer?["params"] is JsonObject sp) { sp.Remove("floor"); sp.Remove("fade"); }
+        }
+        if (p["animation"]?["curves"] is JsonArray starsCurves)
+            for (var i = starsCurves.Count - 1; i >= 0; i--)
+                if ((string?)starsCurves[i]?["id"] is { } sid && (sid.EndsWith(".floor", StringComparison.Ordinal) || sid.EndsWith(".fade", StringComparison.Ordinal))) starsCurves.RemoveAt(i);
         if (p["animation"]?["curves"] is JsonArray curves)
             for (var i = curves.Count - 1; i >= 0; i--)
                 if ((string?)curves[i]?["id"] is { } id && (id.StartsWith("cam.", StringComparison.Ordinal) || id == "exposure" || id.StartsWith("exposure.", StringComparison.Ordinal))) curves.RemoveAt(i);
@@ -77,14 +126,33 @@ public sealed class SwarmRuntime
     {
         var asset = KeystoneAsset.Load(Path.Combine(l.AssetDir, "keystone.glb"), Path.Combine(l.AssetDir, "keystone_channels.json"));
         var wormAt = Worm(sim, l);
-        var w0 = wormAt(l.FreeFrom);
-        var crafts = SwarmPlan.Build(l, w0, new D3(l.HeroX, l.HeroY, l.HeroZ));
-        var k = new SwarmTimeline(l.Arrive, l.Collapse);
+        FormationLayout? formation = null;
+        IReadOnlyList<Craft> crafts;
+        SwarmTracks tracks;
+        SwarmTimeline k;
+        if (l.Formation is { } fs)
+        {
+            var wEnd = wormAt(fs.End);
+            formation = FormationLayout.Build(l, wEnd, fs);
+            crafts = formation.Crafts;
+            tracks = SwarmTracks.FromFunction(crafts, 0, 1, (i, _) => (crafts[i].Station, default));
+            k = new SwarmTimeline(fs.Edge, fs.End + 1000);
+        }
+        else
+        {
+            var w0 = wormAt(l.FreeFrom);
+            crafts = SwarmPlan.Build(l, w0, new D3(l.HeroX, l.HeroY, l.HeroZ));
+            k = new SwarmTimeline(l.Arrive, l.Collapse);
+            // Ruling 7: from the collapse, the burn channel × 0.01 m/s², radially outward from the craft's own mouth
+            var radial = crafts.Select(c => (c.Station - w0.Mouth(c.Mouth).C).Normalized * (EscapeAccel / MetresPerUnit)).ToArray();
+            D3 Thrust(int i, double t) => t < k.Collapse ? default : radial[i] * ClipSchedule.At(crafts[i], t, k, asset.Channels).Ch.Burn;
+            tracks = SwarmTracks.LoadOrRun(sim, crafts, new SwarmWindow(l.FreeFrom, l.FreeTo), Thrust, cacheDir, inputsKey, progress, asset.SpanMetres * l.CraftScale / 2);
+        }
         var ch = asset.Channels;
-        // Ruling 7: from the collapse, the burn channel × 0.01 m/s², radially outward from the craft's own mouth
-        var radial = crafts.Select(c => (c.Station - w0.Mouth(c.Mouth).C).Normalized * (EscapeAccel / MetresPerUnit)).ToArray();
-        D3 Thrust(int i, double t) => t < k.Collapse ? default : radial[i] * ClipSchedule.At(crafts[i], t, k, ch).Ch.Burn;
-        var tracks = SwarmTracks.LoadOrRun(sim, crafts, new SwarmWindow(l.FreeFrom, l.FreeTo), Thrust, cacheDir, inputsKey, progress, asset.SpanMetres * l.CraftScale / 2);
+        var flybyCrafts = l.Flybys.Select(f => new Craft(f.Craft, -1, 1, true, f.Keys.Count > 0 ? f.Keys[0].X : default,
+            f.Keys.Count > 0 ? f.Keys[0].Nose : new D3(0, 0, 1), f.Keys.Count > 0 ? f.Keys[0].Up : new D3(0, 1, 0), 0, 0)).ToList();
+        var rt0 = new SwarmRuntime { Layer = l, Asset = asset, Crafts = crafts, AllCrafts = [.. crafts, .. flybyCrafts], Timeline = k, Tracks = tracks, WormAt = wormAt, Formation = formation };
+        foreach (var f in l.Flybys) rt0._flybys[f.Craft] = f;
         var (bodies, worms, main, _) = sim.SwarmInputs();
         var src = new List<(DynamicBody B, double M)> ();
         foreach (var b in bodies) src.Add((b, 0));
@@ -133,6 +201,7 @@ public sealed class SwarmRuntime
             D3 Craft(D3 v) => new(D3.Dot(v, e1), D3.Dot(v, cr.Up), D3.Dot(v, cr.Nose));
             return (Craft(ext), Craft(tau));
         }
-        return new SwarmRuntime { Layer = l, Asset = asset, Crafts = crafts, Timeline = k, Tracks = tracks, WormAt = wormAt, TideAt = Tide };
+        rt0.TideAt = Tide;
+        return rt0;
     }
 }

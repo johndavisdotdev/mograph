@@ -100,7 +100,11 @@ public static class ProjectFile
             case WormholeLayer wh: o["kind"] = "wormhole"; o["motion"] = wh.Motion == WormholeMotion.Free ? "free" : "keyframed"; break;
             case StarLayer st: o["kind"] = "star"; o["target"] = st.TargetLayerId; break;
             case PlanetLayer pl: o["kind"] = "planet"; o["target"] = pl.TargetLayerId; break;
-            case SwarmLayer sw: o["kind"] = "swarm"; o["path"] = sw.AssetDir; o["target"] = sw.WormholeId; break;
+            case SwarmLayer sw:
+                o["kind"] = "swarm"; o["path"] = sw.AssetDir; o["target"] = sw.WormholeId;
+                if (sw.Flybys.Count > 0) o["flybys"] = new JsonArray(sw.Flybys.Select(f => (JsonNode)f.ToJson()).ToArray());
+                if (sw.Formation is { } formation) o["formation"] = formation.ToJson();
+                break;
         }
         var values = new JsonObject();
         foreach (var p in l.Params()) values[p.Id] = Math.Round(p.Get(), 6);
@@ -178,7 +182,10 @@ public static class ProjectFile
                         layer = new PlanetLayer { Id = id, TargetLayerId = (string?)o["target"] };
                         break;
                     case "swarm":
-                        layer = new SwarmLayer { Id = id, AssetDir = (string?)o["path"] ?? "", WormholeId = (string?)o["target"] };
+                        var swl = new SwarmLayer { Id = id, AssetDir = (string?)o["path"] ?? "", WormholeId = (string?)o["target"] };
+                        if (o["flybys"] is JsonArray flybys) swl.Flybys = [.. flybys.Where(f => f is not null).Select(Swarm.SwarmFlyby.FromJson!)];
+                        if (o["formation"] is { } formation) swl.Formation = Swarm.FormationSpec.FromJson(formation);
+                        layer = swl;
                         break;
                     case var kind:
                         problems.Add($"{(string?)o["name"]}: the layer kind \"{kind}\" is not known to this version, so the layer was skipped");
