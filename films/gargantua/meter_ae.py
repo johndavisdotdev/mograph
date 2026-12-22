@@ -6,7 +6,7 @@ out and one meter per camera.
 
   python3 -I films/gargantua/meter_ae.py probes
       writes meter/probe{14,1,-12}.json: copies of gargantua-v2.json whose scene.exposure and every exposure and
-      exposure.<id> curve hold one constant key (14, 1 or −12).
+      exposure.<id> curve hold one constant key (14, 1 or −12). Probe frames are at 1 fps (Ruling 44).
   python3 -I films/gargantua/meter_ae.py meter ROOT [--cameras ID,ID]
       reads ROOT/probe{e}/<id>/frames/*.png (rendered by `mograph takes … --fps 3`), merges the three probes into
       scene luminance per pixel, meters each frame, lags the result like a camera's auto-exposure and writes the
@@ -47,7 +47,10 @@ ALL_PROBES = tuple(sorted({e for ps in (PROBES, *PROBES_BY_CAMERA.values()) for 
 TAU_OPEN, TAU_CLOSE = 1.0, 0.33        # s: opens at about 1 s; closes about 3x faster to protect highlights
 KEY, HL_FRAC, HL_LEVEL, CAP = 0.18, 0.005, 4, 6.5
 CLIP = 0.92                             # display value at which a probe's pixel counts as clipped
-FPS_PROBE, FPS_KEYS = 3, 15
+# Plan 2 (Ruling 44): 1 fps probes for the swarm with v2 (the 3 fps rate is 3× the GPU time; the lag and the 15 fps
+# keys are unchanged, and the slowest light change here is the 1 s shell or the 0.1 s pulse, which is a highlight
+# in the merge either way)
+FPS_PROBE, FPS_KEYS = 1, 15
 EPS = 1e-10
 # from when each camera is metered: surface and trip hold the low pass's +6.5 until the split, so their keys are the
 # same up to it and `mograph takes` still shares those frames
@@ -197,12 +200,15 @@ def probe_project(proj, e):
 
 def _dump(obj, path):
     tmp = path + ".tmp"
+    # ast-grep-ignore: unchecked-throwing-call-python — a failed write stops the meter, it never writes a partial project
     with open(tmp, "w") as fh: json.dump(obj, fh, indent=1)
     os.replace(tmp, path)
 
 
 def write_probes():
+    # ast-grep-ignore: unchecked-throwing-call-python — the project this writes from is the one being metered
     proj = json.load(open(PROJECT))
+    # ast-grep-ignore: unchecked-throwing-call-python — creating the meter's own folder
     os.makedirs(METER, exist_ok=True)
     for e in ALL_PROBES:
         path = os.path.join(METER, f"probe{e}.json")
@@ -236,6 +242,7 @@ def decode(frames_dir, start, count, w, h):
 def _timemap(probe_dir, camera):
     path = os.path.join(probe_dir, f"{camera}.timemap.json")
     if not os.path.exists(path): return None
+    # ast-grep-ignore: unchecked-throwing-call-python — our own time map, when there is one
     with open(path) as fh: return json.load(fh)
 
 
@@ -255,10 +262,12 @@ def frame_count(probe_dir, camera, fps, end):
 
 
 def meter(root, only=None):
+    # ast-grep-ignore: unchecked-throwing-call-python — the project this meters
     proj = json.load(open(PROJECT))
     split, end = proj["timeline"]["split"], proj["timeline"]["end"]
     sizes = set()
     for e in (sorted({e for cid in only for e in probes_for(cid)}, reverse=True) if only else ALL_PROBES):
+        # ast-grep-ignore: unchecked-throwing-call-python — a probe this run's takes wrote
         man = json.load(open(os.path.join(root, f"probe{e}", "takes.json")))
         if man["fps"] != FPS_PROBE: raise SystemExit(f"probe{e} is at {man['fps']} fps, not {FPS_PROBE}")
         sizes.add((man["width"], man["height"]))

@@ -7,6 +7,8 @@ from array import array
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("meter_ae", os.path.join(HERE, "meter_ae.py"))
+if _spec is None or _spec.loader is None:
+    raise ImportError("meter_ae.py could not be loaded")
 m = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(m)
 
@@ -148,7 +150,7 @@ class MeterTests(unittest.TestCase):
         # a take with a time-scale: its frames are take time n/fps; the meter keys exposure in film time (Ruling 16)
         import tempfile, json as _json
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(m.frame_times(d, "orbit", 3, 4), [k / 3 for k in range(3, 7)])
+            self.assertEqual(m.frame_times(d, "orbit", 3, 4), [k / m.FPS_PROBE for k in range(3, 7)])
             frames = [[n / 3, n / 3 if n < 6 else 2 + (n / 3 - 2) / 40] for n in range(0, 12)]
             with open(os.path.join(d, "swarm.timemap.json"), "w") as fh: _json.dump({"format": "mograph-timemap/1", "fps": 3, "frames": frames}, fh)
             self.assertEqual(m.frame_times(d, "swarm", 6, 3), [f for _, f in frames[6:9]])
