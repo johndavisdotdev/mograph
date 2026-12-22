@@ -26,6 +26,9 @@ public sealed class SubMesh
     public TexSlot RoughnessMap { get; set; } = TexSlot.None;
     public TexSlot MetallicMap { get; set; } = TexSlot.None;
     public TexSlot EmissionMap { get; set; } = TexSlot.None;
+    /// <summary>The glTF material's extras, as flat text (tags such as emit:charge; the Keystone v2 contract).</summary>
+    public Dictionary<string, string> Extras { get; } = [];
+
     /// <summary>Alpha-test threshold (glTF MASK, USD opacityThreshold); negative for blended opacity.</summary>
     public float AlphaCutoff { get; set; } = -1;
 

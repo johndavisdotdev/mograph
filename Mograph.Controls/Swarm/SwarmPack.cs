@@ -16,18 +16,19 @@ internal unsafe struct GpuSwarmScene
     public int N, NMesh, NSprite, NMat;
     public float Sigma, PlumeJ0, PaintL, C;
     public Vector4 PlumeCol, ShellCol, Lo, Hi;
-    public int SpriteRoot, NPart, Pad0, Pad1;
+    public int SpriteRoot, NPart, PartsPerCraft, NNozzles;
     public float Time, Shift, Pad2, Pad3;
-    public fixed byte Mats[32 * 48];
+    public fixed byte Mats[64 * 48];
     public void SetMat(int i, GpuSwarmMat m) { fixed (byte* p = Mats) ((GpuSwarmMat*)p)[i] = m; }
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal struct GpuSwarmCraft
+internal unsafe struct GpuSwarmCraft
 {
     public Matrix4x4 W2C, C2W;
-    public Vector4 Lo, Hi, Vel, Ch0, Ch1;
-    public Vector4 N0, N1, N2, N3, N4, A0, A1, A2, A3, A4;
+    public Vector4 Lo, Hi, Vel, Ch0, Ch1, Ch2, Aux0;
+    public fixed float Kick[10 * 4];   // per-socket kickback trims (10 × float4)
+    public fixed float Noz[40 * 4]; public fixed float Axis[40 * 4];   // position, radius; direction, drive
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -64,6 +65,8 @@ public sealed class SwarmGpu
 public static class SwarmPack
 {
     public const double Span = 14, LodPixels = .5, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
+    /// <summary>Nozzles the GPU takes per craft (the Keystone contract: a main, its arm pods and any RCS); v2 has 39.</summary>
+    public const int MaxNozzles = 40;
     public static readonly Vector3 Xenon = new(.45f, .55f, 1f), ShellColour = new(.62f, .5f, 1f);
     const float ShellBrightness = .05f;   // × the paint (face, each crossing); the limb up to 12× that (Ruling 23)
     /// <summary>∫₀¹ e^{−3u} (0.5 + u)² du, the plume cone's length integral (Ruling 36).</summary>
@@ -112,27 +115,30 @@ public static class SwarmPack
         // depth-buffered raster at 6 cm), and for each sun direction the light that surface sends back diffusely
         // (self-shadowing and specular glints are left out)
         var pose = k.PartPose(ClipSchedule.Brace, 3.0);
-        var tri = new List<(Vector3 A, Vector3 B, Vector3 C, Vector3 N, int Mat)>();
+        var tri = new List<(Vector3 A, Vector3 B, Vector3 C, Vector3 N, int Mat, double W)>();
+        // a large asset (Keystone v2: millions of triangles) is sampled for the table, every step-th triangle standing
+        // for the step it takes; the raster's cells stay at most 512² (Ruling 41)
+        var triTotal = k.Parts.Sum(p => p.Indices.Length / 3);
+        var step = Math.Max(1, triTotal / 200_000);
         for (var pi = 0; pi < k.Parts.Count; pi++)
         {
             var p = k.Parts[pi];
-            for (var t = 0; t < p.Indices.Length / 3; t++)
+            for (var t = 0; t < p.Indices.Length / 3; t += step)
             {
                 Vector3 a0 = Vector3.Transform(p.Pos[p.Indices[t * 3]], pose[pi]), a1 = Vector3.Transform(p.Pos[p.Indices[t * 3 + 1]], pose[pi]), a2 = Vector3.Transform(p.Pos[p.Indices[t * 3 + 2]], pose[pi]);
                 var n = Vector3.Cross(a1 - a0, a2 - a0); if (n.LengthSquared() < 1e-14f) continue;
-                var m = k.Materials[p.TriMaterial[t]];
-                tri.Add((a0, a1, a2, Vector3.Normalize(n), p.TriMaterial[t]));
+                tri.Add((a0, a1, a2, Vector3.Normalize(n), p.TriMaterial[t], step));
             }
         }
         var dirs = Sphere(162); var suns = Sphere(162); var refl = new Vector3[dirs.Length * suns.Length]; var glow = new Vector3[dirs.Length * 6];
-        const float cell = .06f, half = 12f; const int N = (int)(2 * half / cell);
+        float half = k.SpanMetres <= 30 ? 12 : k.SpanMetres * .75f, cell = k.SpanMetres <= 30 ? .06f : 2 * half / 512; var N = (int)(2 * half / cell);
         Parallel.For(0, dirs.Length, di =>
         {
             var v = dirs[di]; var e1 = Vector3.Normalize(Vector3.Cross(MathF.Abs(v.Z) < .9f ? Vector3.UnitZ : Vector3.UnitX, v)); var e2 = Vector3.Cross(v, e1);
             var depth = new float[N * N]; Array.Fill(depth, float.MinValue); var who = new int[N * N]; Array.Fill(who, -1);
             for (var ti = 0; ti < tri.Count; ti++)
             {
-                var (A, B, C, _, _) = tri[ti];
+                var (A, B, C, _, _, _) = tri[ti];
                 float ax = (Vector3.Dot(A, e1) + half) / cell, ay = (Vector3.Dot(A, e2) + half) / cell, bx = (Vector3.Dot(B, e1) + half) / cell, by = (Vector3.Dot(B, e2) + half) / cell, cx = (Vector3.Dot(C, e1) + half) / cell, cy = (Vector3.Dot(C, e2) + half) / cell;
                 float az = Vector3.Dot(A, v), bz = Vector3.Dot(B, v), cz = Vector3.Dot(C, v);
                 int x0 = Math.Max(0, (int)MathF.Floor(MathF.Min(ax, MathF.Min(bx, cx)))), x1 = Math.Min(N - 1, (int)MathF.Ceiling(MathF.Max(ax, MathF.Max(bx, cx))));
@@ -152,10 +158,11 @@ public static class SwarmPack
             foreach (var ti in who)
             {
                 if (ti < 0) continue;
-                { var gm = k.Materials[tri[ti].Mat]; if (gm.Drive != EmitDrive.None) glow[di * 6 + (int)gm.Drive] += gm.Emit * (cell * cell); }
-                var (_, _, _, n, mi) = tri[ti]; if (Vector3.Dot(n, v) < 0) n = -n;   // both sides render
+                var (_, _, _, n, mi, wt) = tri[ti];
+                { var gm = k.Materials[mi]; if (gm.Drive != EmitDrive.None) glow[di * 6 + (int)gm.Drive] += gm.Emit * (cell * cell * (float)wt); }
+                if (Vector3.Dot(n, v) < 0) n = -n;   // both sides render
                 var m = k.Materials[mi]; var diff = m.Base * (1 - m.Metallic); var f0 = Vector3.Lerp(new Vector3(.04f), m.Base, m.Metallic);
-                for (var si = 0; si < suns.Length; si++) acc[si] += Brdf(n, v, suns[si], diff, f0, Math.Clamp(m.Roughness, .04f, 1));
+                for (var si = 0; si < suns.Length; si++) acc[si] += Brdf(n, v, suns[si], diff, f0, Math.Clamp(m.Roughness, .04f, 1)) * (float)wt;
             }
             for (var si = 0; si < suns.Length; si++) refl[di * suns.Length + si] = acc[si] * (cell * cell);
         });
@@ -230,9 +237,14 @@ public static class SwarmPack
         double charge = ch.Charge, burn = ch.Burn, pulse = ch.Pulse, heat = ch.Heat;
         double[] kd = [0, 3 * charge, 30 * burn + 2 * heat, .6 * heat * heat, 8 * burn + 1.5 * heat * heat, 3 * charge + 60 * pulse];
         for (var d = 1; d < 6; d++) body += g.Glow[vi * 6 + d] * (float)(kd[d] * paintL);
-        var L = (float)(PlumePerBurn * ch.Burn);
-        // ∫ j dV over the five cones: j0 burn L ∫₀¹ e^{−3u} π R² (0.5 + u)² / 2 du (the Gaussian's cross-section is π r²/2)
-        var plume = Xenon * (float)(plumeJ0 * ch.Burn * 5 * L * Math.PI * PlumeRadius * PlumeRadius / 2 * ConeIntegral);
+        var plume = Vector3.Zero;
+        foreach (var so in a.Nozzles)
+        {
+            var drive = so.Drive > 5 ? ch.Extra(so.Drive - 6) : ch.Burn;
+            var R = so.Radius; var L = PlumePerBurn * drive * (R / PlumeRadius);
+            // ∫ j dV over this cone: j0 drive L ∫₀¹ e^{−3u} π R² (0.5 + u)² / 2 du (the Gaussian's cross-section is π r²/2)
+            plume += Xenon * (float)(plumeJ0 * drive * L * Math.PI * R * R / 2 * ConeIntegral);
+        }
         return body + plume;
     }
 
@@ -245,7 +257,13 @@ public static class SwarmPack
     internal static SwarmGpu Pack(SwarmRuntime rt, double t, D3 origin, D3 camera, double pix, double c, GpuLight[] lights, double shift, IReadOnlyList<(D3 C, double M)>? holes = null)
     {
         if (rt.Crafts.Count == 0) return SwarmGpu.Empty;
-        var a = rt.Asset; var geo = Geometry(a); var tr = rt.Tracks; var ch = a.Channels;
+        var a = rt.Asset;
+        var bracePose = a.PartPose(ClipSchedule.Brace, 3.0);
+        var es = a.Nozzles.FirstOrDefault(n => n.Kind == "emitter");
+        var shellCentre = es.Kind == "emitter"
+            ? Vector3.Transform(es.Local, bracePose[a.PartOfJoint(es.Joint)])
+            : Vector3.Transform((a.Bounds.Min + a.Bounds.Max) / 2, bracePose[a.PartOfJoint(a.JointNames.ToList().IndexOf("body") is var bj and >= 0 ? bj : 0)]);
+        if (a.Nozzles.Count > MaxNozzles) throw new InvalidOperationException($"{a.Nozzles.Count} nozzles on the craft; the engine takes up to {MaxNozzles}"); var geo = Geometry(a); var tr = rt.Tracks; var ch = a.Channels;
         var gpu = new SwarmGpu { GeometryVersion = geo.Version, Tris = geo.Tris };
         var w = rt.WormAt(t);
         Vector3 R(D3 p) => (p - origin).ToVector3();
@@ -269,7 +287,7 @@ public static class SwarmPack
             // larger is S× larger in every length, its surfaces and plume cores as bright, its flux S² larger)
             var k = SwarmRuntime.MetresPerUnit * SwarmPlan.Psi(w, rho) / rt.Layer.CraftScale;
             var cs = ClipSchedule.At(cr, tr0, rt.Timeline, ch);
-            var mesh = ForceMesh.Value ?? Span / (D * k) > LodPixels * pix;
+            var mesh = ForceMesh.Value ?? a.SpanMetres / (D * k) > LodPixels * pix;
             if (st.Gone && !mesh) { /* a sprite may still show light from before the crossing */ }
             else if (st.Gone) continue;
             if (mesh)
@@ -283,22 +301,68 @@ public static class SwarmPack
                 var tx = -D3.Dot(X, x) * k; var ty = -D3.Dot(X, y) * k; var tz = -D3.Dot(X, z) * k;
                 var w2c = new Matrix4x4((float)(x.X * k), (float)(y.X * k), (float)(z.X * k), 0, (float)(x.Y * k), (float)(y.Y * k), (float)(z.Y * k), 0,
                     (float)(x.Z * k), (float)(y.Z * k), (float)(z.Z * k), 0, (float)tx, (float)ty, (float)tz, 1);
-                var reach = Math.Max(Math.Max(18, PlumePerBurn * cs.Ch.Burn + 9), cs.Ch.Shell + 6) * s;
+                // the kickback trims (Ruling 40): the arms hold the craft against the pulse's recoil and the local tide
+                var kickValues = new float[MaxNozzles]; Array.Fill(kickValues, 1f); var trimCh = cs.Ch;
+                if (rt.TideAt is { } tideAt && a.Nozzles.Any(n => n.Kind is not "main" and not "emitter"))
+                {
+                    var arms = SwarmTrim.Arms(a, pose);
+                    var (ext, tau) = tideAt(cr, tr0);
+                    var trm = SwarmTrim.ForCraft(arms, new D3(0, 0, 1), ext, cs.Ch.Pulse, D3.From(shellCentre), cr.Id * 1009 + 17, tau);
+                    var nominal = Math.Max(SwarmTrim.PulseKick * cs.Ch.Pulse, .004) / Math.Max(arms.Count, 1);
+                    var kickLocal = new float[a.Nozzles.Count]; var ai = 0;
+                    for (var ni = 0; ni < a.Nozzles.Count; ni++)
+                    {
+                        var so = a.Nozzles[ni];
+                        if (so.Kind is "main" or "emitter") { kickLocal[ni] = 1; continue; }
+                        var effort = trm.Thrust[ai] / Math.Max(nominal, 1e-9);
+                        kickLocal[ni] = (float)Math.Clamp(effort, .2, 2.5);
+                        // per-arm timing: start a few tens of ms apart, scaled by effort (the clip re-sampled)
+                        if (Math.Abs(trm.StartOffset[ai]) > 1e-6)
+                        {
+                            var off = ClipSchedule.At(cr, tr0 - trm.StartOffset[ai], rt.Timeline, ch).Ch;
+                            float Drv(ChannelState q) => so.Drive > 5 ? (float)q.Extra(so.Drive - 6) : (float)q.Burn;
+                            var now = Drv(cs.Ch); if (now > 1e-4) kickLocal[ni] *= Math.Clamp(Drv(off) / now, 0, 3);
+                        }
+                        ai++;
+                    }
+                    // the asset's own per-arm channels (kick_1…): set to the effort, for its driven bones and plumes
+                    double e0 = trimCh.E0, e1 = trimCh.E1, e2 = trimCh.E2, e3 = trimCh.E3;
+                    ai = 0;
+                    for (var ni = 0; ni < a.Nozzles.Count; ni++)
+                    {
+                        var so = a.Nozzles[ni];
+                        if (so.Kind is "main" or "emitter") continue;
+                        var ci = a.Channels.ExtraNames.ToList().IndexOf(so.Channel);
+                        if (ci >= 0) { var v = kickLocal[ni]; if (ci == 0) e0 = v; else if (ci == 1) e1 = v; else if (ci == 2) e2 = v; else e3 = v; kickLocal[ni] = 1; }
+                        ai++;
+                    }
+                    trimCh = new ChannelState(trimCh.Charge, trimCh.Burn, trimCh.Pulse, trimCh.Rcs, trimCh.Heat, trimCh.Shell, e0, e1, e2, e3);
+                    kickValues = kickLocal;
+                }
+                var reach = Math.Max(a.SpanMetres, Math.Max(Math.Max(18, PlumePerBurn * cs.Ch.Burn + 9), cs.Ch.Shell + 6)) * s;
                 var bl = (X - new D3(reach, reach, reach)).ToVector3(); var bh = (X + new D3(reach, reach, reach)).ToVector3();
                 lo = Vector3.Min(lo, bl); hi = Vector3.Max(hi, bh);
                 var g = new GpuSwarmCraft
                 {
                     W2C = w2c, C2W = c2w, Lo = new Vector4(bl, BitConverter.Int32BitsToSingle(parts.Count)), Hi = new Vector4(bh, (float)k),
                     Vel = new Vector4((st.V * (1 / c)).ToVector3(), (float)PlumePerBurn),
-                    Ch0 = new Vector4((float)cs.Ch.Charge, (float)cs.Ch.Burn, (float)cs.Ch.Pulse, (float)cs.Ch.Rcs), Ch1 = new Vector4((float)cs.Ch.Heat, (float)cs.Ch.Shell, 0, 0),
+                    Ch0 = new Vector4((float)cs.Ch.Charge, (float)cs.Ch.Burn, (float)cs.Ch.Pulse, (float)cs.Ch.Rcs),
+                    Ch1 = new Vector4((float)cs.Ch.Heat, (float)cs.Ch.Shell, 0, 0),
+                    Ch2 = new Vector4((float)trimCh.Extra(0), (float)trimCh.Extra(1), (float)trimCh.Extra(2), (float)trimCh.Extra(3)),
+                    Aux0 = new Vector4((float)shellCentre.X, (float)shellCentre.Y, (float)shellCentre.Z, 0),
                 };
-                var noz = new Vector4[5]; var axs = new Vector4[5];
-                for (var n = 0; n < 5; n++)
+                unsafe
                 {
-                    var so = a.Nozzles[n]; var m = pose[a.PartOfJoint(so.Joint)];
-                    noz[n] = new Vector4(Vector3.Transform(so.Local, m), 0); axs[n] = new Vector4(Vector3.Normalize(Vector3.TransformNormal(so.Axis, m)), 0);
+                    float* kp = g.Kick, np = g.Noz, ap = g.Axis;
+                    for (var ki = 0; ki < MaxNozzles; ki++) kp[ki] = kickValues[ki];
+                    for (var n = 0; n < a.Nozzles.Count; n++)
+                    {
+                        var so = a.Nozzles[n]; var m = pose[a.PartOfJoint(so.Joint)];
+                        var no = new Vector4(Vector3.Transform(so.Local, m), so.Radius);
+                        var ax = new Vector4(Vector3.Normalize(Vector3.TransformNormal(so.Axis, m)), so.Drive);
+                        for (var cc = 0; cc < 4; cc++) { np[n * 4 + cc] = no[cc]; ap[n * 4 + cc] = ax[cc]; }
+                    }
                 }
-                (g.N0, g.N1, g.N2, g.N3, g.N4) = (noz[0], noz[1], noz[2], noz[3], noz[4]); (g.A0, g.A1, g.A2, g.A3, g.A4) = (axs[0], axs[1], axs[2], axs[3], axs[4]);
                 crafts.Add(g);
                 for (var p = 0; p < a.Parts.Count; p++)
                 {
@@ -381,11 +445,11 @@ public static class SwarmPack
         }
         gpu.Crafts = [.. crafts]; gpu.Parts = [.. parts]; gpu.Nodes = [.. nodes]; gpu.Sprites = [.. ordered]; gpu.Track = [.. trackAll];
         ref var sc = ref gpu.Scene;
-        sc.N = crafts.Count + ordered.Count; sc.NMesh = crafts.Count; sc.NSprite = ordered.Count; sc.NMat = Math.Min(32, a.Materials.Count);
+        sc.N = crafts.Count + ordered.Count; sc.NMesh = crafts.Count; sc.NSprite = ordered.Count; sc.NMat = Math.Min(64, a.Materials.Count);
         sc.Sigma = (float)(SigmaPixels * pix); sc.PlumeJ0 = plumeJ0; sc.PaintL = paintL; sc.C = (float)c;
         sc.PlumeCol = new Vector4(Xenon, (float)PlumeRadius); sc.ShellCol = new Vector4(ShellColour, ShellBrightness);
         sc.Lo = new Vector4(crafts.Count > 0 ? lo : Vector3.Zero, 0); sc.Hi = new Vector4(crafts.Count > 0 ? hi : Vector3.Zero, 0);
-        sc.SpriteRoot = spriteRoot; sc.NPart = parts.Count; sc.Time = 0; sc.Shift = (float)shift;
+        sc.SpriteRoot = spriteRoot; sc.NPart = parts.Count; sc.PartsPerCraft = a.Parts.Count; sc.NNozzles = a.Nozzles.Count; sc.Time = 0; sc.Shift = (float)shift;
         for (var i = 0; i < sc.NMat; i++)
         {
             var m = a.Materials[i];

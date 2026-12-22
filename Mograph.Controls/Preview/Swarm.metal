@@ -16,16 +16,19 @@ struct SwarmScene {
     float4 plumeCol;                          // xenon (rgb); w: plume radius (m)
     float4 shellCol;                          // rgb; w: shell brightness per unit pulse (× paintL)
     float4 lo, hi;                            // the mesh craft's world box (rebased), for a quick reject
-    int spriteRoot, nPart, pad0, pad1;
+    int spriteRoot, nPart, partsPerCraft, nNozzles;
     float time, shift, pad2, pad3;
-    SwarmMat mats[32];
+    SwarmMat mats[64];
 };
 struct SwarmCraft {
     float4x4 w2c, c2w;                        // rebased world ↔ craft metres (z: nose)
     float4 lo, hi;                            // world box (rebased); lo.w: first part (int bits); hi.w: metres per unit
-    float4 vel;                               // coordinate velocity over c; w: plume length at full burn (m)
+    float4 vel;                               // coordinate velocity over c; w: plume length per unit drive (m)
     float4 ch0, ch1;                          // (charge, burn, pulse, rcs), (heat, shell m, 0, 0)
-    float4 noz[5], axis[5];                   // nozzles (craft metres, posed) and their exhaust directions
+    float4 ch2;                               // the asset's own extra channels (up to four)
+    float4 aux0;                              // the pulse shell's centre, craft metres (posed)
+    float4 kick[10];                          // per nozzle: the kickback trim's share (1 = the nominal share), 40 in all
+    float4 noz[40], axis[40];                   // nozzles (craft metres, posed; w: radius m) and their exhaust directions (w: drive)
 };
 struct SwarmPart { float4x4 l2c, c2l; float4 lo, hi; int node, tri, nTri, pad; };   // box in craft metres (posed)
 struct SwarmTri { float4 v0, e1, e2, n0, n1, n2; };                                   // bind-pose metres; v0.w: material
@@ -78,6 +81,15 @@ static bool swPartHit(SwarmPart P, float3 o, float3 d, float t0, thread float& t
 }
 
 /// A material's own glow (Ruling 14), in units of the sunlit white paint's radiance.
+static float swKick(SwarmCraft C, int i) { return C.kick[i >> 2][i & 3]; }
+
+static float swExtra(SwarmCraft C, int i) { return i == 6 ? C.ch2.x : i == 7 ? C.ch2.y : i == 8 ? C.ch2.z : i == 9 ? C.ch2.w : 0.f; }
+/// A socket's drive: the channel its axis names (2 burn, 10 rcs, 1 charge, 3 heat, 5 pulse, 6–9 the extras).
+static float swDrive(SwarmCraft C, int d) {
+    if (d == 2) return C.ch0.y; if (d == 10) return C.ch0.w; if (d == 1) return C.ch0.x; if (d == 3) return C.ch1.x;
+    if (d == 5) return C.ch0.z; if (d >= 6 && d <= 9) return swExtra(C, d); return 0.f;
+}
+
 static float3 swEmit(SwarmMat m, SwarmCraft C) {
     float charge = C.ch0.x, burn = C.ch0.y, pulse = C.ch0.z, heat = C.ch1.x;
     float k = 0.f;
@@ -87,6 +99,8 @@ static float3 swEmit(SwarmMat m, SwarmCraft C) {
     case 3: k = .6f * heat * heat; break;                         // radiators, petal insides: a dull red at full heat
     case 4: k = 8.f * burn + 1.5f * heat * heat; break;           // niobium bells
     case 5: k = 3.f * charge + 60.f * pulse; break;               // plate rims: charge, and the pulse's flash
+    case 6: case 7: case 8: case 9: k = 30.f * swExtra(C, m.drive.x); break;   // the asset's own channels (Keystone v2)
+    case 10: k = 30.f * C.ch0.w; break;                               // RCS puffs
     default: break;
     }
     return m.emit.rgb * k;
@@ -98,8 +112,12 @@ static float3 swEmit(SwarmMat m, SwarmCraft C) {
 /// thin, so the craft and the other plumes are seen through it.
 static float swPlumes(SwarmCraft C, float3 o, float3 d, float t0, float t1, constant SwarmScene& s) {
     float burn = C.ch0.y; if (burn < 1e-3f) return 0.f;
-    float L = C.vel.w * burn, R = s.plumeCol.w, rb = 3.f * R, acc = 0.f, dl = length(d);
-    for (int k = 0; k < 5; k++) {
+    float R0 = s.plumeCol.w, acc = 0.f, dl = length(d);
+    for (int k = 0; k < s.nNozzles; k++) {
+        float drive = swDrive(C, int(C.axis[k].w)) * swKick(C, k);
+        if (drive < 1e-3f) continue;
+        float R = C.noz[k].w, L = C.vel.w * drive * (R / R0);      // a socket's radius scales its plume (Ruling 14)
+        float rb = 3.f * R;
         float3 a = C.axis[k].xyz, p0 = C.noz[k].xyz;
         // the bounding cylinder about the axis: |(o + t d − p0) × a|² = rb²
         float3 w = o - p0; float3 dp = d - a * dot(d, a), wp = w - a * dot(w, a);
@@ -121,15 +139,15 @@ static float swPlumes(SwarmCraft C, float3 o, float3 d, float t0, float t1, cons
         }
         acc += sum / 32.f * (tb - ta) * dl;
     }
-    return acc * s.plumeJ0 * burn;
+    return acc * s.plumeJ0;
 }
 
-/// The pulse shell (Ruling 23): a thin emissive sphere of radius `shell` m about the emitter (craft (0, 0, 4.0) m), a
+/// The pulse shell (Ruling 23): a thin emissive sphere of radius `shell` m about the emitter (craft aux0), a
 /// faint rim that fades as it grows, (1 − r/46 m)², brighter towards its limb (1/|cos|, capped), at each crossing in [t0, t1).
 static float swShell(SwarmCraft C, float3 o, float3 d, float t0, float t1) {
     float rs = C.ch1.y; if (rs < .05f || rs >= 46.f) return 0.f;
     float fade = (1.f - rs / 46.f) * (1.f - rs / 46.f);
-    float3 w = o - float3(0.f, 0.f, 4.f); float A = dot(d, d), B = dot(w, d), Cc = dot(w, w) - rs * rs;
+    float3 w = o - C.aux0.xyz; float A = dot(d, d), B = dot(w, d), Cc = dot(w, w) - rs * rs;
     float disc = B * B - A * Cc; if (disc <= 0.f) return 0.f;
     float sq = sqrt(disc), acc = 0.f;
     for (int k = 0; k < 2; k++) {
@@ -170,7 +188,7 @@ static void swarmPiece(float3 a, float3 b, float lo, float hi, float Tp, float T
                 float3 o = (C.w2c * float4(a, 1.f)).xyz, dc = (C.w2c * float4(d, 0.f)).xyz;
                 int p0 = as_type<int>(C.lo.w);
                 float3 ic = 1.f / dc;
-                for (int pi = 0; pi < 43; pi++) {
+                for (int pi = 0; pi < s.partsPerCraft; pi++) {
                     SwarmPart P = S.part[p0 + pi];
                     if (!swSlab(o, ic, P.lo.xyz, P.hi.xyz, tlo, tbest, tn, tf)) continue;
                     float3 ol = (P.c2l * float4(o, 1.f)).xyz, dl = (P.c2l * float4(dc, 0.f)).xyz;

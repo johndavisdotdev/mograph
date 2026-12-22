@@ -97,7 +97,7 @@ public static class SwarmPlan
         while (total < l.Count) { var k = rnd.Next(wings.Length); if (wings[k] < MaxWing) { wings[k]++; total++; } else if (wings.All(x => x == MaxWing)) break; }
 
         var crafts = new List<Craft>(l.Count);
-        var minSep = MinSeparationSpans * 7 * l.CraftScale / 1000;   // km, proper
+        var minSep = MinSeparationSpans * l.CraftSpan / 2 * l.CraftScale / 1000;   // km, proper: three drawn half-spans
         var near = new List<D3>();                                    // the patch's craft so far (and the crew's), for the separation
         for (var ci = 0; ci < order.Count; ci++)
         {

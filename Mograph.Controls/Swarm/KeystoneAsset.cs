@@ -7,11 +7,13 @@ namespace Mograph.Controls.Swarm;
 /// (metres, z = nose), with its own tree. TriMaterial indexes <see cref="KeystoneAsset.Materials"/>.</summary>
 public sealed record KeystonePart(int Joint, string Name, Vector3[] Pos, Vector3[] Nrm, int[] Indices, int[] TriMaterial, Bvh Bvh);
 
-/// <summary>A nozzle: on a joint's part, where its exhaust leaves (bind-pose craft space, metres) and the way it goes.</summary>
-public readonly record struct Socket(int Joint, Vector3 Local, Vector3 Axis);
+/// <summary>A nozzle: on a joint's part, where its exhaust leaves (bind-pose craft space, metres) and the way it goes;
+/// its radius (m), its drive (2: burn, 6–9: the asset's extra channels) and that channel's name.</summary>
+public readonly record struct Socket(int Joint, Vector3 Local, Vector3 Axis, float Radius = .6f, int Drive = 2, string Channel = "burn", string Kind = "pod");
 
-/// <summary>What drives a material's own glow (Ruling 14).</summary>
-public enum EmitDrive { None = 0, Charge = 1, Burn = 2, Heat = 3, BurnHeat = 4, ChargePulse = 5 }
+/// <summary>What drives a material's own glow (Ruling 14): the six channels' effects, or (6–9) an extra channel of the
+/// asset's own (Keystone v2: spin, flywheel, …).</summary>
+public enum EmitDrive { None = 0, Charge = 1, Burn = 2, Heat = 3, BurnHeat = 4, ChargePulse = 5, Extra0 = 6, Extra1 = 7, Extra2 = 8, Extra3 = 9, Rcs = 10 }
 
 /// <summary>A craft material: the glb's flat PBR values, and which channel drives its emission.</summary>
 public sealed record SwarmMaterial(string Name, Vector3 Base, float Metallic, float Roughness, Vector3 Emit, EmitDrive Drive);
@@ -35,6 +37,10 @@ public sealed class KeystoneAsset
     public required KeystoneChannels Channels { get; init; }
     /// <summary>The joints' names, in the asset's (parent-first) order.</summary>
     public required IReadOnlyList<string> JointNames { get; init; }
+    /// <summary>The craft's posed bind-space bounds (metres) and its longest extent (Ruling 11: the LOD span).</summary>
+    public required (Vector3 Min, Vector3 Max) Bounds { get; init; }
+    public required float SpanMetres { get; init; }
+    public required float ShellMetres { get; init; }
     MeshAsset _mesh = null!;
     int[] _partOfJoint = [];
 
@@ -55,7 +61,8 @@ public sealed class KeystoneAsset
             return best;
         }
         var matNames = mesh.Submeshes.Select(s => s.Material).Distinct().ToList();
-        var materials = matNames.Select(n => MaterialOf(n, mesh.Submeshes.First(s => s.Material == n))).ToList();
+        if (matNames.Count > 64) throw new InvalidDataException($"keystone.glb has {matNames.Count} materials; the engine takes up to 64");
+        var materials = matNames.Select(n => MaterialOf(n, mesh.Submeshes.First(s => s.Material == n), channels.ExtraNames)).ToList();
         var byJoint = new SortedDictionary<int, List<int>>();
         for (var t = 0; t < mesh.TriangleCount; t++)
         {
@@ -88,9 +95,13 @@ public sealed class KeystoneAsset
             partOf[joint] = parts.Count;
             parts.Add(new KeystonePart(joint, mesh.Joints[joint].Name, p, [.. nrm], idx, tm, Bvh.Build(p, idx)));
         }
-        if (parts.Count != 43) throw new InvalidDataException($"keystone.glb has {parts.Count} skinned parts, not 43");
+        if (parts.Count == 0) throw new InvalidDataException("keystone.glb has no skinned parts");
+        var bmin = new Vector3(float.MaxValue); var bmax = new Vector3(float.MinValue);
+        foreach (var p in parts) foreach (var v in p.Pos) { bmin = Vector3.Min(bmin, v); bmax = Vector3.Max(bmax, v); }
+        var ext = bmax - bmin;
+        var span = MathF.Max(ext.X, MathF.Max(ext.Y, ext.Z));
 
-        // nozzles: on the engine gimbal and the four wrists, the hot throat's centre; the axis from the part's middle
+        // nozzles: the channels file's sockets when it lists them (Keystone v2), else v1's joint names, the hot throat's centre; the axis from the part's middle
         // through it; the exit as far along the axis as the part reaches
         Socket Nozzle(string joint)
         {
@@ -106,32 +117,94 @@ public sealed class KeystoneAsset
             foreach (var v in part.Pos) { lo = Vector3.Min(lo, v); hi = Vector3.Max(hi, v); }
             var axis = Vector3.Normalize(throat - (lo + hi) / 2);
             var reach = part.Pos.Max(v => Vector3.Dot(v - throat, axis));
-            return new Socket(j, throat + axis * MathF.Max(reach, 0), axis);
+            return new Socket(j, throat + axis * MathF.Max(reach, 0), axis, .6f, 2, "burn", joint == "engine_gimbal" ? "main" : "pod");
         }
-        var nozzles = new[] { "engine_gimbal", "wrist_1", "wrist_2", "wrist_3", "wrist_4" }.Select(Nozzle).ToList();
+        var nozzles = new List<Socket>();
+        if (channels.Sockets.Count > 0)
+        {
+            foreach (var sp in channels.Sockets)
+            {
+                var j = mesh.Joints.FindIndex(x => x.Name == sp.Joint);
+                if (j < 0) throw new InvalidDataException($"the channels' socket “{sp.Name}” names joint {sp.Joint}, which keystone.glb does not have");
+                if (!Matrix4x4.Invert(mesh.Joints[j].InverseBind, out var jointToBind))
+                    throw new InvalidDataException($"joint {sp.Joint}'s inverse bind cannot be inverted");
+                // joint space (glTF axes) → bind space → craft space (the half turn)
+                var local = Vector3.Transform(sp.Local, jointToBind * Flip);
+                var axis = Vector3.TransformNormal(sp.Axis, jointToBind * Flip);
+                var drive = 2;
+                var ci = channels.ExtraNames.ToList().IndexOf(sp.Channel);
+                if (sp.Channel is "charge") drive = 1; else if (sp.Channel is "burn") drive = 2; else if (sp.Channel is "pulse") drive = 5; else if (sp.Channel is "rcs") drive = 10; else if (ci >= 0) drive = 6 + ci;
+                nozzles.Add(new Socket(j, local, axis.LengthSquared() > 0 ? Vector3.Normalize(axis) : -Vector3.UnitZ, (float)sp.RadiusM, drive, sp.Channel, sp.Kind));
+            }
+        }
+        else nozzles.AddRange(new[] { "engine_gimbal", "wrist_1", "wrist_2", "wrist_3", "wrist_4" }.Select(Nozzle));
         return new KeystoneAsset
         {
             Parts = parts, Materials = materials, Clips = [.. mesh.Clips.Select(c => c.Name)], Nozzles = nozzles, Channels = channels,
-            JointNames = [.. mesh.Joints.Select(j => j.Name)], _mesh = mesh, _partOfJoint = partOf,
+            JointNames = [.. mesh.Joints.Select(j => j.Name)], Bounds = (bmin, bmax), SpanMetres = span, ShellMetres = (float)channels.ShellMax,
+            _mesh = mesh, _partOfJoint = partOf,
         };
     }
 
     /// <summary>Ruling 14: the glowing materials and what drives them; colours are the glb's emissive factors.</summary>
-    static SwarmMaterial MaterialOf(string name, SubMesh s)
+    static SwarmMaterial MaterialOf(string name, SubMesh s, IReadOnlyList<string> extras)
     {
-        var drive = name switch
+        // a channel tag (Keystone v2): in the material's name (emit:heat) or its extras (emit = heat, or emit:heat = true)
+        var tag = "";
+        // v2 names its exports ks_<name>__emit-heat; v1's contract also allows emit:charge
+        var marker = name.IndexOf("emit:", StringComparison.OrdinalIgnoreCase); var skip = 5;
+        if (marker < 0) { marker = name.IndexOf("emit-", StringComparison.OrdinalIgnoreCase); skip = 5; }
+        if (marker >= 0) tag = name[(marker + skip)..].TrimStart('_', '-', ' ').Split(' ', '_', '.', ',')[0].Trim().ToLowerInvariant();
+        foreach (var (k, v) in s.Extras)
         {
-            "ks_coil_glow" => EmitDrive.Charge,
-            "ks_plate_rim" => EmitDrive.ChargePulse,
-            "ks_hot_throat" => EmitDrive.Burn,
-            "ks_niobium" => EmitDrive.BurnHeat,
-            "ks_radiator" or "ks_petal_inner" => EmitDrive.Heat,
-            _ => EmitDrive.None,
+            if (k.Equals("emit", StringComparison.OrdinalIgnoreCase) || k.Equals("channel", StringComparison.OrdinalIgnoreCase)) tag = v.Trim().ToLowerInvariant();
+            if (k.StartsWith("emit:", StringComparison.OrdinalIgnoreCase) && v != "false") tag = k[5..].ToLowerInvariant();
+        }
+        var drive = tag switch
+        {
+            "charge" => EmitDrive.Charge, "burn" => EmitDrive.Burn, "heat" => EmitDrive.Heat, "pulse" => EmitDrive.ChargePulse, "rcs" => EmitDrive.Rcs,
+            _ => extras.ToList().IndexOf(tag) is var i and >= 0 ? (EmitDrive)(6 + i) : EmitDrive.None,
         };
+        if (drive == EmitDrive.None && tag == "")
+            drive = name switch
+            {
+                "ks_coil_glow" => EmitDrive.Charge,
+                "ks_plate_rim" => EmitDrive.ChargePulse,
+                "ks_hot_throat" => EmitDrive.Burn,
+                "ks_niobium" => EmitDrive.BurnHeat,
+                "ks_radiator" or "ks_petal_inner" => EmitDrive.Heat,
+                _ => EmitDrive.None,
+            };
         var emit = s.Emission;
         if (name == "ks_petal_inner") emit = new Vector3(.8f, .1f, 0);   // the blackbody of the radiators' temperature
         return new SwarmMaterial(name, s.BaseColor, s.Metallic, s.Roughness, drive == EmitDrive.None ? Vector3.Zero : emit, drive);
     }
+
+    /// <summary>For tests and benchmarks: an asset of <paramref name="parts"/> rigid parts (one triangle set each, shared),
+    /// <paramref name="materials"/> materials and v1's clips and channels; its parts are at identity pose.</summary>
+    internal static KeystoneAsset Synthetic(int parts, int trisPerPart, int materials, int joints = 0)
+    {
+        var basis = Load(Path.Combine(KeystoneV1Dir, "keystone.glb"), Path.Combine(KeystoneV1Dir, "keystone_channels.json"));
+        var pos = new Vector3[trisPerPart + 2]; var idx = new int[trisPerPart * 3]; var nrm = new Vector3[pos.Length];
+        for (var i = 0; i < pos.Length; i++) { pos[i] = new Vector3(i % 17 * .1f, i / 17 % 13 * .1f, i / 221 % 11 * .1f); nrm[i] = Vector3.UnitZ; }
+        for (var t = 0; t < trisPerPart; t++) { idx[t * 3] = t % pos.Length; idx[t * 3 + 1] = (t + 1) % pos.Length; idx[t * 3 + 2] = (t + 2) % pos.Length; }
+        var bvh = Bvh.Build(pos, idx);
+        var partOf = Enumerable.Repeat(-1, Math.Max(joints, parts + 4)).ToArray();
+        var ps = new List<KeystonePart>();
+        for (var j = 0; j < parts; j++) { partOf[j] = j; ps.Add(new KeystonePart(j, $"part{j}", pos, nrm, idx, new int[trisPerPart], bvh)); }
+        var mats = Enumerable.Range(0, materials).Select(i => new SwarmMaterial($"m{i}", Vector3.One, 0, .5f, Vector3.Zero, EmitDrive.None)).ToList();
+        var mesh = new MeshAsset { Name = "synthetic" };
+        for (var j = 0; j < partOf.Length; j++) mesh.Joints.Add(new Joint { Name = j < parts ? $"joint{j}" : $"extra{j}", Rest = Matrix4x4.Identity });
+        mesh.Clips.Add(new AnimationClip { Name = ClipSchedule.Brace });
+        return new KeystoneAsset
+        {
+            Parts = ps, Materials = mats, Clips = [ClipSchedule.Brace], Channels = basis.Channels,
+            Nozzles = [.. basis.Nozzles.Select(n => n with { Joint = Math.Min(n.Joint, parts - 1) })],
+            JointNames = [.. mesh.Joints.Select(j => j.Name)], Bounds = (new Vector3(-1), new Vector3(1)), SpanMetres = 200, ShellMetres = 90,
+            _mesh = mesh, _partOfJoint = partOf,
+        };
+    }
+    internal static string KeystoneV1Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Movies", "Mograph", "gargantua", "assets", "keystone");
 
     /// <summary>Per part, its bind-to-posed transform in craft space (row vectors: p_posed = p_bind · M) for a clip at a
     /// clip time (a looped clip wraps, one that does not holds its ends).</summary>

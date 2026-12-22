@@ -110,7 +110,7 @@ public sealed class SwarmTracks
     /// acceleration (units/s², world) at a film time.
     /// </summary>
     public static SwarmTracks LoadOrRun(SceneSimulation sim, IReadOnlyList<Craft> crafts, SwarmWindow win, Func<int, double, D3>? thrust,
-        string? cacheDir, string inputs, IProgress<double>? progress = null)
+        string? cacheDir, string inputs, IProgress<double>? progress = null, double craftRadiusMetres = 7)
     {
         var station = crafts.Select(c => c.Station).ToArray();
         var t0 = Math.Floor(win.TFree * Rate) / Rate;        // on the scene's sample grid
@@ -170,7 +170,7 @@ public sealed class SwarmTracks
             var list = new List<DynamicBody>(massive);
             for (var k = lo; k < hi; k++)
             {
-                var ci = k; var r = Math.Max(1e-12, 7.0 / 847_500);   // a craft's half-span, metres → units
+                var ci = k; var r = Math.Max(1e-12, craftRadiusMetres / 847_500);   // a craft's half-span, metres → units
                 list.Add(new DynamicBody
                 {
                     Id = $"craft{ci}", Name = $"craft {ci}", Free = true, X0 = station[ci], V0 = default, EndsAtHorizon = true,

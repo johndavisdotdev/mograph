@@ -225,7 +225,7 @@ SWARM_CAM_M = 45.0                       # (Ruling 17, superseded by Ruling 39) 
 SWARM_WIDE_FOV = 90.0                    # degrees (vertical; 106° across at 4:3)
 SWARM_BACK_KM = 16.0                     # proper km from the station across the sphere, towards the star (the crews lit)
 SWARM_CAM_H_KM = 6.0                     # proper height above mid-throat (the crews are at 0.3–5 km)
-SWARM_PATCH_CREWS, SWARM_PATCH_KM, SWARM_CRAFT_SCALE = 80, 12.0, 15.0
+SWARM_PATCH_CREWS, SWARM_PATCH_KM, SWARM_CRAFT_SCALE, SWARM_CRAFT_SPAN = 80, 12.0, 15.0, 14.0
 SWARM_CAM_OFF = 30.0                     # degrees off the hero's axis (its nose, radial), towards the star
 SWARM_HERO_X = 0.40                      # the hero at this fraction of the width from the left (centred-left)
 SLOW_SPEED, SLOW_PAD, SLOW_CAP, SLOW_EASE = 1 / 40.0, 0.2, 1.0, 0.1   # Ruling 16
@@ -987,7 +987,8 @@ def stage_cameras(w, P, m, misses):
                            "params": {"opacity": 1.0, "count": 3000, "crews": 460, "seed": 15,
                                       "hx": R6(sw["station"][0], 9), "hy": R6(sw["station"][1], 9), "hz": R6(sw["station"][2], 9),
                                       "arrive": tl["arrive"], "collapse": tl["collapse"], "free": R6(tl["enterA"] - 1), "freeTo": R6(tl["flat"] + 2),
-                                      "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM}})
+                                      "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM,
+                                      "craftSpan": SWARM_CRAFT_SPAN}})
     proj["camera"] = legacy
     write_json(PROJECT, proj)
 

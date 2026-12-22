@@ -66,6 +66,7 @@ internal static class GltfReader
                 for (var c = 0; c < comps; c++)
                 {
                     var o = start + i * stride + c * size;
+                    if (o + size > buf.Length) throw new InvalidDataException($"accessor {index} reads past its buffer ({o + size} of {buf.Length} bytes): the file is damaged or an accessor is too large");
                     result[i * comps + c] = ct switch
                     {
                         5126 => BitConverter.ToSingle(buf, o),
@@ -282,6 +283,9 @@ internal static class GltfReader
         }
         if (tex(pbr?["metallicRoughnessTexture"]) is var mr and >= 0) { s.RoughnessMap = new TexSlot(mr, 1); s.MetallicMap = new TexSlot(mr, 2); }
         if (tex(m["emissiveTexture"]) is var et and >= 0) s.EmissionMap = new TexSlot(et, TexSlot.Rgb);
+        if (m["extras"] is JsonObject ex)
+            foreach (var (k, v) in ex)
+                if (v is JsonValue jv) s.Extras[k] = jv.TryGetValue<string>(out var sv) ? sv : jv.ToJsonString();
         s.Metallic = (float?)pbr?["metallicFactor"] ?? 1;
         s.Roughness = (float?)pbr?["roughnessFactor"] ?? 1;
         if (m["emissiveFactor"] is JsonArray e)
