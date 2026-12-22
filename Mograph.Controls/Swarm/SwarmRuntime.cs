@@ -43,7 +43,9 @@ public sealed class SwarmRuntime
                 if ((string?)curves[i]?["id"] is { } id && (id.StartsWith("cam.", StringComparison.Ordinal) || id == "exposure" || id.StartsWith("exposure.", StringComparison.Ordinal))) curves.RemoveAt(i);
         var sb = new StringBuilder();
         sb.Append(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(p.ToJsonString())))).Append('|').Append(PhysicsVersion);
-        foreach (var q in l.Params()) sb.Append('|').Append(q.Id).Append('=').Append(q.Get().ToString("R"));
+        // craftSpan = 14 is v1's own span: the crews and the craft radius are then what the layer had before that parameter
+        // existed, so an older cache key stays valid for v1 (Keystone v2 sets 211 and keys anew)
+        foreach (var q in l.Params()) { if (q.Id == "craftSpan" && Math.Abs(l.CraftSpan - 14) < 1e-9) continue; sb.Append('|').Append(q.Id).Append('=').Append(q.Get().ToString("R")); }
         return sb.ToString();
     }
 

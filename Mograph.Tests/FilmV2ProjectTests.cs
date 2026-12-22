@@ -785,7 +785,7 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
         // crews (Ruling 2 amended: 80 crews within 12 km of the station); most of the patch's craft in frame in the calm
         Open();
         var l = SwarmL; var t = Timeline("arrive") + 10;
-        Assert.Equal(80, l.PatchCrews); Assert.True(l.CraftScale > 1);
+        Assert.Equal(80, l.PatchCrews); Assert.InRange(l.CraftScale * l.CraftSpan, 150, 300);
         var w0 = Mograph.Controls.Swarm.SwarmRuntime.Worm(F.Sim, l)(l.FreeFrom);
         var crafts = Mograph.Controls.Swarm.SwarmPlan.Build(l, w0, new D3(l.HeroX, l.HeroY, l.HeroZ));
         var c = Cam("swarm", t); var o = P(c.Position); var st = new D3(l.HeroX, l.HeroY, l.HeroZ);

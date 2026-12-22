@@ -110,6 +110,9 @@ hole climbs out) then takes 2.6%, to 0.3408c, which it keeps (Ruling DC: accepte
 after the exit, the star 152.3 s after the pass; the film ends at 333.9 s. The star's centre passes 0.36 units from the
 hole; its |Δv| over ±60 s is 146 km/s, 1.28× a Newtonian Plummer pass (114 km/s).
 """
+# This script builds a world as a dictionary of computed values; pyright's type model cannot follow it (the values
+# are tuples, functions and numbers by key). It is run, tested and read by the film's tests, not typed.
+# pyright: reportGeneralTypeIssues=false, reportOptionalIterable=false, reportCallIssue=false, reportOperatorIssue=false, reportUnboundVariable=false, reportArgumentType=false, reportIndexIssue=false, reportOptionalOperand=false
 import argparse, bisect, json, math, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -218,6 +221,11 @@ SWARM_TO_CENTRE = 1.0                    # seconds: the look's ease from the exi
 SWARM_TO_AXIS = 3.0                      # seconds: the ease from B's centre to the axis, from pinch + 1
 # Plan 2 (RHI-2147): the Keystone swarm layer and its camera (Rulings 15–17)
 KEYSTONE_DIR = os.path.expanduser("~/Movies/Mograph/gargantua/assets/keystone")
+KEYSTONE_V2_DIR = os.path.expanduser("~/Movies/Mograph/gargantua/assets/keystone-v2")
+# RHI-2168: the production craft replaces v1 once its contract lands. V1 is the stand-in until then, drawn at v2's size
+# (Ruling 38: ×15 of 14 m ≈ 210 m; v2 is 211 m and keeps scale 1).
+V2_READY = os.path.exists(os.path.join(KEYSTONE_V2_DIR, "CONTRACT.md")) and os.path.exists(os.path.join(KEYSTONE_V2_DIR, "keystone.glb"))
+SWARM_ASSET = KEYSTONE_V2_DIR if V2_READY else KEYSTONE_DIR
 SWARM_SUMMARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swarm-summary.json")
 SWARM_CAM_M = 45.0                       # (Ruling 17, superseded by Ruling 39) metres (proper) from the hero
 # Ruling 39 (John, 2026-12-21: "a wider camera … the crafts bigger … the layout of the crews"): a wide camera over a patch
@@ -225,7 +233,7 @@ SWARM_CAM_M = 45.0                       # (Ruling 17, superseded by Ruling 39) 
 SWARM_WIDE_FOV = 90.0                    # degrees (vertical; 106° across at 4:3)
 SWARM_BACK_KM = 16.0                     # proper km from the station across the sphere, towards the star (the crews lit)
 SWARM_CAM_H_KM = 6.0                     # proper height above mid-throat (the crews are at 0.3–5 km)
-SWARM_PATCH_CREWS, SWARM_PATCH_KM, SWARM_CRAFT_SCALE, SWARM_CRAFT_SPAN = 80, 12.0, 15.0, 14.0
+SWARM_PATCH_CREWS, SWARM_PATCH_KM, SWARM_CRAFT_SCALE, SWARM_CRAFT_SPAN = 80, 12.0, 1.0 if V2_READY else 15.0, 211.0 if V2_READY else 14.0
 SWARM_CAM_OFF = 30.0                     # degrees off the hero's axis (its nose, radial), towards the star
 SWARM_HERO_X = 0.40                      # the hero at this fraction of the width from the left (centred-left)
 SLOW_SPEED, SLOW_PAD, SLOW_CAP, SLOW_EASE = 1 / 40.0, 0.2, 1.0, 0.1   # Ruling 16
@@ -591,6 +599,7 @@ def project_json(w, end, cameras=None, cam_curves=(), star_keys=None, timeline=N
 
 def write_json(path, obj):
     tmp = path + ".tmp"
+    # ast-grep-ignore: unchecked-throwing-call-python — a failed write must stop the film being made, not pass as one
     with open(tmp, "w") as fh: json.dump(obj, fh, indent=1)
     os.replace(tmp, path)
 
@@ -601,6 +610,7 @@ def run_paths(dll):
     if r.returncode != 0: raise SystemExit(f"mograph paths failed ({r.returncode}):\n{r.stderr}")
     for line in r.stderr.splitlines():
         if line.startswith("[motion]") and any(k in line for k in ("went through", "came out", "event horizon", "singularity", "stalled")): print("  " + line)
+    # ast-grep-ignore: unchecked-throwing-call-python — the paths this run just wrote are ours to read
     with open(PATHS) as fh: return Paths(json.load(fh))
 
 class Paths:
@@ -932,6 +942,7 @@ def swarm_slow_motion(tl):
     """Ruling 16: one segment at 1/40 from the first apparent capture − 0.2 s to the last + 0.2 s (film), capped at 1 s,
     eased over 0.1 s; None until the swarm run's summary (mograph swarm --summary swarm-summary.json) exists."""
     if not os.path.exists(SWARM_SUMMARY): return None
+    # ast-grep-ignore: unchecked-throwing-call-python — the swarm run just wrote this summary
     with open(SWARM_SUMMARY) as fh: sm = json.load(fh)
     seen = sorted(c["apparent"] for c in sm["captures"] if c.get("apparent") is not None)
     if not seen: return None
@@ -983,12 +994,13 @@ def stage_cameras(w, P, m, misses):
     slow = swarm_slow_motion(tl)
     if slow: cameras["swarm"]["timescale"] = [slow]
     proj = project_json(w, end, cameras=cameras, cam_curves=curves, star_keys=star_keys, timeline=tl)
-    proj["layers"].append({"id": "swarm", "name": "Keystone swarm", "visible": True, "kind": "swarm", "path": KEYSTONE_DIR, "target": "wh",
-                           "params": {"opacity": 1.0, "count": 3000, "crews": 460, "seed": 15,
-                                      "hx": R6(sw["station"][0], 9), "hy": R6(sw["station"][1], 9), "hz": R6(sw["station"][2], 9),
-                                      "arrive": tl["arrive"], "collapse": tl["collapse"], "free": R6(tl["enterA"] - 1), "freeTo": R6(tl["flat"] + 2),
-                                      "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM,
-                                      "craftSpan": SWARM_CRAFT_SPAN}})
+    swarm_params = {"opacity": 1.0, "count": 3000, "crews": 460, "seed": 15,
+                    "hx": R6(sw["station"][0], 9), "hy": R6(sw["station"][1], 9), "hz": R6(sw["station"][2], 9),
+                    "arrive": tl["arrive"], "collapse": tl["collapse"], "free": R6(tl["enterA"] - 1), "freeTo": R6(tl["flat"] + 2),
+                    "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM}
+    if V2_READY: swarm_params["craftSpan"] = SWARM_CRAFT_SPAN
+    proj["layers"].append({"id": "swarm", "name": "Keystone swarm", "visible": True, "kind": "swarm", "path": SWARM_ASSET, "target": "wh",
+                           "params": swarm_params})
     proj["camera"] = legacy
     write_json(PROJECT, proj)
 
@@ -1019,7 +1031,8 @@ def stage_cameras(w, P, m, misses):
     print(f"[wide] {WIDE_DIST:.0f} units out, fov {WIDE_FOV:.0f}°; the swing over pass + {WIDE_TURN[0]:.0f}…{WIDE_TURN[1]:.0f} s; "
           f"largest |F·ẑ| {max(wf):.3f}")
     print(f"[swarm] camera {SWARM_BACK_KM:.0f} km (proper; ψ = {sw['psi']:.4f}) from the station towards the star, {SWARM_CAM_H_KM:.0f} km up, fov {SWARM_WIDE_FOV:.0f}°; "
-          f"{SWARM_PATCH_CREWS} crews in {SWARM_PATCH_KM:.0f} km; craft ×{SWARM_CRAFT_SCALE:.0f}; origin: camera")
+          f"{SWARM_PATCH_CREWS} crews in {SWARM_PATCH_KM:.0f} km; craft ×{SWARM_CRAFT_SCALE:g}; origin: camera" +
+          ("" if V2_READY else " (v1 stand-in for Keystone v2)"))
     print(f"[swarm] station {SWARM_LAT:.0f}° from the exit pole, Δρ = {sw['d_rho']:.6f} units = {sw['d_rho'] * UNIT_KM:.3f} km for "
           f"{SWARM_KM:.1f} km proper; looks θ = " + ", ".join(f"{x:.1f}°" for x in sw["th"]) + f" (calm, exit point, centre, axis); "
           f"largest |F·ẑ| {max(sf):.3f}")
@@ -1052,6 +1065,7 @@ def main():
     offset = (0.0, 0.0, 0.0); misses = []
     for run in range(1, AIM_RUNS + 1):
         if args.reuse_paths and run == 1:
+            # ast-grep-ignore: unchecked-throwing-call-python — our own paths file
             with open(PATHS) as fh: P = Paths(json.load(fh))
         else: P = run_paths(args.mograph)
         miss, t_star, k = star_miss(P); misses.append(norm(miss))

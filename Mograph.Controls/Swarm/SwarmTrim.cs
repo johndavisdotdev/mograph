@@ -165,7 +165,7 @@ public static class SwarmTrim
     public static List<TrimArm> Arms(KeystoneAsset a, Matrix4x4[] pose)
     {
         var arms = new List<TrimArm>();
-        foreach (var so in a.Nozzles.Where(s => s.Kind is "pod" or "rcs"))
+        foreach (var so in a.Nozzles.Where(s => s.Kind == "pod"))
         {
             var m = pose[a.PartOfJoint(so.Joint)];
             arms.Add(new TrimArm(D3.From(Vector3.Transform(so.Local, m)), D3.From(-Vector3.Normalize(Vector3.TransformNormal(so.Axis, m)))));
