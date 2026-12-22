@@ -87,7 +87,7 @@ static float swExtra(SwarmCraft C, int i) { return i == 6 ? C.ch2.x : i == 7 ? C
 /// A socket's drive: the channel its axis names (2 burn, 10 rcs, 1 charge, 3 heat, 5 pulse, 6–9 the extras).
 static float swDrive(SwarmCraft C, int d) {
     if (d == 2) return C.ch0.y; if (d == 10) return C.ch0.w; if (d == 1) return C.ch0.x; if (d == 3) return C.ch1.x;
-    if (d == 5) return C.ch0.z; if (d >= 6 && d <= 9) return swExtra(C, d); return 0.f;
+    if (d == 5) return C.ch0.z; if (d >= 6 && d <= 9) return 2.f * swExtra(C, d); return 0.f;   // kick channels: 0.5 is the nominal share
 }
 
 static float3 swEmit(SwarmMat m, SwarmCraft C) {

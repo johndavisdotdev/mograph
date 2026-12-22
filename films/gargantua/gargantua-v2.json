@@ -188,7 +188,7 @@
    "name": "Keystone swarm",
    "visible": true,
    "kind": "swarm",
-   "path": "/Users/john/Movies/Mograph/gargantua/assets/keystone",
+   "path": "/Users/john/Movies/Mograph/gargantua/assets/keystone-v2",
    "target": "wh",
    "params": {
     "opacity": 1.0,
@@ -202,9 +202,10 @@
     "collapse": 95.726871,
     "free": 93.957776,
     "freeTo": 100.326871,
-    "craftScale": 15.0,
+    "craftScale": 1.0,
     "patchCrews": 80,
-    "patchKm": 12.0
+    "patchKm": 12.0,
+    "craftSpan": 211.0
    }
   }
  ],
@@ -815303,8 +815304,8 @@
    "origin": "camera",
    "timescale": [
     {
-     "from": 94.592413,
-     "to": 95.592413,
+     "from": 94.59242,
+     "to": 95.59242,
      "speed": 0.025,
      "ease": 0.1
     }

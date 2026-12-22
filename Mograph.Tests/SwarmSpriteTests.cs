@@ -85,7 +85,7 @@ public class SwarmSpriteTests(ITestOutputHelper log)
         // the mesh against the sprite at the same distance. Both fall as 1/D², so the comparison holds at the switch
         // distance (14 m over half a pixel, 5.8 km at 320×240); it is made at 60 m, where the mesh's 1.2 m plumes are
         // resolved (supersampled 4×: at 5.8 km they are a tenth of a pixel and a pixel-centre sample cannot measure them)
-        const int w = 320, h = 240; const double km = .06;
+        const int w = 320, h = 240; const double km = .06;   // ForceMesh: the comparison is not the LOD switch itself
         foreach (var (name, k, side) in new[] { ("brace", Bracing, false), ("brace", Bracing, true), ("idle", new SwarmTimeline(1e5, 1e6), true) })
         {
             SwarmScenes.Setup S()
@@ -120,6 +120,23 @@ public class SwarmSpriteTests(ITestOutputHelper log)
         log.WriteLine($"centroid ({got.X:0.00}, {got.Y:0.00}); retarded ({want.X:0.00}, {want.Y:0.00}); now ({now.X:0.00}, {now.Y:0.00})");
         Assert.InRange(got.X, want.X - 1, want.X + 1); Assert.InRange(got.Y, want.Y - 1, want.Y + 1);
         Assert.True(Math.Abs(now.X - want.X) > 5, "the light time moves it visibly");
+    }
+
+    [Fact]
+    public async Task Sprite_BeforeItsDynamicsWindow_IsStillDrawn()
+    {
+        // a craft holding its station before t_free (as every craft does in the calm): the window starts at the frame,
+        // not at t_free (regression: it used to be dropped)
+        var st = At(3000);
+        st.Scene.Swarm = new SwarmRuntime
+        {
+            Layer = st.Rt.Layer, Asset = st.Rt.Asset,
+            Crafts = st.Rt.Crafts, Timeline = st.Rt.Timeline,
+            Tracks = SwarmTracks.FromFunction(st.Rt.Crafts, 50, 51, (i, _) => (st.Rt.Crafts[i].Station, default)),
+            WormAt = st.Rt.WormAt,
+        };
+        var f = await Flux(st, 160, 120, Expo(3000, 120));
+        Assert.True(f.Flux > 0, "a craft before its free window is drawn at its station");
     }
 
     [Fact]

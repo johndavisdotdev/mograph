@@ -9,7 +9,7 @@ public sealed record KeystonePart(int Joint, string Name, Vector3[] Pos, Vector3
 
 /// <summary>A nozzle: on a joint's part, where its exhaust leaves (bind-pose craft space, metres) and the way it goes;
 /// its radius (m), its drive (2: burn, 6–9: the asset's extra channels) and that channel's name.</summary>
-public readonly record struct Socket(int Joint, Vector3 Local, Vector3 Axis, float Radius = .6f, int Drive = 2, string Channel = "burn", string Kind = "pod");
+public readonly record struct Socket(int Joint, Vector3 Local, Vector3 Axis, float Radius = .6f, int Drive = 2, string Channel = "burn", string Kind = "pod", string Name = "", string ChannelT = "");
 
 /// <summary>What drives a material's own glow (Ruling 14): the six channels' effects, or (6–9) an extra channel of the
 /// asset's own (Keystone v2: spin, flywheel, …).</summary>
@@ -117,7 +117,7 @@ public sealed class KeystoneAsset
             foreach (var v in part.Pos) { lo = Vector3.Min(lo, v); hi = Vector3.Max(hi, v); }
             var axis = Vector3.Normalize(throat - (lo + hi) / 2);
             var reach = part.Pos.Max(v => Vector3.Dot(v - throat, axis));
-            return new Socket(j, throat + axis * MathF.Max(reach, 0), axis, .6f, 2, "burn", joint == "engine_gimbal" ? "main" : "pod");
+            return new Socket(j, throat + axis * MathF.Max(reach, 0), axis, .6f, 2, "burn", joint == "engine_gimbal" ? "main" : "pod", joint);
         }
         var nozzles = new List<Socket>();
         if (channels.Sockets.Count > 0)
@@ -134,7 +134,7 @@ public sealed class KeystoneAsset
                 var drive = 2;
                 var ci = channels.ExtraNames.ToList().IndexOf(sp.Channel);
                 if (sp.Channel is "charge") drive = 1; else if (sp.Channel is "burn") drive = 2; else if (sp.Channel is "pulse") drive = 5; else if (sp.Channel is "rcs") drive = 10; else if (ci >= 0) drive = 6 + ci;
-                nozzles.Add(new Socket(j, local, axis.LengthSquared() > 0 ? Vector3.Normalize(axis) : -Vector3.UnitZ, (float)sp.RadiusM, drive, sp.Channel, sp.Kind));
+                nozzles.Add(new Socket(j, local, axis.LengthSquared() > 0 ? Vector3.Normalize(axis) : -Vector3.UnitZ, (float)sp.RadiusM, drive, sp.Channel, sp.Kind, sp.Name, sp.ChannelT));
             }
         }
         else nozzles.AddRange(new[] { "engine_gimbal", "wrist_1", "wrist_2", "wrist_3", "wrist_4" }.Select(Nozzle));

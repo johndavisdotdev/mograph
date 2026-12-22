@@ -1,0 +1,554 @@
+{
+ "inFilm": 70.733333,
+ "outFilm": 73.73333333333333,
+ "inTake": 70.733333,
+ "outTake": 73.73333333333333,
+ "frames": 90,
+ "fps": 30,
+ "burstingMean": 350.1222222222222,
+ "readMean": 509.0,
+ "burstingMax": 390,
+ "readMax": 509,
+ "perFrame": [
+  {
+   "film": 70.733333,
+   "read": 509,
+   "bursting": 311,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.766667,
+   "read": 509,
+   "bursting": 316,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.8,
+   "read": 509,
+   "bursting": 320,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.833333,
+   "read": 509,
+   "bursting": 324,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.866667,
+   "read": 509,
+   "bursting": 325,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.9,
+   "read": 509,
+   "bursting": 327,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.933333,
+   "read": 509,
+   "bursting": 329,
+   "inFrame": 2195
+  },
+  {
+   "film": 70.966667,
+   "read": 509,
+   "bursting": 330,
+   "inFrame": 2195
+  },
+  {
+   "film": 71,
+   "read": 509,
+   "bursting": 330,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.033333,
+   "read": 509,
+   "bursting": 328,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.066667,
+   "read": 509,
+   "bursting": 324,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.1,
+   "read": 509,
+   "bursting": 332,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.133333,
+   "read": 509,
+   "bursting": 332,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.166667,
+   "read": 509,
+   "bursting": 330,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.2,
+   "read": 509,
+   "bursting": 330,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.233333,
+   "read": 509,
+   "bursting": 333,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.266667,
+   "read": 509,
+   "bursting": 335,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.3,
+   "read": 509,
+   "bursting": 337,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.333333,
+   "read": 509,
+   "bursting": 341,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.366667,
+   "read": 509,
+   "bursting": 344,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.4,
+   "read": 509,
+   "bursting": 344,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.433333,
+   "read": 509,
+   "bursting": 345,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.466667,
+   "read": 509,
+   "bursting": 348,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.5,
+   "read": 509,
+   "bursting": 347,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.533333,
+   "read": 509,
+   "bursting": 347,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.566667,
+   "read": 509,
+   "bursting": 348,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.6,
+   "read": 509,
+   "bursting": 352,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.633333,
+   "read": 509,
+   "bursting": 358,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.666667,
+   "read": 509,
+   "bursting": 364,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.7,
+   "read": 509,
+   "bursting": 377,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.733333,
+   "read": 509,
+   "bursting": 380,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.766667,
+   "read": 509,
+   "bursting": 386,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.8,
+   "read": 509,
+   "bursting": 390,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.833333,
+   "read": 509,
+   "bursting": 388,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.866667,
+   "read": 509,
+   "bursting": 389,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.9,
+   "read": 509,
+   "bursting": 386,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.933333,
+   "read": 509,
+   "bursting": 382,
+   "inFrame": 2195
+  },
+  {
+   "film": 71.966667,
+   "read": 509,
+   "bursting": 383,
+   "inFrame": 2195
+  },
+  {
+   "film": 72,
+   "read": 509,
+   "bursting": 384,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.033333,
+   "read": 509,
+   "bursting": 388,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.066667,
+   "read": 509,
+   "bursting": 390,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.1,
+   "read": 509,
+   "bursting": 386,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.133333,
+   "read": 509,
+   "bursting": 382,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.166667,
+   "read": 509,
+   "bursting": 382,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.2,
+   "read": 509,
+   "bursting": 384,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.233333,
+   "read": 509,
+   "bursting": 385,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.266667,
+   "read": 509,
+   "bursting": 384,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.3,
+   "read": 509,
+   "bursting": 381,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.333333,
+   "read": 509,
+   "bursting": 380,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.366667,
+   "read": 509,
+   "bursting": 378,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.4,
+   "read": 509,
+   "bursting": 376,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.433333,
+   "read": 509,
+   "bursting": 378,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.466667,
+   "read": 509,
+   "bursting": 377,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.5,
+   "read": 509,
+   "bursting": 375,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.533333,
+   "read": 509,
+   "bursting": 370,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.566667,
+   "read": 509,
+   "bursting": 368,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.6,
+   "read": 509,
+   "bursting": 362,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.633333,
+   "read": 509,
+   "bursting": 361,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.666667,
+   "read": 509,
+   "bursting": 357,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.7,
+   "read": 509,
+   "bursting": 355,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.733333,
+   "read": 509,
+   "bursting": 355,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.766667,
+   "read": 509,
+   "bursting": 357,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.8,
+   "read": 509,
+   "bursting": 360,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.833333,
+   "read": 509,
+   "bursting": 359,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.866667,
+   "read": 509,
+   "bursting": 358,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.9,
+   "read": 509,
+   "bursting": 357,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.933333,
+   "read": 509,
+   "bursting": 354,
+   "inFrame": 2195
+  },
+  {
+   "film": 72.966667,
+   "read": 509,
+   "bursting": 350,
+   "inFrame": 2195
+  },
+  {
+   "film": 73,
+   "read": 509,
+   "bursting": 351,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.033333,
+   "read": 509,
+   "bursting": 346,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.066667,
+   "read": 509,
+   "bursting": 341,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.1,
+   "read": 509,
+   "bursting": 338,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.133333,
+   "read": 509,
+   "bursting": 334,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.166667,
+   "read": 509,
+   "bursting": 333,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.2,
+   "read": 509,
+   "bursting": 332,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.233333,
+   "read": 509,
+   "bursting": 328,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.266667,
+   "read": 509,
+   "bursting": 325,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.3,
+   "read": 509,
+   "bursting": 323,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.333333,
+   "read": 509,
+   "bursting": 322,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.366667,
+   "read": 509,
+   "bursting": 323,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.4,
+   "read": 509,
+   "bursting": 324,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.433333,
+   "read": 509,
+   "bursting": 325,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.466667,
+   "read": 509,
+   "bursting": 326,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.5,
+   "read": 509,
+   "bursting": 323,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.533333,
+   "read": 509,
+   "bursting": 322,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.566667,
+   "read": 509,
+   "bursting": 319,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.6,
+   "read": 509,
+   "bursting": 317,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.633333,
+   "read": 509,
+   "bursting": 314,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.666667,
+   "read": 509,
+   "bursting": 312,
+   "inFrame": 2195
+  },
+  {
+   "film": 73.7,
+   "read": 509,
+   "bursting": 308,
+   "inFrame": 2195
+  }
+ ]
+}

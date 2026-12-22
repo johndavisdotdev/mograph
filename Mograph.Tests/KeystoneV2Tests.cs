@@ -190,8 +190,9 @@ public class KeystoneV2ScaleTests
 public class KeystoneV2ExportTests
 {
     static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Movies", "Mograph", "gargantua", "assets", "keystone-v2");
-    static KeystoneAsset? Load() => File.Exists(Path.Combine(Dir, "CONTRACT.md")) && File.Exists(Path.Combine(Dir, "keystone.glb"))
+    internal static KeystoneAsset? LoadForTest() => File.Exists(Path.Combine(Dir, "CONTRACT.md")) && File.Exists(Path.Combine(Dir, "keystone.glb"))
         ? KeystoneAsset.Load(Path.Combine(Dir, "keystone.glb"), Path.Combine(Dir, "keystone_channels.json")) : null;
+    static KeystoneAsset? Load() => LoadForTest();
 
     [Fact]
     public void V2Export_LoadsWithItsPartsMaterialsAndSockets()
@@ -217,5 +218,26 @@ public class KeystoneV2ExportTests
             var pose = a.PartPose(clip, a.Channels.Duration(clip) * .5);
             Assert.Equal(a.Parts.Count, pose.Length);
         }
+    }
+}
+
+/// <summary>The production v2 craft drawn by the kernel (GPU): 98 rigid parts, 39 sockets, the tagged materials and the
+/// pulse shell, at its own 211 m size. Skips until the contract is there.</summary>
+public class KeystoneV2RenderTests
+{
+    [Fact]
+    public async Task V2Export_DrawsInTheKernel()
+    {
+        if (KeystoneV2ExportTests.LoadForTest() is not { } a) return;
+        var k = new SwarmTimeline(Arrive: 7.8, Collapse: 1e6);   // brace 2.2 s: the pods burn
+        var st = SwarmScenes.Make([(new Vector3(1000, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1), default)], k, 10);
+        st.Scene.Swarm = new SwarmRuntime
+        {
+            Layer = new Mograph.Controls.Layers.SwarmLayer { Name = "Swarm", Arrive = 7.8, Collapse = 1e6, CraftScale = 1, CraftSpan = (float)a.SpanMetres },
+            Asset = a, Crafts = st.Rt.Crafts, Timeline = k, Tracks = st.Rt.Tracks, WormAt = st.Rt.WormAt,
+        };
+        var img = await SwarmScenes.Render(st.Scene, 640, 480);
+        var lit = 0; for (var i = 0; i < 640 * 480; i++) if (SwarmScenes.Lum(img.R[i], img.G[i], img.B[i]) > .02) lit++;
+        Assert.True(lit > 100, $"only {lit} lit pixels");
     }
 }

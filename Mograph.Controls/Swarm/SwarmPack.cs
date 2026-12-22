@@ -64,7 +64,10 @@ public sealed class SwarmGpu
 /// </summary>
 public static class SwarmPack
 {
-    public const double Span = 14, LodPixels = .5, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
+    /// <summary>Ruling 42: full multi-part meshes while a craft spans at least this many pixels; below it, the
+    /// flux-matched sprite. 0.5 px was the geometric switch (Ruling 11), but a 98-part, 1 M-triangle craft needs a
+    /// threshold that keeps a crew of hundreds interactive.</summary>
+    public const double LodPixels = 24, Span = 14, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
     /// <summary>Nozzles the GPU takes per craft (the Keystone contract: a main, its arm pods and any RCS); v2 has 39.</summary>
     public const int MaxNozzles = 40;
     public static readonly Vector3 Xenon = new(.45f, .55f, 1f), ShellColour = new(.62f, .5f, 1f);
@@ -240,7 +243,8 @@ public static class SwarmPack
         var plume = Vector3.Zero;
         foreach (var so in a.Nozzles)
         {
-            var drive = so.Drive > 5 ? ch.Extra(so.Drive - 6) : ch.Burn;
+            if (so.Name == "dock_service") continue;   // a docking marker, not a thruster (the v2 contract)
+            var drive = so.Drive > 5 ? (so.Channel.StartsWith("kick") ? 2 : 1) * ch.Extra(so.Drive - 6) : ch.Burn;
             var R = so.Radius; var L = PlumePerBurn * drive * (R / PlumeRadius);
             // ∫ j dV over this cone: j0 drive L ∫₀¹ e^{−3u} π R² (0.5 + u)² / 2 du (the Gaussian's cross-section is π r²/2)
             plume += Xenon * (float)(plumeJ0 * drive * L * Math.PI * R * R / 2 * ConeIntegral);
@@ -303,7 +307,7 @@ public static class SwarmPack
                     (float)(x.Z * k), (float)(y.Z * k), (float)(z.Z * k), 0, (float)tx, (float)ty, (float)tz, 1);
                 // the kickback trims (Ruling 40): the arms hold the craft against the pulse's recoil and the local tide
                 var kickValues = new float[MaxNozzles]; Array.Fill(kickValues, 1f); var trimCh = cs.Ch;
-                if (rt.TideAt is { } tideAt && a.Nozzles.Any(n => n.Kind is not "main" and not "emitter"))
+                if (rt.TideAt is { } tideAt && a.Nozzles.Any(n => n.Kind is not "main" and not "emitter" && n.Name != "dock_service"))
                 {
                     var arms = SwarmTrim.Arms(a, pose);
                     var (ext, tau) = tideAt(cr, tr0);
@@ -313,13 +317,15 @@ public static class SwarmPack
                     for (var ni = 0; ni < a.Nozzles.Count; ni++)
                     {
                         var so = a.Nozzles[ni];
-                        if (so.Kind is "main" or "emitter") { kickLocal[ni] = 1; continue; }
+                        if (so.Kind is not "pod" || so.Name == "dock_service") { kickLocal[ni] = 1; continue; }   // only the arms take kickback trims
                         var effort = trm.Thrust[ai] / Math.Max(nominal, 1e-9);
                         kickLocal[ni] = (float)Math.Clamp(effort, .2, 2.5);
-                        // per-arm timing: start a few tens of ms apart, scaled by effort (the clip re-sampled)
-                        if (Math.Abs(trm.StartOffset[ai]) > 1e-6)
+                        // per-arm timing: the asset's kickT phase where it has one (the v2 contract), else the trim's own
+                        var ct = a.Channels.ExtraNames.ToList().IndexOf(so.ChannelT);
+                        var offset = ct >= 0 ? (cs.Ch.Extra(ct) - .5) * .12 : trm.StartOffset[ai];
+                        if (Math.Abs(offset) > 1e-6)
                         {
-                            var off = ClipSchedule.At(cr, tr0 - trm.StartOffset[ai], rt.Timeline, ch).Ch;
+                            var off = ClipSchedule.At(cr, tr0 - offset, rt.Timeline, ch).Ch;
                             float Drv(ChannelState q) => so.Drive > 5 ? (float)q.Extra(so.Drive - 6) : (float)q.Burn;
                             var now = Drv(cs.Ch); if (now > 1e-4) kickLocal[ni] *= Math.Clamp(Drv(off) / now, 0, 3);
                         }
@@ -331,13 +337,13 @@ public static class SwarmPack
                     for (var ni = 0; ni < a.Nozzles.Count; ni++)
                     {
                         var so = a.Nozzles[ni];
-                        if (so.Kind is "main" or "emitter") continue;
+                        if (so.Kind is "main" or "emitter" || so.Name == "dock_service") continue;
                         var ci = a.Channels.ExtraNames.ToList().IndexOf(so.Channel);
-                        if (ci >= 0) { var v = kickLocal[ni]; if (ci == 0) e0 = v; else if (ci == 1) e1 = v; else if (ci == 2) e2 = v; else e3 = v; kickLocal[ni] = 1; }
+                        if (ci >= 0) { var v = .5 * kickLocal[ni]; if (ci == 0) e0 = v; else if (ci == 1) e1 = v; else if (ci == 2) e2 = v; else e3 = v; kickLocal[ni] = 1; }
                         ai++;
                     }
                     trimCh = new ChannelState(trimCh.Charge, trimCh.Burn, trimCh.Pulse, trimCh.Rcs, trimCh.Heat, trimCh.Shell, e0, e1, e2, e3);
-                    kickValues = kickLocal;
+                    Array.Copy(kickLocal, kickValues, kickLocal.Length);
                 }
                 var reach = Math.Max(a.SpanMetres, Math.Max(Math.Max(18, PlumePerBurn * cs.Ch.Burn + 9), cs.Ch.Shell + 6)) * s;
                 var bl = (X - new D3(reach, reach, reach)).ToVector3(); var bh = (X + new D3(reach, reach, reach)).ToVector3();
@@ -397,7 +403,9 @@ public static class SwarmPack
             var goneAt = tr.GoneAt(cr.Id) ?? double.MaxValue;
             var nearHole = holes?.Any(hm => (st.X - hm.C).Length < 60 * hm.M + .35 * c * (t - tr0 + Window)) ?? true;
             var window = nearHole || goneAt < tr0 + Window ? Window : .25;
-            var t1 = Math.Min(tr0 + .05, goneAt); var t0 = Math.Max(tr0 - window, tr.TFree);
+            var t1 = Math.Min(tr0 + .05, goneAt);
+            // before the dynamics window the craft holds its station: its window is the frame's own (a still sample)
+            var t0 = tr0 <= tr.TFree ? tr0 : Math.Max(tr0 - window, tr.TFree);
             if (t1 < t0) return null;
             // times are from the film time (the kernel's ray times are), so float keeps them to a microsecond
             Vector4[] track; var info = new Vector4(0, 1, (float)(t0 - t), SwarmTracks.Rate);
