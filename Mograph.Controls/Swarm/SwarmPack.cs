@@ -237,7 +237,9 @@ public static class SwarmPack
     /// origin, pixel angle (radians), light speed, the light the frame has (rebased) and the camera's wormhole time shift.</summary>
     public static SwarmGpu Pack(SwarmRuntime rt, double t, D3 origin, D3 camera, double pix, double c) => Pack(rt, t, origin, camera, pix, c, [], 0);
 
-    internal static SwarmGpu Pack(SwarmRuntime rt, double t, D3 origin, D3 camera, double pix, double c, GpuLight[] lights, double shift)
+    /// <param name="holes">The holes' centres (world) and masses at the film time: a sprite within 60 M of one carries a full
+    /// second of track (light from near a horizon arrives with long delays), the rest a quarter.</param>
+    internal static SwarmGpu Pack(SwarmRuntime rt, double t, D3 origin, D3 camera, double pix, double c, GpuLight[] lights, double shift, IReadOnlyList<(D3 C, double M)>? holes = null)
     {
         if (rt.Crafts.Count == 0) return SwarmGpu.Empty;
         var a = rt.Asset; var geo = Geometry(a); var tr = rt.Tracks; var ch = a.Channels;
@@ -249,6 +251,7 @@ public static class SwarmPack
         var paintL = MathF.Max(.7f * (Eh.X * .2126f + Eh.Y * .7152f + Eh.Z * .0722f) / MathF.PI, 1e-12f);
         var plumeJ0 = (float)(PlumeContrast * paintL / (2 * PlumeRadius));
         var crafts = new List<GpuSwarmCraft>(); var parts = new List<GpuSwarmPart>(); var sprites = new List<(GpuSwarmSprite S, Vector3 Lo, Vector3 Hi, Vector4[] Track)>();
+        var todo = new List<(Craft Cr, CraftSample St, double Tr0, double D, double K, ClipState Cs)>();
         Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
         foreach (var cr in rt.Crafts)
         {
@@ -301,21 +304,38 @@ public static class SwarmPack
                 }
                 continue;
             }
+            todo.Add((cr, st, tr0, D, k, cs));
+        }
+        // the sprites, in parallel (each is independent), kept in the craft's order
+        var made = new (GpuSwarmSprite S, Vector3 Lo, Vector3 Hi, Vector4[] Track)?[todo.Count];
+        Parallel.For(0, todo.Count, ti =>
+        {
+            var (cr, st, tr0, D, k, cs) = todo[ti];
+            made[ti] = Sprite(cr, st, tr0, D, k, cs);
+        });
+        foreach (var m in made) if (m is { } mm) sprites.Add(mm);
+        (GpuSwarmSprite S, Vector3 Lo, Vector3 Hi, Vector4[] Track)? Sprite(Craft cr, CraftSample st, double tr0, double D, double k, ClipState cs)
+        {
             // a sprite: its intensity towards the camera, and its track up to its light time
             var Xr = R(st.X);
             var (E, sun) = Sunlight(lights, Xr);
             var toCam = Vector3.Normalize((camera - st.X).ToVector3());
             var J = Intensity(a, cr, cs.Ch, E, sun, toCam, plumeJ0, paintL);
-            if (J.X + J.Y + J.Z <= 0) continue;
-            var t1 = Math.Min(tr0 + .05, tr.GoneAt(cr.Id) ?? double.MaxValue); var t0 = Math.Max(tr0 - Window, tr.TFree);
-            if (t1 < t0) continue;
+            if (J.X + J.Y + J.Z <= 0) return null;
+            // the track back over the light times its rays may have: a full second for a craft near a hole or going within it
+            // (the delay of light from near a horizon runs long), a quarter for the rest (the delays along other paths)
+            var goneAt = tr.GoneAt(cr.Id) ?? double.MaxValue;
+            var nearHole = holes?.Any(hm => (st.X - hm.C).Length < 60 * hm.M + .35 * c * (t - tr0 + Window)) ?? true;
+            var window = nearHole || goneAt < tr0 + Window ? Window : .25;
+            var t1 = Math.Min(tr0 + .05, goneAt); var t0 = Math.Max(tr0 - window, tr.TFree);
+            if (t1 < t0) return null;
             // times are from the film time (the kernel's ray times are), so float keeps them to a microsecond
             Vector4[] track; var info = new Vector4(0, 1, (float)(t0 - t), SwarmTracks.Rate);
             var moved = (tr.At(cr.Id, t0).X - tr.At(cr.Id, Math.Max(t0, Math.Min(t1, tr0))).X).Length;
             var pad = 5 * SigmaPixels * pix * D;
             if (t1 <= tr.TFree || moved < .05 * pix * D)
             {
-                if (st.Gone) continue;
+                if (st.Gone) return null;
                 track = [new Vector4(Xr, 0), new Vector4((st.V * (1 / c)).ToVector3(), 0)];
             }
             else
@@ -328,7 +348,7 @@ public static class SwarmPack
             Vector3 slo = new(float.MaxValue), shi = new(float.MinValue);
             for (var q = 0; q < track.Length; q += 2) { var p3 = new Vector3(track[q].X, track[q].Y, track[q].Z); slo = Vector3.Min(slo, p3); shi = Vector3.Max(shi, p3); }
             slo -= new Vector3((float)pad); shi += new Vector3((float)pad);
-            sprites.Add((new GpuSwarmSprite { Info = info, J = new Vector4(J, (float)k) }, slo, shi, track));
+            return (new GpuSwarmSprite { Info = info, J = new Vector4(J, (float)k) }, slo, shi, track);
         }
         // the sprites' tree: one box per sprite (its track's bounds, padded by 5σ at its distance)
         var nodes = new List<GpuNode>(geo.Nodes);

@@ -146,7 +146,7 @@ public sealed class FrameRenderer : IDisposable
         if (s.Swarm is not { } rt || !rt.Layer.Visible || rt.Layer.Opacity <= 0 || s.Place.Universe != 0) return Mograph.Controls.Swarm.SwarmGpu.Empty;
         var cam = s.Camera.Position; var pix = 2 * Math.Tan(s.Camera.Fov * D2R / 2) / h;
         return Mograph.Controls.Swarm.SwarmPack.Pack(rt, s.Time, scene.Origin, new D3(cam.X, cam.Y, cam.Z), pix, Math.Max(s.LightSpeed, 1e-9), scene.Lights,
-            scene.WormList.Count > 0 ? s.Place.TimeShift : 0);
+            scene.WormList.Count > 0 ? s.Place.TimeShift : 0, [.. scene.BodyList.Where(b => b.IsHole).Select(b => (D3.From(b.Centre), b.M))]);
     }
 
     /// <summary>What a final render used (bodies, mode, size, steps, times): the preview's <c>LastFinalRender</c>.</summary>

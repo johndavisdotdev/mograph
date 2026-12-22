@@ -258,7 +258,7 @@ def meter(root, only=None):
     proj = json.load(open(PROJECT))
     split, end = proj["timeline"]["split"], proj["timeline"]["end"]
     sizes = set()
-    for e in ALL_PROBES:
+    for e in (sorted({e for cid in only for e in probes_for(cid)}, reverse=True) if only else ALL_PROBES):
         man = json.load(open(os.path.join(root, f"probe{e}", "takes.json")))
         if man["fps"] != FPS_PROBE: raise SystemExit(f"probe{e} is at {man['fps']} fps, not {FPS_PROBE}")
         sizes.add((man["width"], man["height"]))
