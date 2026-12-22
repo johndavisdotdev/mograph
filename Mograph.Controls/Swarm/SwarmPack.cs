@@ -265,7 +265,9 @@ public static class SwarmPack
             for (var it = 0; it < 3; it++) { tr0 = t + shift - (st.X - camera).Length / c; st = tr.At(cr.Id, tr0); }
             var D = (st.X - camera).Length;
             var mouth = w.Mouth(cr.Mouth); var rho = (st.X - mouth.C).Length;
-            var k = SwarmRuntime.MetresPerUnit * SwarmPlan.Psi(w, rho);   // proper metres per unit at the craft (Ruling 19)
+            // craft metres per unit at the craft: proper metres (Ruling 19) over the craft scale (Ruling 38: a craft drawn S×
+            // larger is S× larger in every length, its surfaces and plume cores as bright, its flux S² larger)
+            var k = SwarmRuntime.MetresPerUnit * SwarmPlan.Psi(w, rho) / rt.Layer.CraftScale;
             var cs = ClipSchedule.At(cr, tr0, rt.Timeline, ch);
             var mesh = ForceMesh.Value ?? Span / (D * k) > LodPixels * pix;
             if (st.Gone && !mesh) { /* a sprite may still show light from before the crossing */ }

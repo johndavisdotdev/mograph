@@ -219,7 +219,13 @@ SWARM_TO_AXIS = 3.0                      # seconds: the ease from B's centre to 
 # Plan 2 (RHI-2147): the Keystone swarm layer and its camera (Rulings 15–17)
 KEYSTONE_DIR = os.path.expanduser("~/Movies/Mograph/gargantua/assets/keystone")
 SWARM_SUMMARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swarm-summary.json")
-SWARM_CAM_M = 45.0                       # metres (proper) from the hero craft
+SWARM_CAM_M = 45.0                       # (Ruling 17, superseded by Ruling 39) metres (proper) from the hero
+# Ruling 39 (John, 2026-12-21: "a wider camera … the crafts bigger … the layout of the crews"): a wide camera over a patch
+# of crews about the station, the craft drawn larger than life (Ruling 38)
+SWARM_WIDE_FOV = 90.0                    # degrees (vertical; 106° across at 4:3)
+SWARM_BACK_KM = 16.0                     # proper km from the station across the sphere, towards the star (the crews lit)
+SWARM_CAM_H_KM = 6.0                     # proper height above mid-throat (the crews are at 0.3–5 km)
+SWARM_PATCH_CREWS, SWARM_PATCH_KM, SWARM_CRAFT_SCALE = 80, 12.0, 15.0
 SWARM_CAM_OFF = 30.0                     # degrees off the hero's axis (its nose, radial), towards the star
 SWARM_HERO_X = 0.40                      # the hero at this fraction of the width from the left (centred-left)
 SLOW_SPEED, SLOW_PAD, SLOW_CAP, SLOW_EASE = 1 / 40.0, 0.2, 1.0, 0.1   # Ruling 16
@@ -900,20 +906,18 @@ def swarm_camera(w, ts, tl):
         return th
     def F(th):
         r = math.radians(th); return matvec(Q, (math.cos(r), 0.0, math.sin(r)))
-    # Ruling 17: the camera 45 m (proper; ψ = 1 + b²/4ρ² at the station) from the hero (craft 0, on the station, its nose
-    # radial), 30° off its axis towards the star, so the lit hero stands between the camera and the throat
+    # Ruling 39: the camera SWARM_BACK_KM (proper) from the station across the sphere towards the star, SWARM_CAM_H_KM above
+    # mid-throat, looking at the station (the patch's centre) over the crews; fov SWARM_WIDE_FOV
     rho = rho0 + d_rho; psi = 1 + MOUTH_R * MOUTH_R / (4 * rho * rho)
     sun = nrm(sub(w["star_calm"], station))
     t_sun = nrm(sub(sun, mul(n_s, dot(sun, n_s))))
-    d_cam = add(mul(n_s, math.cos(math.radians(SWARM_CAM_OFF))), mul(t_sun, math.sin(math.radians(SWARM_CAM_OFF))))
-    cam = add(station, mul(d_cam, SWARM_CAM_M * KM / 1000.0 / psi))
-    # the calm's look: at the hero, turned so it sits at SWARM_HERO_X of the width; up away from the throat
-    f0 = nrm(sub(station, cam)); up0 = nrm(sub(n_s, mul(f0, dot(n_s, f0))))
-    right0 = cross(f0, up0)
-    half_w = math.atan(math.tan(math.radians(SWARM_FOV / 2)) * 4.0 / 3.0)
-    yaw_off = math.atan((0.5 - SWARM_HERO_X) * 2 * math.tan(half_w))   # the hero left of centre by this angle
-    f_calm = nrm(add(mul(f0, math.cos(yaw_off)), mul(right0, math.sin(yaw_off))))
-    calm = (f_calm, up0)
+    h = SWARM_CAM_H_KM * KM; rho_c = (h + math.sqrt(h * h + MOUTH_R * MOUTH_R)) / 2
+    ang = SWARM_BACK_KM * KM / psi / rho                      # radians across the sphere (proper km → coordinate)
+    d_cam = add(mul(n_s, math.cos(ang)), mul(t_sun, math.sin(ang)))
+    cam = add(g["B"], mul(d_cam, rho_c))
+    f0 = nrm(sub(station, cam)); n_c = nrm(sub(cam, g["B"]))
+    up0 = nrm(sub(n_c, mul(f0, dot(n_c, f0))))
+    calm = (f0, up0)
     t0, t1 = enterA - 1, exit_t + 1
     pos, look, fov = [], [], []
     for t in ts:
@@ -921,7 +925,7 @@ def swarm_camera(w, ts, tl):
         plan1 = (F(th), F(th + 90.0))
         wgt = sstep((t - t0) / (t1 - t0))
         L = calm if wgt <= 0 else plan1 if wgt >= 1 else (nrm(slerp(calm[0], plan1[0], wgt)), nrm(slerp(calm[1], plan1[1], wgt)))
-        pos.append(cam); look.append(L); fov.append(SWARM_FOV)
+        pos.append(cam); look.append(L); fov.append(SWARM_WIDE_FOV)
     return pos, look, fov, dict(station=station, d_rho=d_rho, n_s=n_s, th=(th_calm, th_exit, th_centre, th_axis), cam=cam, psi=psi)
 
 def swarm_slow_motion(tl):
@@ -982,7 +986,8 @@ def stage_cameras(w, P, m, misses):
     proj["layers"].append({"id": "swarm", "name": "Keystone swarm", "visible": True, "kind": "swarm", "path": KEYSTONE_DIR, "target": "wh",
                            "params": {"opacity": 1.0, "count": 3000, "crews": 460, "seed": 15,
                                       "hx": R6(sw["station"][0], 9), "hy": R6(sw["station"][1], 9), "hz": R6(sw["station"][2], 9),
-                                      "arrive": tl["arrive"], "collapse": tl["collapse"], "free": R6(tl["enterA"] - 1), "freeTo": R6(tl["flat"] + 2)}})
+                                      "arrive": tl["arrive"], "collapse": tl["collapse"], "free": R6(tl["enterA"] - 1), "freeTo": R6(tl["flat"] + 2),
+                                      "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM}})
     proj["camera"] = legacy
     write_json(PROJECT, proj)
 
@@ -1012,7 +1017,8 @@ def stage_cameras(w, P, m, misses):
     wf = [abs(F[2]) for F, _ in wide[1]]; sf = [abs(F[2]) for F, _ in swarm[1]]
     print(f"[wide] {WIDE_DIST:.0f} units out, fov {WIDE_FOV:.0f}°; the swing over pass + {WIDE_TURN[0]:.0f}…{WIDE_TURN[1]:.0f} s; "
           f"largest |F·ẑ| {max(wf):.3f}")
-    print(f"[swarm] camera {SWARM_CAM_M:.0f} m (proper; ψ = {sw['psi']:.4f}) from the hero, {SWARM_CAM_OFF:.0f}° off its axis towards the star; origin: camera")
+    print(f"[swarm] camera {SWARM_BACK_KM:.0f} km (proper; ψ = {sw['psi']:.4f}) from the station towards the star, {SWARM_CAM_H_KM:.0f} km up, fov {SWARM_WIDE_FOV:.0f}°; "
+          f"{SWARM_PATCH_CREWS} crews in {SWARM_PATCH_KM:.0f} km; craft ×{SWARM_CRAFT_SCALE:.0f}; origin: camera")
     print(f"[swarm] station {SWARM_LAT:.0f}° from the exit pole, Δρ = {sw['d_rho']:.6f} units = {sw['d_rho'] * UNIT_KM:.3f} km for "
           f"{SWARM_KM:.1f} km proper; looks θ = " + ", ".join(f"{x:.1f}°" for x in sw["th"]) + f" (calm, exit point, centre, axis); "
           f"largest |F·ẑ| {max(sf):.3f}")

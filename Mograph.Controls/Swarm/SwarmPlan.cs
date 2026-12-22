@@ -5,7 +5,7 @@ namespace Mograph.Controls.Swarm;
 
 /// <summary>One craft: its crew, mouth (0 = A, 1 = B), whether it leads the crew, its station (world, on the mouth's side
 /// of mid-throat), its attitude (nose radially outward, engines towards the throat; up ⟂ nose) and its clip phases.</summary>
-public sealed record Craft(int Id, int Crew, int Mouth, bool Hero, D3 Station, D3 Nose, D3 Up, double PhaseIdle, double PhaseBrace);
+public sealed record Craft(int Id, int Crew, int Mouth, bool Hero, D3 Station, D3 Nose, D3 Up, double PhaseIdle, double PhaseBrace, bool Patch = false);
 
 /// <summary>
 /// Where the swarm's craft sit (Rulings 2–5). The crews' centres are a Fibonacci lattice on each mouth's mid-throat
@@ -19,6 +19,10 @@ public static class SwarmPlan
     public const double UnitKm = 847.5;
     public const double MinHeightKm = .3, MaxHeightKm = 5, MinWingKm = .2, MaxWingKm = 5, Jitter = .15, MaxTiltDeg = 5;
     public const int MinWing = 4, MaxWing = 8;
+    /// <summary>Ruling 2 (amended): a patch crew's wingmen are 0.5–2 km (proper, log-uniform) from their hero.</summary>
+    public const double PatchMinWingKm = .5, PatchMaxWingKm = 2;
+    /// <summary>No two craft closer than this many drawn half-spans (7 m × the craft scale) apart, proper (Ruling 38).</summary>
+    public const double MinSeparationSpans = 3;
 
     /// <summary>The coordinate radius from a mouth's centre at proper height h above mid-throat (throat length 0:
     /// mid-throat is the mouth's surface, s = ρ − b²/4ρ).</summary>
@@ -45,9 +49,11 @@ public static class SwarmPlan
 
         // crew centres: directions from each mouth's centre
         var centres = new List<(int Mouth, D3 Dir)>();
+        var patch = Math.Min(l.PatchCrews, perMouth[1] - 1);
         for (var m = 0; m < 2; m++)
         {
-            var n = perMouth[m]; var spacing = Math.Sqrt(4 * Math.PI / n);   // radians between neighbours
+            // with a patch, mouth B's lattice has the rest of its crews (and one more, which the patch replaces)
+            var n = m == 1 && patch > 0 ? perMouth[m] - patch + 1 : perMouth[m]; var spacing = Math.Sqrt(4 * Math.PI / n);   // radians between neighbours
             var golden = Math.PI * (3 - Math.Sqrt(5));
             var mouth = w.Mouth(m);
             for (var k = 0; k < n; k++)
@@ -64,7 +70,25 @@ public static class SwarmPlan
         var hs = (heroStation - w.Bm.C).Normalized;
         var hi = Enumerable.Range(0, centres.Count).Where(i => centres[i].Mouth == 1).MaxBy(i => D3.Dot(centres[i].Dir, hs));
         centres[hi] = (1, hs);
-        var order = new List<int> { hi }; order.AddRange(Enumerable.Range(0, centres.Count).Where(i => i != hi));
+        var order = new List<int> { hi };
+        var heroH = (heroStation - w.Bm.C).Length;   // the hero station's own radius
+        var inPatch = new HashSet<int> { hi };
+        if (patch > 0)
+        {
+            // the patch: patch − 1 more crews in a sunflower disk of PatchKm (proper) about the station, each jittered by
+            // ±15 % of their spacing; they follow the hero in the order
+            var (t1, t2) = Tangents(hs); var psiH = Psi(w, heroH);
+            var spacing = l.PatchKm * Math.Sqrt(Math.PI / patch);
+            for (var k = 1; k < patch; k++)
+            {
+                var r = l.PatchKm * Math.Sqrt((k + .5) / patch); var ph = Math.PI * (3 - Math.Sqrt(5)) * k;
+                var a = U(0, 2 * Math.PI); var j = Jitter * spacing * Math.Sqrt(rnd.NextDouble());
+                var x = r * Math.Cos(ph) + j * Math.Cos(a); var y = r * Math.Sin(ph) + j * Math.Sin(a);
+                var dir = (hs * heroH + (t1 * x + t2 * y) * (1 / UnitKm / psiH)).Normalized;
+                inPatch.Add(centres.Count); order.Add(centres.Count); centres.Add((1, dir));
+            }
+        }
+        order.AddRange(Enumerable.Range(0, centres.Count).Where(i => !inPatch.Contains(i)));
 
         // crew sizes: 4–8 wingmen each, then trimmed (or grown) at random to the count
         var wings = order.Select(_ => rnd.Next(MinWing, MaxWing + 1)).ToArray();
@@ -73,33 +97,45 @@ public static class SwarmPlan
         while (total < l.Count) { var k = rnd.Next(wings.Length); if (wings[k] < MaxWing) { wings[k]++; total++; } else if (wings.All(x => x == MaxWing)) break; }
 
         var crafts = new List<Craft>(l.Count);
-        var heroH = (heroStation - w.Bm.C).Length;   // the hero station's own radius
+        var minSep = MinSeparationSpans * 7 * l.CraftScale / 1000;   // km, proper
+        var near = new List<D3>();                                    // the patch's craft so far (and the crew's), for the separation
         for (var ci = 0; ci < order.Count; ci++)
         {
             var (m, dir) = centres[order[ci]]; var mouth = w.Mouth(m);
+            var isPatch = inPatch.Contains(order[ci]) && patch > 0;
+            if (!isPatch) near.Clear();
             var hKm = ci == 0 ? Wormholes.Chart(w, heroH, false).s * UnitKm : U(MinHeightKm, MaxHeightKm);
             var rho = ci == 0 ? heroH : RhoAtHeight(w, hKm / UnitKm);
             var heroPos = mouth.C + dir * rho;
             var phaseBrace = U(0, 6);
-            crafts.Add(Make(crafts.Count, ci, m, true, heroPos, mouth.C, phaseBrace));
             var psi = Psi(w, rho);
+            bool Clear(D3 p) => near.TrueForAll(q => (q - p).Length * psi * UnitKm >= minSep);
+            // a patch crew's hero sits clear of the patch's craft so far (its height drawn again if need be)
+            for (var tries = 0; ci > 0 && !Clear(heroPos) && tries < 50; tries++)
+            { hKm = U(MinHeightKm, MaxHeightKm); rho = RhoAtHeight(w, hKm / UnitKm); heroPos = mouth.C + dir * rho; }
+            crafts.Add(Make(crafts.Count, ci, m, true, heroPos, mouth.C, phaseBrace, isPatch)); near.Add(heroPos);
             for (var k = 0; k < wings[ci]; k++)
             {
-                // a distance d (proper, log-uniform), a height within reach of it, the rest across the sphere
-                var d = LogU(MinWingKm, MaxWingKm);
-                var h = U(Math.Max(MinHeightKm, hKm - d * .999), Math.Min(MaxHeightKm, hKm + d * .999));
-                var across = Math.Sqrt(Math.Max(d * d - (h - hKm) * (h - hKm), 0));
-                var (e1, e2) = Tangents(dir); var a = U(0, 2 * Math.PI);
-                var rw = RhoAtHeight(w, h / UnitKm);
-                // across the sphere: proper km → coordinate units (ψ at the crew)
-                var side = (e1 * Math.Cos(a) + e2 * Math.Sin(a)) * (across / UnitKm / psi);
-                var pos = mouth.C + (dir * rho + side).Normalized * rw;
-                crafts.Add(Make(crafts.Count, ci, m, false, pos, mouth.C, phaseBrace + U(-.15, .15)));
+                D3 pos = default;
+                for (var tries = 0; tries < 50; tries++)
+                {
+                    // a distance d (proper, log-uniform), a height within reach of it, the rest across the sphere
+                    var d = isPatch ? LogU(PatchMinWingKm, PatchMaxWingKm) : LogU(MinWingKm, MaxWingKm);
+                    var h = U(Math.Max(MinHeightKm, hKm - d * .999), Math.Min(MaxHeightKm, hKm + d * .999));
+                    var across = Math.Sqrt(Math.Max(d * d - (h - hKm) * (h - hKm), 0));
+                    var (e1, e2) = Tangents(dir); var a = U(0, 2 * Math.PI);
+                    var rw = RhoAtHeight(w, h / UnitKm);
+                    // across the sphere: proper km → coordinate units (ψ at the crew)
+                    var side = (e1 * Math.Cos(a) + e2 * Math.Sin(a)) * (across / UnitKm / psi);
+                    pos = mouth.C + (dir * rho + side).Normalized * rw;
+                    if (Clear(pos)) break;
+                }
+                crafts.Add(Make(crafts.Count, ci, m, false, pos, mouth.C, phaseBrace + U(-.15, .15), isPatch)); near.Add(pos);
             }
         }
         return crafts;
 
-        Craft Make(int id, int crew, int mouth, bool hero, D3 pos, D3 c, double phaseBrace)
+        Craft Make(int id, int crew, int mouth, bool hero, D3 pos, D3 c, double phaseBrace, bool inP = false)
         {
             // nose radially outward, tilted ≤ 5° in a random direction; a random roll
             var radial = (pos - c).Normalized; var (e1, e2) = Tangents(radial);
@@ -107,7 +143,7 @@ public static class SwarmPlan
             var nose = (radial * Math.Cos(tilt) + (e1 * Math.Cos(ta) + e2 * Math.Sin(ta)) * Math.Sin(tilt)).Normalized;
             var (u1, u2) = Tangents(nose); var roll = U(0, 2 * Math.PI);
             var up = (u1 * Math.Cos(roll) + u2 * Math.Sin(roll)).Normalized;
-            return new Craft(id, crew, mouth, hero, pos, nose, up, U(0, 4), phaseBrace);
+            return new Craft(id, crew, mouth, hero, pos, nose, up, U(0, 4), phaseBrace, inP);
         }
     }
 }

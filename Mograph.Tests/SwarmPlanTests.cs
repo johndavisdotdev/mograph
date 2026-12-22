@@ -145,6 +145,51 @@ public class SwarmPlanTests
         Assert.True(peaks[^1] - peaks[0] > 5, $"pulses spread over {peaks[^1] - peaks[0]:0.##} s");
     }
 
+    // ── the patch (Ruling 2 amended) and the craft scale (Ruling 38) ──
+    internal static SwarmLayer PatchLayer() { var l = Layer(); l.PatchCrews = 80; l.PatchKm = 12; l.CraftScale = 15; return l; }
+    static readonly Lazy<IReadOnlyList<Craft>> SharedPatch = new(() => SwarmPlan.Build(PatchLayer(), Worm(), Station(Worm())));
+
+    [Fact]
+    public void Patch_PacksCrewsAboutTheStation_KeepingTheCounts()
+    {
+        var cs = SharedPatch.Value; var w = Worm(); var st = Station(w);
+        Assert.Equal(3000, cs.Count);
+        var crews = cs.GroupBy(c => c.Crew).ToList();
+        Assert.Equal(460, crews.Count);
+        Assert.Equal(230, crews.Count(g => g.First().Mouth == 1));
+        var patch = crews.Where(g => g.First().Patch).ToList();
+        Assert.Equal(80, patch.Count);
+        Assert.True(cs[0].Hero && cs[0].Patch && (cs[0].Station - st).Length * UnitKm * 1000 < 1);
+        var psi = SwarmPlan.Psi(w, (st - w.Bm.C).Length);
+        foreach (var g in patch)
+        {
+            var hero = g.Single(c => c.Hero);
+            // across the sphere from the station, proper km (heights aside)
+            var radial = (st - w.Bm.C).Normalized; var d = hero.Station - st; var across = (d - radial * D3.Dot(d, radial)).Length * psi * UnitKm;
+            Assert.InRange(across, 0, 12 * 1.25);
+            foreach (var c in g.Where(c => !c.Hero)) Assert.InRange(ProperKm(w, c.Station, hero.Station), .5 * .99, 2 * 1.01);
+        }
+        Assert.All(cs, c => Assert.InRange(Wormholes.Chart(w, (c.Station - w.Mouth(c.Mouth).C).Length).s * UnitKm, .3 * .99, 5 * 1.01));
+        // the lattice crews are still about 5,800 km apart
+        var heroes = crews.Where(g => !g.First().Patch).Select(g => g.Single(c => c.Hero)).ToList();
+        var nearest = heroes.Select(h => heroes.Where(o => o != h && o.Mouth == h.Mouth).Min(o => (o.Station - h.Station).Length) * UnitKm).Order().ToList();
+        Assert.InRange(nearest[nearest.Count / 2], 5000, 6600);
+    }
+
+    [Fact]
+    public void ScaledCraft_DoNotOverlap()
+    {
+        // no two craft of the patch, nor of any crew, closer than three drawn half-spans: 3 × 7 m × 15 = 315 m (proper)
+        var cs = SharedPatch.Value; var w = Worm(); var min = double.MaxValue;
+        var groups = cs.Where(c => c.Patch).Select(c => (Key: -1, C: c)).Concat(cs.Where(c => !c.Patch).Select(c => (Key: c.Crew, C: c))).GroupBy(x => x.Key);
+        foreach (var g in groups)
+        {
+            var list = g.Select(x => x.C).ToList();
+            for (var i = 0; i < list.Count; i++) for (var j = i + 1; j < list.Count; j++) min = Math.Min(min, ProperKm(w, list[i].Station, list[j].Station) * 1000);
+        }
+        Assert.True(min >= 315, $"two craft are {min:0} m apart");
+    }
+
     [Fact]
     public void ProjectFile_RoundTripsSwarmLayer()
     {
@@ -157,6 +202,7 @@ public class SwarmPlanTests
         var r = Assert.Single(s2.Layers.Items.OfType<SwarmLayer>());
         Assert.Equal((l.AssetDir, l.WormholeId, 1200, 15, 460), (r.AssetDir, r.WormholeId, r.Count, r.Seed, r.Crews));
         Assert.Equal((l.HeroX, l.HeroY, l.HeroZ), (r.HeroX, r.HeroY, r.HeroZ));
+        Assert.Equal((1.0, 0, 12.0), (r.CraftScale, r.PatchCrews, r.PatchKm));
     }
 
     [Fact]

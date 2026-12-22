@@ -153,6 +153,27 @@ public class SwarmRenderTests(ITestOutputHelper log)
         Assert.InRange((lo + hi) / 2.0, (pxLo + pxHi) / 2 - 4, (pxLo + pxHi) / 2 + 4);
     }
 
+    [Fact]
+    public async Task CraftScale_DrawsTheCraftLarger()
+    {
+        // Ruling 38: twice the scale at twice the distance fills the same pixels (side-on, idle)
+        var k = new SwarmTimeline(Arrive: 1e5, Collapse: 1e6);
+        async Task<(int Lo, int Hi, int Lit)> Run(double metres, double scale)
+        {
+            var st = SwarmScenes.Make([Ahead(metres, new Vector3(0, 1, 0), new Vector3(0, 0, 1))], k, 10);
+            st.Rt.Layer.CraftScale = scale;
+            var img = await SwarmScenes.Render(st.Scene, W, H);
+            int lo = W, hi = -1, lit = 0;
+            for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) { var i = y * W + x; if (SwarmScenes.Lum(img.R[i], img.G[i], img.B[i]) > .02) { lit++; lo = Math.Min(lo, x); hi = Math.Max(hi, x); } }
+            return (lo, hi, lit);
+        }
+        var a = await Run(45, 1); var b = await Run(90, 2); var c = await Run(90, 1);
+        log.WriteLine($"45 m ×1: x {a.Lo}…{a.Hi}, {a.Lit} px; 90 m ×2: x {b.Lo}…{b.Hi}, {b.Lit} px; 90 m ×1: {c.Lit} px");
+        Assert.InRange(b.Hi - b.Lo, (a.Hi - a.Lo) * .95 - 2, (a.Hi - a.Lo) * 1.05 + 2);
+        Assert.InRange(b.Lit, a.Lit * .85, a.Lit * 1.15);
+        Assert.True(c.Lit < a.Lit * .4, "at scale 1 the far craft is smaller");
+    }
+
     /// <summary>The pixels within r of the projected segment p→q.</summary>
     static bool[] Mask((double X, double Y) p, (double X, double Y) q, double r)
     {

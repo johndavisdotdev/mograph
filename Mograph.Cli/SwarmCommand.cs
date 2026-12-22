@@ -15,9 +15,71 @@ static class SwarmCommand
 {
     public const string Format = "mograph-swarm/1";
 
+    /// <summary>Thresholds for a craft that reads on screen (the --visible count): its drawn span at least this many
+    /// pixels, or its sprite's peak (pre-tone-curve, at the frame's exposure) at least this bright.</summary>
+    public const double VisibleSpanPx = 3, VisiblePeak = .05;
+
+    /// <summary>Per frame of the camera's take (take time n/fps through its time map): how many craft are in frame, how
+    /// many read (span ≥ 3 px, or a sprite peak ≥ 0.05 before the tone curve at the frame's exposure), and how many of
+    /// those are bursting (burn or pulse over 5 %).</summary>
+    static void Visible(Session s, SceneSimulation sim, SwarmRuntime rt, string camera, string outFile, Args a)
+    {
+        var fps = Args.Integer(a.Get("--fps") ?? "30", "--fps", 1, 240);
+        var (w, h) = Args.Size(a.Get("--size") ?? "640x480", "--size");
+        var tm = s.Anim.TimeMapOf(camera);
+        var from = a.Get("--from") is { } f ? Args.Time(f, "--from", false) : rt.Layer.Arrive;
+        var to = a.Get("--to") is { } tt ? Args.Time(tt, "--to", false) : tm.TakeAt(rt.Layer.FreeTo + 40);
+        var c = s.Scene.LightSpeed; var tr = rt.Tracks; var ch = rt.Asset.Channels;
+        // the scene's light at the swarm (the star's sphere light), from one compile in the calm (the star hardly moves)
+        s.Anim.ActiveCamera = camera; sim.Apply(rt.Layer.Arrive + 10);
+        var data = new SceneCompiler().Compile(s.Scene.Layers, s.Anim.CameraAt(camera, rt.Layer.Arrive + 10, s.Scene.Camera), rt.Layer.Arrive + 10, true, FrameRenderer.GravityFor(s.Scene, false));
+        var lights = data.Lights;
+        var (Eh, _) = SwarmPack.Sunlight(lights, rt.Crafts[0].Station.ToVector3());
+        var paintL = MathF.Max(.7f * (Eh.X * .2126f + Eh.Y * .7152f + Eh.Z * .0722f) / MathF.PI, 1e-12f);
+        var plumeJ0 = (float)(SwarmPack.PlumeContrast * paintL / (.5 * SwarmPack.PlumeRadius * Math.Sqrt(Math.PI / 2)));
+        var frames = new JsonArray();
+        for (var n = (int)Math.Ceiling(from * fps - 1e-9); n / (double)fps <= to; n++)
+        {
+            var t = tm.FilmAt(n / (double)fps);
+            var cam = s.Anim.CameraAt(camera, t, s.Scene.Camera); var o = new D3(cam.Position.X, cam.Position.Y, cam.Position.Z);
+            var expo = s.Anim.ExposureAt(camera, t, s.Scene.Exposure);
+            var pix = 2 * Math.Tan(cam.Fov * Math.PI / 360) / h; var sig = SwarmPack.SigmaPixels * pix;
+            var wm = rt.WormAt(t);
+            int inFrame = 0, read = 0, bursting = 0;
+            var counts = new int[rt.Crafts.Count];
+            System.Threading.Tasks.Parallel.For(0, rt.Crafts.Count, i =>
+            {
+                var cr = rt.Crafts[i]; var te = t; var st = tr.At(i, te);
+                for (var k = 0; k < 3; k++) { te = t - (st.X - o).Length / c; st = tr.At(i, te); }
+                if (st.Gone) return;
+                var (f0, r0, u0) = KerrMath.Basis(cam); var d = st.X - o;
+                var z = d.X * f0.X + d.Y * f0.Y + d.Z * f0.Z; if (z <= 0) return;
+                var tanY = Math.Tan(cam.Fov * Math.PI / 360);
+                var px = (d.X * r0.X + d.Y * r0.Y + d.Z * r0.Z) / z / (tanY * w / h); var py = (d.X * u0.X + d.Y * u0.Y + d.Z * u0.Z) / z / tanY;
+                if (Math.Abs(px) > 1 || Math.Abs(py) > 1) return;
+                var D = d.Length; var k2 = SwarmRuntime.MetresPerUnit * SwarmPlan.Psi(wm, (st.X - wm.Mouth(cr.Mouth).C).Length) / rt.Layer.CraftScale;
+                var cs = ClipSchedule.At(cr, te, rt.Timeline, ch);
+                var span = SwarmPack.Span / (D * k2) / pix;
+                var (E, sun) = SwarmPack.Sunlight(lights, st.X.ToVector3());
+                var J = SwarmPack.Intensity(rt.Asset, cr, cs.Ch, E, sun, Vector3Of((o - st.X).Normalized), plumeJ0, paintL);
+                var Dm = D * k2; var peak = (.2126 * J.X + .7152 * J.Y + .0722 * J.Z) / (Dm * Dm) / (2 * Math.PI * sig * sig) * Math.Pow(2, expo) * .9;
+                var reads = span >= VisibleSpanPx || peak >= VisiblePeak;
+                counts[i] = 1 + (reads ? 2 : 0) + (reads && (cs.Ch.Burn > .05 || cs.Ch.Pulse > .05) ? 4 : 0);
+            });
+            foreach (var v in counts) { if ((v & 1) != 0) inFrame++; if ((v & 2) != 0) read++; if ((v & 4) != 0) bursting++; }
+            frames.Add(new JsonArray(n, Math.Round(n / (double)fps, 6), Math.Round(t, 6), inFrame, read, bursting));
+        }
+        var root = new JsonObject { ["format"] = "mograph-swarm-visible/1", ["camera"] = camera, ["fps"] = fps, ["size"] = $"{w}x{h}",
+            ["spanPx"] = VisibleSpanPx, ["peak"] = VisiblePeak, ["columns"] = new JsonArray("frame", "take", "film", "inFrame", "read", "bursting"), ["frames"] = frames };
+        File.WriteAllText(outFile, root.ToJsonString());
+        Console.Error.WriteLine($"[swarm] visibility of {frames.Count} frames → {outFile}");
+    }
+
+    static System.Numerics.Vector3 Vector3Of(D3 v) => new((float)v.X, (float)v.Y, (float)v.Z);
+
     public static int Swarm(IReadOnlyList<string> words)
     {
-        var a = Args.Parse("swarm", words, ["--summary", "--cache", "--camera"]);
+        var a = Args.Parse("swarm", words, ["--summary", "--cache", "--camera", "--visible", "--fps", "--size", "--from", "--to"]);
         var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
         var outFile = a.Require("--summary", "FILE.json");
         var cache = a.Get("--cache") ?? SwarmRuntime.DefaultCacheDir;
@@ -73,6 +135,7 @@ static class SwarmCommand
         var dir = Path.GetDirectoryName(Path.GetFullPath(outFile)); if (dir is not null) Directory.CreateDirectory(dir);
         File.WriteAllText(outFile + ".tmp", root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         File.Move(outFile + ".tmp", outFile, true);
+        if (a.Get("--visible") is { } visOut) Visible(s, sim, rt, camera, visOut, a);
         Console.WriteLine($"{rt.Crafts.Count} craft: {root["escaped"]} escaped, {root["captured"]} captured, {root["stranded"]} stranded, {ended.Count} ended in the pinching throat; run {tr.RunSeconds:0.0} s{(tr.FromCache ? " (cached)" : "")}, {sw.Elapsed.TotalSeconds:0.0} s in all; hole drift {tr.HoleDrift:0.###e0} units → {outFile}");
         return 0;
     }

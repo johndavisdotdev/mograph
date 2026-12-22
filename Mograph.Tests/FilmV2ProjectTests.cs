@@ -749,7 +749,7 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
             // proper height above mid-throat: the exterior's s(ρ) = ρ − b²/4ρ from the mouth's surface, plus half the throat
             var h = ((rho - rho0) + bt * bt / 4 * (1 / rho0 - 1 / rho) + len / 2) * UnitKm;
             (hlo, hhi) = (Math.Min(hlo, h), Math.Max(hhi, h));
-            Assert.InRange(h, 0.3, 5);
+            Assert.InRange(h, 0.3, 7);   // Ruling 39: the wide camera sits 6 km up, above the crews (0.3–5 km)
             var n = 0;
             for (var j = 0; j < 48; j++) for (var i = 0; i < 64; i++) if (Frustum.HitsSphere(o, Frustum.Ray(c, i, j, 64, 48), b, st.RhoIn)) n++;
             cov = Math.Min(cov, n / (64.0 * 48));
@@ -779,39 +779,25 @@ public class FilmV2ProjectTests(ITestOutputHelper log)
     }
 
     [Fact]
-    public void SwarmCamera_Is40To80mFromHero_HeroAboutAThirdOfFrame()
+    public void SwarmCamera_IsWide_OverThePatchOfCrews()
     {
+        // Ruling 39: fov 90° (vertical), 16 km (proper) from the station and 6 km above mid-throat, looking over the patch of
+        // crews (Ruling 2 amended: 80 crews within 12 km of the station); most of the patch's craft in frame in the calm
         Open();
         var l = SwarmL; var t = Timeline("arrive") + 10;
-        var worm = Mograph.Controls.Swarm.SwarmRuntime.Worm(F.Sim, l);
-        var w0 = worm(l.FreeFrom);
-        var hero = Mograph.Controls.Swarm.SwarmPlan.Build(l, w0, new D3(l.HeroX, l.HeroY, l.HeroZ))[0];
-        var psi = Mograph.Controls.Swarm.SwarmPlan.Psi(w0, (hero.Station - w0.Bm.C).Length);
-        var c = Cam("swarm", t); var o = P(c.Position);
-        var metres = (hero.Station - o).Length * psi * UnitKm * 1000;
-        // the hero, posed at its clip there, projected by the camera's pinhole
-        var asset = KeystoneAssetTests.Asset;
-        var cs = Mograph.Controls.Swarm.ClipSchedule.At(hero, t, new(l.Arrive, l.Collapse), asset.Channels);
-        var pose = asset.PartPose(cs.Clip, cs.ClipTime);
-        var x = D3.Cross(hero.Up, hero.Nose); var k = 1 / (847_500 * psi);
-        double lo = 9, hi = -9, mid = 0; var n = 0;
-        for (var p = 0; p < asset.Parts.Count; p++)
-            for (var v = 0; v < asset.Parts[p].Pos.Length; v += 7)
-            {
-                var q = System.Numerics.Vector3.Transform(asset.Parts[p].Pos[v], pose[p]);
-                var wpt = hero.Station + (x * q.X + hero.Up * q.Y + hero.Nose * q.Z) * k;
-                var pr = Frustum.Project(c, wpt, Aspect);
-                Assert.True(pr.Front);
-                lo = Math.Min(lo, pr.X); hi = Math.Max(hi, pr.X); mid += pr.X; n++;
-            }
-        var span = (hi - lo) / 2; mid /= n;
-        // the fov (60°) is vertical: the 4:3 frame is 75° across, so Ruling 17's 17° is 0.23 of the width (Ruling 32)
-        var tanX = Math.Tan(c.Fov * Math.PI / 360) * Aspect;
-        var deg = (Math.Atan(hi * tanX) - Math.Atan(lo * tanX)) * 180 / Math.PI;
-        log.WriteLine($"swarm camera: {metres:0.0} m (proper) from the hero; at arrive + 10 s ({cs.Clip} {cs.ClipTime:0.00} s) it spans {deg:0.0}° = {span:P1} of the width, centred at x = {mid:0.00}");
-        Assert.InRange(metres, 40, 80);
-        Assert.InRange(deg, 15, 20);
-        Assert.InRange(mid, -.6, 0);   // centred-left
+        Assert.Equal(80, l.PatchCrews); Assert.True(l.CraftScale > 1);
+        var w0 = Mograph.Controls.Swarm.SwarmRuntime.Worm(F.Sim, l)(l.FreeFrom);
+        var crafts = Mograph.Controls.Swarm.SwarmPlan.Build(l, w0, new D3(l.HeroX, l.HeroY, l.HeroZ));
+        var c = Cam("swarm", t); var o = P(c.Position); var st = new D3(l.HeroX, l.HeroY, l.HeroZ);
+        Assert.Equal(90, c.Fov, 6);
+        var psi = Mograph.Controls.Swarm.SwarmPlan.Psi(w0, (st - w0.Bm.C).Length);
+        var km = (o - st).Length * psi * UnitKm;
+        var height = Wormholes.Chart(w0, (o - w0.Bm.C).Length, false).s * UnitKm;
+        var patch = crafts.Where(x => x.Patch).ToList();
+        var inFrame = patch.Count(x => Frustum.Project(c, x.Station, Aspect) is var q && q.Front && Math.Abs(q.X) <= 1 && Math.Abs(q.Y) <= 1);
+        log.WriteLine($"swarm camera: {km:0.0} km (proper) from the station, {height:0.00} km above mid-throat; {inFrame} of the patch's {patch.Count} craft in frame at arrive + 10 s");
+        Assert.InRange(km, 15, 18); Assert.InRange(height, 5.9, 6.1);
+        Assert.True(inFrame > .6 * patch.Count, $"only {inFrame} of {patch.Count} patch craft in frame");
     }
 
     [Fact]
