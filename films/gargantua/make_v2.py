@@ -1060,7 +1060,8 @@ def write_formation(w, tl, base, sw):
     curves.append(curve("layer.wh.length", [(0, 0.0), (end, 0.0)]))
     curves += fc + fc_a
     curves.append(curve("exposure.formation", [(0, 0.0), (end, 0.0)]))
-    curves.append(curve("exposure.formation_a", [(0, 0.0), (end, 0.0)]))
+    # mouth A looks at the disk's dark side; lift its own preview camera so the other end of the formation reads.
+    curves.append(curve("exposure.formation_a", [(0, 3.0), (end, 3.0)]))
     p["animation"] = {"format": "kerr-camera/2", "duration": R6(end), "curves": curves}
     p["camera"] = frest
     p["cameras"] = {"formation": frest, "formation_a": frest_a}
