@@ -1012,22 +1012,25 @@ def swarm_flybys(sw, tl):
     The paths are relative to the moving camera, so clearance is built in; the keys are film time."""
     return flyby_paths(sw, FLYBY_PASSES, 3000)
 
-def formation_camera(w, sw, ts):
-    """The formation take's camera: outside mouth B, looking at the mouth's centre as the bottle forms, a slow orbit and
-    a small dolly in. The same mouth frame the toroidal stations use (Ruling 48)."""
+def formation_camera(w, sw, ts, mouth="B"):
+    """The formation take's camera: outside the named mouth, looking at its centre as the bottle forms, a slow
+    orbit and a small dolly in. The same mouth frame the toroidal stations use (Ruling 48). Mouth A uses its own
+    outward axis, so the other end of the wormhole is framed the same way."""
     g = w["g"]
-    B = g["B"]
+    C = g[mouth]
     Q = g["Q"]
     axis = nrm(matvec(Q, (0.0, 0.0, 1.0)))
+    if mouth == "A":
+        axis = mul(axis, -1.0)
     n_s = sw["n_s"]
     def cam_at(t):
         u = sstep(t / 36.0)
         ang = math.radians(25.0) * u
         v = add(mul(n_s, math.cos(ang)), mul(cross(axis, n_s), math.sin(ang)))
-        return add(B, add(mul(v, MOUTH_R * 1.5), mul(axis, MOUTH_R * (0.6 - 0.2 * u))))
+        return add(C, add(mul(v, MOUTH_R * 1.5), mul(axis, MOUTH_R * (0.6 - 0.2 * u))))
     def look_at(t):
         c = cam_at(t)
-        f = nrm(sub(B, c))
+        f = nrm(sub(C, c))
         u = nrm(sub(axis, mul(f, dot(axis, f))))
         return f, u
     pos, look, fov = [], [], []
@@ -1050,14 +1053,17 @@ def write_formation(w, tl, base, sw):
     fts = key_times(end, [])
     fpos, flook, ffov, fsw = formation_camera(w, sw, fts)
     fc, frest = cam_curves("formation", fts, fpos, flook, ffov, fixed=[], attach=None)
+    fpos_a, flook_a, ffov_a, fsw_a = formation_camera(w, sw, fts, "A")
+    fc_a, frest_a = cam_curves("formation_a", fts, fpos_a, flook_a, ffov_a, fixed=[], attach=None)
     curves = [c for c in p["animation"]["curves"] if c["id"].startswith("layer.star.")]
     curves.append(curve("layer.wh.radius", [(0, 0.001), (22, 0.001), (26, MOUTH_R), (end, MOUTH_R)]))
     curves.append(curve("layer.wh.length", [(0, 0.0), (end, 0.0)]))
-    curves += fc
+    curves += fc + fc_a
     curves.append(curve("exposure.formation", [(0, 0.0), (end, 0.0)]))
+    curves.append(curve("exposure.formation_a", [(0, 0.0), (end, 0.0)]))
     p["animation"] = {"format": "kerr-camera/2", "duration": R6(end), "curves": curves}
     p["camera"] = frest
-    p["cameras"] = {"formation": frest}
+    p["cameras"] = {"formation": frest, "formation_a": frest_a}
     for layer in p["layers"]:
         if layer["kind"] == "wormhole":
             layer["params"].update({"radius": 0.001, "length": 0.0, "pinch": 0.0, "ripple": 0.0})

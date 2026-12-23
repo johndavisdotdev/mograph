@@ -154,19 +154,21 @@ public class FormationTests
     public async Task Formation_Stages_Render()
     {
         var scene = F.Scene;
-        foreach (var t in new[] { 2.0, 12.0, 22.5, 26.0, 30.0 })
-        {
-            var cam = F.Anim.CameraAt("formation", t, scene.Camera);
-            var s = new HeadlessScene { Camera = cam, Time = t, FloatingOrigin = true, LightSpeed = scene.LightSpeed, Exposure = 0, Grade = false, ShowGuides = false, Swarm = F.Rt };
-            foreach (var l in scene.Layers.Items) s.Layers.Add(l);
-            var img = await SwarmScenes.Render(s, 320, 240);
-            var lit = 0; var bad = 0;
-            for (var i = 0; i < 320 * 240; i++)
+        Assert.Equal(new[] { "formation", "formation_a" }, scene.Cameras.Keys.OrderBy(k => k).ToArray());
+        foreach (var camera in new[] { "formation", "formation_a" })
+            foreach (var t in new[] { 2.0, 12.0, 22.5, 26.0, 30.0 })
             {
-                if (!double.IsFinite(img.R[i] + img.G[i] + img.B[i])) bad++;
-                if (SwarmScenes.Lum(img.R[i], img.G[i], img.B[i]) > .02) lit++;
+                var cam = F.Anim.CameraAt(camera, t, scene.Camera);
+                var s = new HeadlessScene { Camera = cam, Time = t, FloatingOrigin = true, LightSpeed = scene.LightSpeed, Exposure = 0, Grade = false, ShowGuides = false, Swarm = F.Rt };
+                foreach (var l in scene.Layers.Items) s.Layers.Add(l);
+                var img = await SwarmScenes.Render(s, 320, 240);
+                var lit = 0; var bad = 0;
+                for (var i = 0; i < 320 * 240; i++)
+                {
+                    if (!double.IsFinite(img.R[i] + img.G[i] + img.B[i])) bad++;
+                    if (SwarmScenes.Lum(img.R[i], img.G[i], img.B[i]) > .02) lit++;
+                }
+                Assert.Equal(0, bad); Assert.True(lit > 10, $"formation {camera} t = {t}: {lit} lit pixels");
             }
-            Assert.Equal(0, bad); Assert.True(lit > 10, $"formation t = {t}: {lit} lit pixels");
-        }
     }
 }
