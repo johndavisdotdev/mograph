@@ -154,7 +154,7 @@ public class FormationTests
     public async Task Formation_Stages_Render()
     {
         var scene = F.Scene;
-        Assert.Equal(new[] { "formation", "formation_a" }, scene.Cameras.Keys.OrderBy(k => k).ToArray());
+        Assert.Equal(new[] { "formation", "formation_a" }, F.Anim.CameraIds.OrderBy(k => k).ToArray());
         foreach (var camera in new[] { "formation", "formation_a" })
             foreach (var t in new[] { 2.0, 12.0, 22.5, 26.0, 30.0 })
             {
