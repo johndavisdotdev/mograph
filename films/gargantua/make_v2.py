@@ -230,12 +230,25 @@ SWARM_FOV = 60.0
 SWARM_TO_CENTRE = 1.0                    # seconds: the look's ease from the exit point to B's centre, from exit + 1
 SWARM_TO_AXIS = 3.0                      # seconds: the ease from B's centre to the axis, from pinch + 1
 # Plan 2 (RHI-2147): the Keystone swarm layer and its camera (Rulings 15–17)
-KEYSTONE_DIR = os.path.expanduser("~/Movies/Mograph/gargantua/assets/keystone")
-KEYSTONE_V2_DIR = os.path.expanduser("~/Movies/Mograph/gargantua/assets/keystone-v2")
+# The craft live beside this script in assets/ (v1 is in git; v2 is copied in, not committed: see assets/.gitignore).
+# KEYSTONE_DIR / KEYSTONE_V2_DIR override them; the old ~/Movies folders are the last resort.
+def _asset_dir(env, name):
+    for d in (os.environ.get(env), os.path.join(HERE, "assets", name),
+              os.path.expanduser(os.path.join("~/Movies/Mograph/gargantua/assets", name))):
+        if d and os.path.isdir(d):
+            return os.path.abspath(d)
+    return os.path.join(HERE, "assets", name)
+KEYSTONE_DIR = _asset_dir("KEYSTONE_DIR", "keystone")
+KEYSTONE_V2_DIR = _asset_dir("KEYSTONE_V2_DIR", "keystone-v2")
 # RHI-2168: the production craft replaces v1 once its contract lands. V1 is the stand-in until then, drawn at v2's size
 # (Ruling 38: ×15 of 14 m ≈ 210 m; v2 is 211 m and keeps scale 1).
 V2_READY = os.path.exists(os.path.join(KEYSTONE_V2_DIR, "CONTRACT.md")) and os.path.exists(os.path.join(KEYSTONE_V2_DIR, "keystone.glb"))
 SWARM_ASSET = KEYSTONE_V2_DIR if V2_READY else KEYSTONE_DIR
+def _project_path(p):
+    """A path inside this folder is written relative to it (the engine reads it from the current directory, so render
+    from films/gargantua); anything else stays absolute."""
+    r = os.path.relpath(p, HERE)
+    return p if r.startswith("..") else r
 SWARM_SUMMARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swarm-summary.json")
 SWARM_CAM_M = 45.0                       # (Ruling 17, superseded by Ruling 39) metres (proper) from the hero
 # Ruling 39 (John, 2026-12-21: "a wider camera … the crafts bigger … the layout of the crews"): a wide camera over a patch
@@ -1146,7 +1159,7 @@ def stage_cameras(w, P, m, misses, formation=False):
                     "arrive": tl["arrive"], "collapse": tl["collapse"], "free": R6(tl["enterA"] - 1), "freeTo": R6(tl["flat"] + 2),
                     "craftScale": SWARM_CRAFT_SCALE, "patchCrews": SWARM_PATCH_CREWS, "patchKm": SWARM_PATCH_KM}
     if V2_READY: swarm_params["craftSpan"] = SWARM_CRAFT_SPAN
-    proj["layers"].append({"id": "swarm", "name": "Keystone swarm", "visible": True, "kind": "swarm", "path": SWARM_ASSET, "target": "wh",
+    proj["layers"].append({"id": "swarm", "name": "Keystone swarm", "visible": True, "kind": "swarm", "path": _project_path(SWARM_ASSET), "target": "wh",
                            "params": swarm_params, "flybys": swarm_flybys(sw, tl)})
     proj["camera"] = legacy
     write_json(PROJECT, proj)

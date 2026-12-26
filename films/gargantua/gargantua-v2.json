@@ -190,7 +190,7 @@
    "name": "Keystone swarm",
    "visible": true,
    "kind": "swarm",
-   "path": "/Users/john/Movies/Mograph/gargantua/assets/keystone-v2",
+   "path": "assets/keystone-v2",
    "target": "wh",
    "params": {
     "opacity": 1.0,
