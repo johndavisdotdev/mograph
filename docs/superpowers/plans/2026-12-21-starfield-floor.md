@@ -113,3 +113,42 @@ then gamma 2.2). At +6.5 the brightest star is about 2.5e-4 of display white bef
 - [ ] Contract run (baseline reds: `SteepestPlaces_HitWhereAMarchAtTwiceTheBoundHits`,
   `DrainageDensity_IsMartian_AndTheFilterMovesItThere`).
 - [ ] Linear comment on RHI-2167 with the pairs; commit; report.
+
+## Reopening (2026-12-24): a much brighter, exposure-stable starfield
+
+John reopened RHI-2167: the first floor was too subtle, the stars had to stay very visible round the accretion disk,
+and the stars' displayed light must barely change with exposure (the old fade is too visible). Rulings S1–S3 stand;
+S4 and S5 are superseded by S6–S9.
+
+- **S6. Fade = 0.** The floor is a fixed linear display level at every exposure: the exposure term cancels exactly.
+  The old fade = 0.1 dimmed the floor 2^(−0.1·21.6) = 4.4× from the surface to the hole, which is visible.
+- **S7. Floor = 0.1, fade = 0** (Task 4). Chosen from 1080p comparisons at 0.06, 0.08, 0.10 and 0.12: the low pass's
+  brightest star displays at 0.863 (1,844 star maxima, median 0.047, p99 0.652), the arrive disk's at 0.976 and the
+  200 s disk's at 0.976; the sky between stars stays dark (median 0.020 of white in the low pass). 0.12 pushes the
+  brightest stars toward white without making the disk stars read better. The tone map, the existing lens veil and
+  the star profiles supply the local washout.
+- **S8. Narrow fields get a fine star octave, only when the floor is on.** `sky()`'s two octaves leave a 0.375°
+  telephoto field empty 80 % of the time (the field is smaller than a star cell). The floor's art-directed sky adds a
+  fixed-direction fine octaves (S = 500 and 900): every cell has a star, most faint and a few bright, so a narrow
+  field has stable coverage. They have no screen-space or exposure term, so they are lensed, Doppler-shifted,
+  aberrated and occluded like the others. A pixel-footprint term spreads a star that is smaller than a pixel over
+  that pixel with its flux kept, so resolution and field of view do not make the field sparkle; the wide sky stays
+  dark between points. Encoding: the CPU sends
+  the floored star scale as a negative `u.stars`; `background()` takes its magnitude and draws the fine octaves.
+  A floor of 0 sends the old positive scale, so every project without a floor is bit-identical and no `Uniforms`
+  field, binding or kernel signature changes.
+- **S9. Default-off bit identity stays.** The fine octaves exist only in the negative (floored) path.
+
+### Task 4 (reopened): choose the bright floor, cover narrow fields, verify
+
+- [x] CPU, failing first: `Film_UsesBrightExposureStableFloor` (floor ≥ .05, fade 0, display level constant from
+  +6.5 to −15); update `Uniforms_CarryTheFloor` for the floor's negative marker; `Level` unchanged.
+- [x] GPU, failing first: brighter low pass and stars round the disk at arrive and at 200 s; narrow 0.375° orbit
+  field has star maxima; the stars-only frame is byte-stable between the surface and hole exposures.
+- [x] Implement S8; choose S7 from 1080p candidates; render the new set to
+  `~/Movies/Mograph/gargantua/v2-stars-bright/` (night surface, low pass, arrive disk, 200 s disk, orbit,
+  narrow field, contact sheet), with before = the first floor (v2-stars) and after = the new one.
+- [x] Contract and flare/film suites: the full contract's first pass was 307/312, with the two baseline reds and
+  three of this task's tests (a project-path error and two detectors); after fixing those, the five GPU tests pass
+  5/5 (CPU 9/9), so every other contract test was already green. Linear has the media; write
+  `/tmp/pi-work/work-2167-bright-stars.md`.

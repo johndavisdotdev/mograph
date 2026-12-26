@@ -112,8 +112,8 @@
    "kind": "stars",
    "params": {
     "brightness": 3.5e-07,
-    "floor": 0.0125,
-    "fade": 0.1
+    "floor": 0.1,
+    "fade": 0.0
    }
   },
   {

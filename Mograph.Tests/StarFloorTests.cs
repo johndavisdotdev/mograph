@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Mograph.Controls.Animation;
@@ -9,7 +10,7 @@ using Xunit;
 namespace Mograph.Tests;
 
 /// <summary>
-/// RHI-2167: the star field's exposure-relative floor (plan 2026-12-21-starfield-floor, Rulings S1–S4). The scale the
+/// RHI-2167: the star field's exposure-relative floor (plan 2026-12-21-starfield-floor, Rulings S1–S8). The scale the
 /// kernel gets is max(stars, floor · 2^(fade · expo) / (0.9 · 2^expo)), so a unit sky() star enters the tone map at
 /// <c>floor</c> · 2^(fade · expo): a fixed display level for fade 0, dimming by fade stops per stop the camera closes.
 /// With the floor off (0) it is the physical scale, bit for bit. No GPU.
@@ -58,6 +59,27 @@ public class StarFloorTests
         Assert.Equal(Math.Pow(2, 21.5822 / 16), surface / hole, 4);   // 21.6 stops apart: 2.5× dimmer at the hole
         // γ = 1 is a constant physical scale: the floor then acts as a second brightness
         Assert.Equal(StarFieldLayer.Level(0, .015f, 1, -12), StarFieldLayer.Level(0, .015f, 1, 12), 9);
+    }
+
+    static string FilmV2Path([CallerFilePath] string here = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "films", "gargantua", "gargantua-v2.json"));
+
+    [Fact]
+    public void Film_UsesBrightExposureStableFloor()
+    {
+        // RHI-2167 reopened (Rulings S6, S7): a much brighter floor whose display level does not move with exposure
+        var path = FilmV2Path();
+        var root = JsonNode.Parse(File.ReadAllText(path))!;
+        var (scene, anim, load) = Open(root);
+        Assert.Empty(load.Problems);
+        var stars = scene.Layers.Items.OfType<StarFieldLayer>().Single();
+        Assert.True(stars.Floor >= .05, $"the film's floor is {stars.Floor}");
+        Assert.Equal(0, stars.Fade);
+        Assert.Equal(0, anim.LayerValue(stars, "fade", 12) ?? 0);
+        // the film's own exposures: +6.5 on the sunlit surface, −15.0822 beside the hole (its physical sky never wins)
+        var at = new[] { 6.5, -15.0822, -12.5, 0, 1 }.Select(e => StarFieldLayer.Level(
+            (float)(stars.Brightness * stars.Opacity), (float)stars.Floor, (float)stars.Fade, e) * Math.Pow(2, e) * .9).ToArray();
+        foreach (var v in at) Assert.Equal(at[0], v, 6);
     }
 
     static (HeadlessScene Scene, SceneAnimation Anim, ProjectLoad Load) Open(JsonNode root)
@@ -141,9 +163,10 @@ public class StarFloorTests
         // the film's physical sky (make_v2.py STARS_BRIGHTNESS), far under the floor at the sunlit surface's +6.5
         var root = HoleDisk(); StarsParams(root)["floor"] = .02; StarsParams(root)["brightness"] = 3.5e-7;
         var u = Uniforms(root, 6.5);
-        Assert.Equal(.02 / (.9 * Math.Pow(2, 6.5)), u.Stars, 7);
+        // negative: the floor is on, and background() draws the fine, narrow-field octaves (Ruling S8)
+        Assert.Equal(-.02 / (.9 * Math.Pow(2, 6.5)), u.Stars, 7);
         StarsParams(root)["fade"] = .0625;
-        Assert.Equal(.02 * Math.Pow(2, .0625 * -15) / (.9 * Math.Pow(2, -15)), Uniforms(root, -15).Stars, 3);
+        Assert.Equal(-.02 * Math.Pow(2, .0625 * -15) / (.9 * Math.Pow(2, -15)), Uniforms(root, -15).Stars, 3);
         // a hidden star layer gives neither stars nor a floor
         var hidden = HoleDisk(); StarsParams(hidden)["floor"] = .02;
         hidden["layers"]!.AsArray().First(l => (string?)l!["kind"] == "stars")!["visible"] = false;

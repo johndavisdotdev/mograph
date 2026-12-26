@@ -24,7 +24,7 @@ struct Uniforms {
     float2 res;
     float fieldLo0, fieldLo1;    // numerical mode: the field grid's first node (x, y, z), node spacing and nodes per side
     float fieldLo2, fieldH, fieldN, tanY;
-    float stars, camShift, time, debug; // stars: brightness of the star field background (0 = none); camShift: film seconds the
+    float stars, camShift, time, debug; // stars: star field scale, negative when the display floor is on (its magnitude is the scale); camShift: film seconds the
                                  // camera's side is later by, its path having gone through wormholes; debug: see the end of the kernel
     float expo;
     int steps, guides, nBody;    // guides: draw the editor's ground grid; nBody: massive bodies
@@ -1513,28 +1513,52 @@ static void meshSegment(float3 a, float3 b, float lo, float hi, thread float3& c
 /// Where a ray escapes: the environment light's map when it is shown as the background, else a layer's background
 /// (the black hole's stars), else the empty stage.
 /// `universe`: 0 for ours; every other universe (past a white hole, or the r < 0 side of a ring) has its own sky.
-static float3 background(float3 d, Refs R, constant uchar* cp, constant CustomHdr* ch, float stars, int universe) {
+// RHI-2167 Ruling S8: the fine octaves of the floored star field. A narrow (telephoto) field is smaller than one cell
+// of sky()'s octaves, so it could hold no star at all. These two finer fixed-direction octaves give it stable coverage:
+// every cell has a star, most faint, a few bright, drawn only when the floor is on (stars < 0). They are directions
+// like sky()'s, so the same lensing, Doppler shift, aberration and occlusion apply; their area is small, so the sky
+// between them stays dark.
+static float3 fineStars(float3 d, float pixel) {
+    float3 c = 0;
+    for (int l = 0; l < 2; l++) {
+        float S = l == 0 ? 500.f : 900.f;
+        float3 q = d * S, ci = floor(q), sp = ci + .2f + .6f * h33(ci + (l == 0 ? 0.f : 17.3f));
+        float h = h13(ci + (l == 0 ? 7.1f : 43.7f));
+        float b = (l == 0 ? .08f : .06f) + pow(h, l == 0 ? 18.f : 26.f) * (l == 0 ? .9f : .6f);
+        // the pixel's footprint in cells. A star resolved in a narrow field keeps its profile; one smaller than a
+        // pixel spreads over it with its flux kept, so zooming out or rendering at another size does not sparkle
+        float r = l == 0 ? .12f : .09f, support = r + .5f * pixel * S;
+        float k = smoothstep(support, 0.f, length(q - sp)) * min(1.f, r * r / (support * support));
+        float3 tint = mix(float3(1.f, .78f, .6f), float3(.7f, .82f, 1.f), h13(ci + (l == 0 ? 3.3f : 29.1f)));
+        c += tint * b * k;
+    }
+    return c;
+}
+
+static float3 background(float3 d, Refs R, constant uchar* cp, constant CustomHdr* ch, float stars, int universe, float pixel) {
     if (universe == 0) {
         if (R.s->envBg && R.s->envW > 0) return envLookup(d, R, false) * R.s->envIntensity;
         bool has = false; float3 c = customBackground(d, has, cp, ch);
         if (has) return c;
     }
     float3 stage = float3(.010f, .011f, .013f) * (1.f + .8f * (1.f - fabs(d.z)));
+    float a = fabs(stars);   // the CPU sends a floored field negative: its magnitude is the scale, its sign asks for the fine octaves
     if (universe != 0) {
         float u = float(universe) * 2.399963f;              // another sky: turned and tilted its own way, its own tint
         float3 e = float3(cos(u) * d.x - sin(u) * d.y, sin(u) * d.x + cos(u) * d.y, d.z);
         float c2 = cos(1.3f * u), s2 = sin(1.3f * u); e = float3(e.x, c2 * e.y - s2 * e.z, s2 * e.y + c2 * e.z).zxy;
         float3 tint = .6f + .4f * cos(float3(0.f, 2.1f, 4.2f) + u);
-        return sky(e) * tint * max(stars, 1.f) * 1.4f + stage * tint;
+        return sky(e) * tint * max(a, 1.f) * 1.4f + stage * tint;
     }
-    return stars > 0.f ? sky(d) * stars : stage;
+    if (stars < 0.f) return (sky(d) + fineStars(d, pixel)) * a;
+    return stars > 0.f ? sky(d) * a : stage;
 }
 
 /// The sky a ray reaches: our universe's, or (on the far side of a ring, or past a white hole) another's, its light
 /// shifted by g = E_camera / E_infinity = E (p_T = −1 is a photon of unit energy at infinity).
 static float3 skyFor(float3 d, thread const Ray& ray, Refs R, constant uchar* cp, constant CustomHdr* ch, constant Uniforms& u, thread const Grav& G) {
     int uni = ray.sheet > 0.f ? u.universe : 1000 + int(-ray.sheet) + 7 * u.universe;
-    float3 c = background(d, R, cp, ch, u.stars, uni);
+    float3 c = background(d, R, cp, ch, u.stars, uni, 2.f * u.tanY / u.res.y);
     return G.relativistic && G.st < 0 ? shiftColor(c, ray.E) : c;
 }
 
