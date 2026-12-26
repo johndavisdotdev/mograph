@@ -68,6 +68,7 @@ public static class SwarmPack
     /// flux-matched sprite. 0.5 px was the geometric switch (Ruling 11), but a 98-part, 1 M-triangle craft needs a
     /// threshold that keeps a crew of hundreds interactive.</summary>
     public const double LodPixels = 24, Span = 14, SigmaPixels = .6, PlumeRadius = .6, PlumePerBurn = 30, PlumeContrast = 20, Window = 1;
+    public static int SwarmSpriteLeaf = 4;
     /// <summary>Nozzles the GPU takes per craft (the Keystone contract: a main, its arm pods and any RCS); v2 has 39.</summary>
     public const int MaxNozzles = 64;
     public static readonly Vector3 Xenon = new(.45f, .55f, 1f), ShellColour = new(.62f, .5f, 1f);
@@ -454,7 +455,7 @@ public static class SwarmPack
         {
             var pos = new Vector3[sprites.Count * 3]; var idx = new int[sprites.Count * 3];
             for (var i = 0; i < sprites.Count; i++) { pos[i * 3] = sprites[i].Lo; pos[i * 3 + 1] = sprites[i].Hi; pos[i * 3 + 2] = (sprites[i].Lo + sprites[i].Hi) / 2; idx[i * 3] = i * 3; idx[i * 3 + 1] = i * 3 + 1; idx[i * 3 + 2] = i * 3 + 2; }
-            var bvh = Bvh.Build(pos, idx);
+            var bvh = Bvh.Build(pos, idx, SwarmSpriteLeaf);
             spriteRoot = nodes.Count;
             for (var i = 0; i < bvh.NodeCount; i++)
             {

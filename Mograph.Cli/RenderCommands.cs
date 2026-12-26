@@ -213,4 +213,42 @@ static partial class RenderCommands
             Console.Error.WriteLine($"[solve] {p.Fraction:P0} {p.Note}");
         }
     }
+
+    /// <summary>One frame through the HIP/ROCm renderer, with the scene's swarm packed exactly as the Metal path packs it.</summary>
+    public static async Task<int> HipRender(IReadOnlyList<string> words)
+    {
+        var a = Args.Parse("hiprender", words, [.. SceneValued, "--at", "--steps", "--repeat"], SceneFlags);
+        var path = a.Positional(0, "the project file"); a.NoMorePositionals(1);
+        var output = a.Require("--out", "FILE.png");
+        var t = a.Get("--at") is { } at ? Args.Time(at, "--at") : 0;
+        var (w, h) = Args.Size(a.Get("--size") ?? "640x480", "--size");
+        var o = SceneOptions.From(a);
+        var (s, sim) = await PrepareAsync(path, o, "rendered");
+        using var owned = sim;
+        s.Scene.Time = t; s.Anim.Apply(t, s.Scene);
+        using var renderer = new FrameRenderer();
+        var data = await renderer.CompileAsync(s.Scene, highQuality: true, numerical: false);
+        if (Environment.GetEnvironmentVariable("MOGRAPH_HIP_DUMP_CUSTOM") is { Length: > 0 } dump)
+            File.WriteAllText(dump, data.CustomSource);
+        data.Swarm = FrameRenderer.PackSwarm(s.Scene, data, h);
+        if (Environment.GetEnvironmentVariable("MOGRAPH_HIP_SPRITE_LEAF") is { Length: > 0 } lv) Mograph.Controls.Swarm.SwarmPack.SwarmSpriteLeaf = int.Parse(lv);
+        if (Environment.GetEnvironmentVariable("MOGRAPH_HIP_NO_SPRITES") == "1") data.Swarm.Scene.NSprite = 0;
+        if (Environment.GetEnvironmentVariable("MOGRAPH_HIP_NO_MESH") == "1") data.Swarm.Scene.NMesh = 0;
+        if (Environment.GetEnvironmentVariable("MOGRAPH_HIP_NO_SWARM") == "1") data.Swarm.Scene.N = 0;
+        var steps = a.Get("--steps") is { } st ? Args.Integer(st, "--steps", 1, 100000) : 1400 * (data.WormList.Count > 0 ? 2 : 1);
+        var u = FrameRenderer.Uniforms(s.Scene, w, h, steps, data, guides: false);
+        using var hip = new HipKerrRenderer();
+        if (Environment.GetEnvironmentVariable("MOGRAPH_HIP_SWARM_MESH") == "1") Mograph.Controls.Swarm.SwarmPack.ForceMesh.Value = true;
+        var sw = Stopwatch.StartNew();
+        var repeat = a.Get("--repeat") is { } rp ? Args.Integer(rp, "--repeat", 1, 20) : 1;
+        (byte[] bgra, double gpuMs, double[] times) = (Array.Empty<byte>(), 0, new double[3]);
+        for (var k = 0; k < repeat; k++)
+        {
+            (bgra, gpuMs, times) = hip.Render(w, h, u, data);
+            Console.Error.WriteLine($"[hip] pass {k + 1}: upload {times[0] * 1000:0.0} ms, GPU {gpuMs:0.0} ms, readback {times[2] * 1000:0.0} ms");
+        }
+        WriteAtomically(output, PngWriter.Encode(bgra, w, h));
+        Console.WriteLine($"{output}: {w}x{h} at {t:0.###} s, {steps} steps; {hip.DeviceName}; compile {sw.Elapsed.TotalMilliseconds:0} ms, upload {times[0] * 1000:0} ms, GPU {gpuMs:0} ms, readback {times[2] * 1000:0} ms; swarm {data.Swarm.Scene.N} ({data.Swarm.Scene.NMesh} mesh, {data.Swarm.Scene.NSprite} sprites)");
+        return 0;
+    }
 }

@@ -17,7 +17,7 @@ public sealed class Bvh
 
     const int Bins = 12, LeafSize = 4;
 
-    public static Bvh Build(Vector3[] pos, int[] idx)
+    public static Bvh Build(Vector3[] pos, int[] idx, int leafSize = 4)
     {
         var n = idx.Length / 3;
         var bvh = new Bvh { Order = Enumerable.Range(0, n).ToArray(), Nodes = new Node[Math.Max(1, 2 * n)] };
@@ -46,7 +46,7 @@ public sealed class Bvh
                 nlo = Vector3.Min(nlo, lo[t]); nhi = Vector3.Max(nhi, hi[t]); clo = Vector3.Min(clo, c[t]); chi = Vector3.Max(chi, c[t]);
             }
             node.Lo = nlo; node.Hi = nhi;
-            if (node.Count <= LeafSize) continue;
+            if (node.Count <= leafSize) continue;
             // best split over three axes by the surface-area heuristic
             var bestCost = float.MaxValue; int bestAxis = -1, bestBin = 0;
             for (var axis = 0; axis < 3; axis++)
